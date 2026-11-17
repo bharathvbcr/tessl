@@ -13,6 +13,7 @@
 mod common;
 
 use common::with_gpu;
+use objc2_metal::MTLBuffer;
 use tessl::decode_icb::{
     begin_decode_icb_capture, end_decode_icb_capture, take_decode_icb_capture, DecodeIcb, DecodeIcbBind,
 };

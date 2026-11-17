@@ -22,7 +22,7 @@
 //!   borrows the core, so a lease cannot outlive the allocation, and the pool
 //!   cannot hand the same `MTLBuffer` to another tensor while a lease is live.
 //!
-//! The fence itself (the two stamps, the lease counter and the [`HostFence`])
+//! The fence itself (the two stamps, the lease counter and the `HostFence`)
 //! is a `BufferFence` owned by the pooled buffer, not by `SharedBuf`. That is
 //! what makes it unskippable: [`SharedBuf::to_gpu_buffer`] returns a plain
 //! [`GpuBuffer`] over the same pooled buffer, so the handle it returns

@@ -11,9 +11,10 @@
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_metal::{MTLBuffer, MTLDevice, MTLResource, MTLStorageMode};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 
 use crate::runtime::{BufferKind, GpuRuntime};
+use crate::shared_buf::BufferFence;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DType {
@@ -77,6 +78,19 @@ pub(crate) struct PooledBuffer {
     /// buffer that outlives its runtime hand its live charge back, since no
     /// runtime is left to do it.
     pub(crate) ledger: Option<Arc<dyn crate::pool_ledger::PoolLedger>>,
+    /// The host/GPU fence, present once a [`crate::shared_buf::SharedBuf`]
+    /// has been made over this buffer and never removed. Every host map and
+    /// every owned bind asks for it, so a buffer that backs a `SharedBuf` is
+    /// fenced on every route, and a plain one pays this one load.
+    pub(crate) fence: OnceLock<Arc<BufferFence>>,
+}
+
+impl PooledBuffer {
+    /// The buffer's fence, if it has one.
+    #[inline]
+    pub(crate) fn fence(&self) -> Option<&Arc<BufferFence>> {
+        self.fence.get()
+    }
 }
 
 impl Drop for PooledBuffer {
@@ -120,6 +134,9 @@ impl std::fmt::Debug for GpuBuffer {
 pub struct HostMapping<'a, T> {
     buffer: &'a GpuBuffer,
     _runtime: Arc<GpuRuntime>,
+    // Field order is drop order: the buffer's own lease goes before the
+    // runtime-wide one, the reverse of the order `map_host` took them.
+    _lease: Option<crate::shared_buf::FenceWriteLease>,
     _access: crate::runtime::RuntimeAccess,
     _element: std::marker::PhantomData<T>,
 }
@@ -221,10 +238,19 @@ impl GpuBuffer {
             .runtime
             .upgrade()
             .ok_or_else(|| "host mapping runtime has been dropped".to_string())?;
+        // Lock order: the runtime-wide lease first (it also commits, so every
+        // stamp is submitted and the wait below cannot report `NotSubmitted`),
+        // the buffer's write lease second. Neither blocks. See `crate::shared_buf`.
         let access = runtime.host_access()?;
+        let lease = self
+            .inner
+            .fence()
+            .map(|fence| fence.write_lease().map_err(|e| e.to_string()))
+            .transpose()?;
         Ok(HostMapping {
             buffer: self,
             _runtime: runtime,
+            _lease: lease,
             _access: access,
             _element: std::marker::PhantomData,
         })
@@ -701,6 +727,7 @@ impl Tensor {
                 runtime: weak,
                 gpu_addr,
                 ledger: None,
+                fence: OnceLock::new(),
             }),
         };
         Self::from_buffer(runtime, gpu_buf, shape, dtype, byte_offset)

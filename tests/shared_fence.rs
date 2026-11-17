@@ -45,7 +45,10 @@ fn a_host_read_lease_refuses_a_host_map_of_the_derived_buffer() {
             .err()
             .expect("a `&mut [f32]` must not alias a live `HostRead`");
         assert!(err.contains("host lease"), "{err}");
-        assert!(gpu.try_write_u32(&[0; WORDS]).is_err(), "the writers go through the same map");
+        assert!(
+            gpu.try_write_u32(&[0; WORDS]).is_err(),
+            "the writers go through the same map"
+        );
         drop(lease);
 
         let write = shared.write().unwrap();
@@ -124,7 +127,10 @@ fn a_bind_of_the_derived_buffer_stamps_it_so_host_leases_wait() {
         assert_eq!(shared.last_use(), shared.last_write());
 
         let submitted = rt.last_signaled_value();
-        assert!(shared.last_write() > submitted, "the writer is in an open command buffer");
+        assert!(
+            shared.last_write() > submitted,
+            "the writer is in an open command buffer"
+        );
         for refused in [shared.write().err(), shared.read().err()] {
             let e = refused.expect("a host lease must not run ahead of the queued GPU write");
             assert!(e.is_not_submitted() || matches!(e, HostAccessError::Busy(_)), "{e:?}");

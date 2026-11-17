@@ -2445,6 +2445,7 @@ impl GpuRuntime {
                 runtime: weak,
                 gpu_addr,
                 ledger: None,
+                fence: std::sync::OnceLock::new(),
             }),
         })
     }
@@ -2529,6 +2530,7 @@ impl GpuRuntime {
                 runtime: weak,
                 gpu_addr,
                 ledger,
+                fence: std::sync::OnceLock::new(),
             }),
         })
     }

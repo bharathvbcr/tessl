@@ -13,11 +13,15 @@
 mod common;
 
 use common::with_gpu;
-use tessl::decode_icb::{begin_decode_icb_capture, end_decode_icb_capture};
+use tessl::decode_icb::{
+    begin_decode_icb_capture, end_decode_icb_capture, take_decode_icb_capture, DecodeIcb, DecodeIcbBind,
+};
 use tessl::dispatch::{dispatch_1d, set_gpu_buf, set_u32};
+use tessl::icb_smoke::IcbCopySmoke;
 use tessl::shared_buf::{HostAccessError, SharedAlloc};
+use tessl::sq_norm::{SqNormPlan, SqWindow};
 use tessl::tensor::GpuBuffer;
-use tessl::GpuRuntime;
+use tessl::{DType, GpuRuntime};
 
 const WORDS: usize = 64;
 
@@ -107,6 +111,9 @@ fn an_owned_bind_is_a_write_even_when_the_kernel_only_reads() {
         let lease = shared.read().unwrap();
         let err = copy_words(rt, &gpu, &other).expect_err("an owned bind is a write");
         assert!(err.contains("bind was refused"), "{err}");
+        // The documented binder contract: a refused bind poisons the runtime.
+        // `SharedBuf::check_gpu_access` is the non-poisoning pre-flight.
+        assert!(rt.is_poisoned(), "a refused bind poisons, like every binder error");
         drop(lease);
     });
 }
@@ -166,5 +173,142 @@ fn a_fenced_buffer_is_refused_during_an_icb_capture_but_a_plain_one_is_not() {
         let result = copy_words(rt, &a, &b);
         end_decode_icb_capture();
         result.expect("a buffer with no fence is still recorded on a tape");
+    });
+}
+
+/// A tape of one `copy_u32` over two plain buffers, captured the sanctioned
+/// way, with the destination bind then pointed at `fenced`.
+/// `DecodeIcbBind::Buf` and `DecodeIcbCommand::binds` are public, so this is
+/// safe code.
+fn tape_over(rt: &GpuRuntime, src: &GpuBuffer, plain_dst: &GpuBuffer, fenced: &GpuBuffer) -> Result<DecodeIcb, String> {
+    end_decode_icb_capture();
+    begin_decode_icb_capture();
+    let live = copy_words(rt, src, plain_dst);
+    let capture = take_decode_icb_capture();
+    live?;
+    rt.synchronize()?;
+    let mut commands = capture.expect("a capture").commands;
+    let mut swapped = 0;
+    for cmd in &mut commands {
+        for bind in &mut cmd.binds {
+            if let DecodeIcbBind::Buf { index: 1, buf, .. } = bind {
+                *buf = fenced.clone();
+                swapped += 1;
+            }
+        }
+    }
+    assert_eq!(swapped, 1, "the destination bind was swapped");
+    DecodeIcb::from_commands(rt, commands)
+}
+
+#[test]
+fn a_tape_builder_refuses_a_buffer_that_backs_a_shared_buf() {
+    with_gpu(|rt| {
+        let alloc = SharedAlloc::new(rt, WORDS * 4).unwrap();
+        let shared = alloc.shared_buf();
+        let fenced = shared.to_gpu_buffer().unwrap();
+        let src = rt.alloc_buffer(WORDS * 4).unwrap();
+        let dst = rt.alloc_buffer(WORDS * 4).unwrap();
+        let err = tape_over(rt, &src, &dst, &fenced)
+            .err()
+            .expect("a tape replays without the binder, so it must refuse a fenced buffer");
+        assert!(err.contains("SharedBuf") && err.contains("fence"), "{err}");
+        assert_eq!(shared.last_use(), 0, "nothing was stamped or run");
+    });
+    with_gpu(|rt| {
+        let src = rt.alloc_buffer(WORDS * 4).unwrap();
+        let a = rt.alloc_buffer(WORDS * 4).unwrap();
+        let b = rt.alloc_buffer(WORDS * 4).unwrap();
+        tape_over(rt, &src, &a, &b).expect("a tape over plain buffers is still built");
+    });
+}
+
+#[test]
+fn a_sq_norm_plan_refuses_a_window_over_a_fenced_buffer() {
+    with_gpu(|rt| {
+        let alloc = SharedAlloc::new(rt, WORDS * 4).unwrap();
+        let fenced = alloc.shared_buf().to_gpu_buffer().unwrap();
+        let plain = rt.alloc_buffer(WORDS * 4).unwrap();
+        SqNormPlan::new(rt, &[SqWindow::dense(&plain, 0, DType::F32, WORDS)], "plain").expect("a plain window");
+        let err = SqNormPlan::new(rt, &[SqWindow::dense(&fenced, 0, DType::F32, WORDS)], "fenced")
+            .err()
+            .expect("the plan keeps the address, so it refuses a fenced buffer");
+        assert!(err.contains("SharedBuf"), "{err}");
+    });
+}
+
+#[test]
+fn an_icb_smoke_command_refuses_a_fenced_buffer() {
+    with_gpu(|rt| {
+        let alloc = SharedAlloc::new(rt, WORDS * 4).unwrap();
+        let fenced = alloc.shared_buf().to_gpu_buffer().unwrap();
+        let plain = rt.alloc_buffer(WORDS * 4).unwrap();
+        let mut smoke = IcbCopySmoke::new(rt, WORDS).expect("icb smoke");
+        for (src, dst) in [(&fenced, &plain), (&plain, &fenced)] {
+            let err = smoke
+                .encode_copy(src, dst)
+                .expect_err("an ICB command freezes the buffer");
+            assert!(err.contains("SharedBuf"), "{err}");
+        }
+    });
+}
+
+/// AC7, with a role-less bind: a kernel that only reads the adopted buffer is
+/// stamped as a write (`bind_gpu_buf` carries no role), so a host read waits
+/// for the queued command: `NotSubmitted` until it is flushed.
+#[test]
+fn a_queued_role_less_read_of_the_adopted_buffer_holds_up_a_host_read_until_synced() {
+    with_gpu(|rt| {
+        rt.set_async_encode(true).unwrap();
+        let alloc = SharedAlloc::new(rt, WORDS * 4).unwrap();
+        let shared = alloc.shared_buf();
+        let adopted = shared.to_gpu_buffer().unwrap();
+        let sink = rt.alloc_buffer(WORDS * 4).unwrap();
+        copy_words(rt, &adopted, &sink).unwrap();
+        assert!(
+            shared.last_write() > rt.last_signaled_value(),
+            "stamped as a write, still queued"
+        );
+        let err = shared.read().err().expect("a host read behind the queued command");
+        assert!(err.is_not_submitted(), "{err:?}");
+        rt.synchronize().unwrap();
+        drop(shared.read().expect("after the sync the read is granted"));
+    });
+}
+
+#[test]
+fn a_refused_map_leaves_the_runtime_usable_and_unpoisoned() {
+    with_gpu(|rt| {
+        let alloc = SharedAlloc::new(rt, WORDS * 4).unwrap();
+        let shared = alloc.shared_buf();
+        let adopted = shared.to_gpu_buffer().unwrap();
+        let a = rt.alloc_buffer(WORDS * 4).unwrap();
+        let b = rt.alloc_buffer(WORDS * 4).unwrap();
+        let lease = shared.read().unwrap();
+        for _ in 0..3 {
+            assert!(adopted.try_contents_f32().is_err());
+        }
+        assert!(!rt.is_poisoned(), "a refused map must not poison");
+        copy_words(rt, &a, &b).expect("the runtime-wide lease was released by the refused map");
+        drop(lease);
+        drop(adopted.try_contents_f32().expect("and the buffer lease was not leaked"));
+    });
+}
+
+#[test]
+fn a_host_map_after_a_queued_bind_waits_for_it_and_sees_the_write() {
+    with_gpu(|rt| {
+        rt.set_async_encode(true).unwrap();
+        let alloc = SharedAlloc::new(rt, WORDS * 4).unwrap();
+        let gpu = alloc.shared_buf().to_gpu_buffer().unwrap();
+        let src = rt.alloc_buffer(WORDS * 4).unwrap();
+        src.write_u32(&[0x5A5A_0001; WORDS]);
+        copy_words(rt, &src, &gpu).unwrap();
+        let words = gpu.try_read_u32().expect("a map commits, waits and reads");
+        assert_eq!(
+            words,
+            vec![0x5A5A_0001; WORDS],
+            "the map ran ahead of the queued GPU write"
+        );
     });
 }

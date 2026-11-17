@@ -365,6 +365,9 @@ impl DecodeIcb {
                                 index = *index
                             ));
                         }
+                        // A replay runs no binder, so it would skip the fence stamp
+                        // and the lease check of a buffer that backs a `SharedBuf`.
+                        buf.refuse_fenced(&format!("DecodeIcb: command {i} binds index {}", *index))?;
                         if *byte_offset >= buf.nbytes() {
                             return Err(format!(
                                 "DecodeIcb: command {i} binds index {index} at byte offset {byte_offset}, \

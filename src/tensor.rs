@@ -322,6 +322,27 @@ impl GpuBuffer {
             && std::sync::Weak::as_ptr(&self.inner.runtime) as usize == runtime_addr
     }
 
+    /// Refuse a buffer that backs a [`crate::shared_buf::SharedBuf`], for a
+    /// route that freezes the buffer's address (or its `MTLBuffer`) somewhere
+    /// no bind can stamp the fence again: a DecodeIcb tape, an ICB command, a
+    /// plan holding an address, an `MTLTensor` bound by resource id. Such a
+    /// route would replay a GPU use past the host leases. `route` names it in
+    /// the error.
+    ///
+    /// The fence is installed when the `SharedBuf` is made, over a buffer
+    /// allocated for it, before any other handle to the buffer exists, so a
+    /// buffer cannot become fenced after a route has accepted it.
+    pub(crate) fn refuse_fenced(&self, route: &str) -> Result<(), String> {
+        if self.inner.fence().is_some() {
+            return Err(format!(
+                "{route}: the buffer backs a SharedBuf (it carries a host fence) and this route \
+                 freezes its address where no bind can stamp that fence; bind it with \
+                 bind_gpu_buf on every encode instead"
+            ));
+        }
+        Ok(())
+    }
+
     /// Whether two handles name the same Metal allocation.
     ///
     /// `GpuBuffer` has no subrange metadata, so sharing the allocation means
@@ -825,6 +846,13 @@ impl Tensor {
     /// [`GpuRuntime::shared_event`]) before the other side touches the buffer
     /// again. A host mapping during a foreign write is a data race on the
     /// mapped slice.
+    ///
+    /// Never wrap the `MTLBuffer` of a [`crate::shared_buf::SharedAlloc`] or
+    /// [`crate::shared_buf::SharedBuf`] (reachable through
+    /// [`GpuBuffer::metal`]): the wrapper is a new, unfenced owner of the same
+    /// bytes, so binding or mapping it ignores the host leases that the
+    /// `SharedBuf` hands out. That is "the CPU through another pointer" in the
+    /// paragraph above.
     ///
     /// ```compile_fail,E0133
     /// # use objc2::rc::Retained;

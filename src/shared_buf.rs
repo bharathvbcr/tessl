@@ -79,7 +79,12 @@
 //! re-stamp on replay, any bind of a fenced buffer during an ICB capture is
 //! refused: the stamp-and-check in `Binder::bind_owned` is the one place every
 //! owned bind passes, and it fails the binder before the tape can record the
-//! buffer. A tape therefore never contains a buffer that has a fence.
+//! buffer. `DecodeIcb::from_commands` takes public `DecodeIcbBind::Buf` values
+//! that did not come from a capture, so it refuses a fenced buffer too. The
+//! other routes that freeze a buffer's address (an `MTLTensor` bound by
+//! resource id, a `SqNormPlan` window, an ICB smoke command) refuse it by the
+//! same check (`GpuBuffer::refuse_fenced`). A tape therefore never contains a
+//! buffer that has a fence.
 //!
 //! ```compile_fail,E0277
 //! // A `GpuBuffer` is `!Send`: the handle `to_gpu_buffer` returns cannot be
@@ -513,7 +518,10 @@ impl SharedBuf {
     /// handle is `!Send`, like every `GpuBuffer`; threads that are not the
     /// encoding thread keep leasing through `SharedBuf`.
     ///
-    /// `None` when called on any thread but the runtime's own. A `GpuBuffer`
+    /// `None` for either of two reasons: the buffer is not backed by a pool
+    /// allocation (every `SharedBuf` made today is, so this cannot happen now,
+    /// and the `Option` is the signature this method has always had), or the
+    /// call is made on a thread other than the runtime's own. A `GpuBuffer`
     /// made on a worker thread could be dropped there, and its drop schedules
     /// a recycle on the runtime, which must not happen off the runtime's
     /// thread. (`SharedBuf` is `Send + Sync`, so the call itself can be made

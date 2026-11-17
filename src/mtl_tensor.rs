@@ -283,7 +283,9 @@ pub fn alloc_device_tensor(rt: &Arc<GpuRuntime>, dims: &[usize], dtype: QuantDTy
 /// No remaining caller obligation is known. What this section used to ask of
 /// the caller — `byte_offset` aligned per `tensorSizeAndAlignWithDescriptor` —
 /// is checked here, as are the window fitting inside `buf` and `buf` belonging
-/// to `rt`; each failure is an `Err`. It stays an `unsafe fn` so that making it
+/// to `rt`; each failure is an `Err`, and so is a `buf` that backs a
+/// [`crate::shared_buf::SharedBuf`] (an `MTLTensor` is bound by resource id,
+/// past the host fence). It stays an `unsafe fn` so that making it
 /// safe is a deliberate API change, not a side effect of fixing its layout.
 pub unsafe fn tensor_from_buffer(
     rt: &Arc<GpuRuntime>,
@@ -297,6 +299,8 @@ pub unsafe fn tensor_from_buffer(
     if !buf.inner.runtime.ptr_eq(&Arc::downgrade(rt)) {
         return Err("tensor buffer belongs to a different runtime".into());
     }
+    // `bind_mtl_tensor` binds by resource id, which no `Binder` fence check sees.
+    buf.refuse_fenced("tensor_from_buffer")?;
     let mtl_dtype = dtype.to_mtl()?;
     let desc = make_descriptor(dims, mtl_dtype, MTLTensorUsage::Compute, TensorLayout::DenseInBuffer)?;
     let align = rt.device.tensorSizeAndAlignWithDescriptor(&desc);

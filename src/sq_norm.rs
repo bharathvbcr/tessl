@@ -109,6 +109,9 @@ impl SqNormPlan {
             // The kernel reads it by address alone, so nothing binds it: only
             // this runtime's residency set makes it visible to the GPU.
             require_runtime(rt, w.buf, format_args!("{what}: window {i}"))?;
+            // The plan keeps the address and the kernel reads it on every
+            // encode, with no bind to stamp a host fence.
+            w.buf.refuse_fenced(&format!("{what}: window {i}"))?;
             let per_row = w.width.div_ceil(SQ_PIECE);
             let first = pieces;
             pieces += (w.rows * per_row) as u64;

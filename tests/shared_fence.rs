@@ -312,3 +312,26 @@ fn a_host_map_after_a_queued_bind_waits_for_it_and_sees_the_write() {
         );
     });
 }
+
+/// A plan keeps only each window's address, so it must retain the buffer: a
+/// dropped buffer would otherwise be recycled into a fresh `SharedAlloc`
+/// (with its own, unstamped fence) while the plan still names its address.
+#[test]
+fn a_sq_norm_plan_keeps_its_buffer_out_of_the_freelist() {
+    with_gpu(|rt| {
+        let n = 4096usize;
+        let plain = rt.alloc_buffer(n * 4).unwrap();
+        let old_addr = plain.metal().contents().as_ptr() as usize;
+        let plan = SqNormPlan::new(rt, &[SqWindow::dense(&plain, 0, DType::F32, n)], "pin").unwrap();
+        rt.synchronize().unwrap();
+        drop(plain);
+        rt.synchronize().unwrap();
+        let alloc = SharedAlloc::new(rt, n * 4).unwrap();
+        assert_ne!(
+            alloc.shared_buf().host_addr(),
+            old_addr,
+            "the pool recycled a buffer a live plan still names by address"
+        );
+        drop(plan);
+    });
+}

@@ -93,6 +93,12 @@ pub struct SqNormPlan {
     words: Vec<u32>,
     slots: u32,
     pieces: u32,
+    /// One handle per window. The table holds each window's raw GPU address,
+    /// so the plan pins the buffers: without this a buffer could be dropped,
+    /// its `MTLBuffer` recycled to an unrelated owner (a fresh `SharedAlloc`
+    /// with its own fence, say), and `encode` would read that owner's bytes
+    /// unstamped.
+    _pinned: Vec<GpuBuffer>,
 }
 
 impl SqNormPlan {
@@ -141,6 +147,7 @@ impl SqNormPlan {
             words,
             slots,
             pieces: pieces as u32,
+            _pinned: windows.iter().map(|sw| sw.buf.clone()).collect(),
         })
     }
 
@@ -169,8 +176,8 @@ impl SqNormPlan {
     /// [`Self::table_words`]; `parts` has room for [`Self::parts_words`] words
     /// (each piece's sum, then its shift), every one written here; `out`
     /// for [`SQ_OUT_WORDS`], read by [`decode_sq_norm`] once the work is
-    /// done. The windows' buffers must stay alive until then: the table
-    /// names them by address, so nothing here retains them. A plan with no
+    /// done. The plan retains the windows' buffers, so the table's addresses
+    /// stay valid for as long as the plan lives. A plan with no
     /// pieces records nothing and leaves `out` alone.
     pub fn encode(
         &self,

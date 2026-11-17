@@ -330,8 +330,13 @@ impl GpuBuffer {
     /// the error.
     ///
     /// The fence is installed when the `SharedBuf` is made, over a buffer
-    /// allocated for it, before any other handle to the buffer exists, so a
-    /// buffer cannot become fenced after a route has accepted it.
+    /// allocated for it, before any other handle to the buffer exists. So a
+    /// buffer cannot become fenced after a route has accepted it, provided
+    /// the route retains the `GpuBuffer` it accepted: a route that kept only
+    /// the address would let the buffer be dropped and its `MTLBuffer`
+    /// recycled into a new, fenced allocation. Every route that calls this
+    /// retains its buffers (the tape's `DecodeIcbBind::Buf`, `GpuTensor`'s
+    /// storage, `SqNormPlan`'s pinned handles, `IcbCopySmoke`'s `src`/`dst`).
     pub(crate) fn refuse_fenced(&self, route: &str) -> Result<(), String> {
         if self.inner.fence().is_some() {
             return Err(format!(

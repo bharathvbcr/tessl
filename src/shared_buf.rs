@@ -117,7 +117,7 @@ use ojas_core::{BackendId, DeviceBuffer, FenceError, HostLease, HostLeaseMut, Ma
 
 use crate::runtime::host_fence::HostFence;
 use crate::runtime::GpuRuntime;
-use crate::tensor::{GpuBuffer, PooledBuffer};
+use crate::tensor::{GpuBuffer, RetireQueue, RetireToken};
 
 /// Why a host lease or a GPU bind on a [`SharedBuf`] was refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -320,7 +320,7 @@ pub(crate) struct SharedBufInner {
     _mtl: Retained<ProtocolObject<dyn MTLBuffer>>,
     /// Retains the underlying pooled buffer so dropping a `SharedAlloc` does
     /// not recycle the memory while a `SharedBuf` or `HostLease` is still live.
-    _pooled: Arc<PooledBuffer>,
+    _pooled: RetireToken,
     /// The pooled buffer's fence, the same one every `GpuBuffer` over it sees.
     fence: Arc<BufferFence>,
 }
@@ -330,33 +330,46 @@ pub(crate) struct SharedBufInner {
 // `MTLEvent` `Send + Sync` (`MTLEvent.rs:14`) but declares `MTLBuffer` with no
 // such supertrait (`MTLBuffer.rs:23`), because it cannot know per protocol;
 // that is the only reason `Retained<ProtocolObject<dyn MTLBuffer>>` is not
-// `Send`/`Sync`. Three facts discharge it:
+// `Send`/`Sync`. `SharedBuf` is `Clone`, so any number of handles share this
+// one value through an `Arc`, and the last one to drop runs this struct's
+// destructor on whatever thread that is. Four facts discharge it:
 //
 // 1. No Objective-C message reaches the retained `MTLBuffer` after
 //    construction except its release on drop, which is an atomic reference
 //    count decrement that Objective-C permits from any thread. `contents()`
 //    was read once into `ptr` and `length()` is not read again; the GPU
-//    address and every bind go through the owning `GpuBuffer` on the encoding
-//    thread, never through this struct.
-// 2. The pointee is `MTLStorageMode.shared` memory: Apple documents it as
+//    address and every bind go through a `GpuBuffer` on the encoding thread,
+//    never through this struct.
+// 2. The pooled buffer (`_pooled`) is a `RetireToken`, whose destructor never
+//    runs `PooledBuffer::drop` off the runtime's thread while the runtime is
+//    alive: it parks the buffer in the runtime's retire queue, and the runtime
+//    drops it on its own thread. So the last handle dropping on a worker
+//    thread runs no runtime code: no `Weak<GpuRuntime>` is upgraded and no
+//    recycle is scheduled from here. Once the runtime is gone the queue is
+//    closed and the drop runs in place, where `PooledBuffer::drop` finds no
+//    runtime and only releases the `MTLBuffer` (fact 1) and the ledger
+//    charge (a `Send + Sync` trait object).
+// 3. The pointee is `MTLStorageMode.shared` memory: Apple documents it as
 //    visible to CPU and GPU at one fixed address for the buffer's life, and
 //    the buffer is kept alive by `_mtl` (and by `_pooled` which keeps the
 //    pool from recycling it). Apple states no further thread-safety for `MTLBuffer`;
 //    what Metal leaves to the caller is exactly the CPU/GPU ordering that the
-//    stamps, the lease counter and the lifetime-event fence below enforce
+//    stamps, the lease counter and the lifetime-event fence enforce
 //    (`MTLBuffer.rs:15-18`).
-// 3. Rust-side data races on the bytes are excluded by `lease`: any number of
-//    `&[u8]` readers or exactly one `&mut [u8]` writer, and a GPU bind is
-//    refused while a conflicting lease is live. The remaining fields are
-//    atomics and a `HostFence`, which is `Send + Sync` without `unsafe`
-//    (asserted in `runtime/host_fence.rs`).
+// 4. Rust-side data races on the bytes are excluded by the fence's `lease`:
+//    any number of `&[u8]` readers or exactly one `&mut [u8]` writer, and a
+//    GPU bind or a host map of a derived `GpuBuffer` is refused while a
+//    conflicting lease is live. The fence is on the pooled buffer, not on any
+//    handle, so a clone of the `SharedBuf` contends for the same lease. The
+//    remaining state is atomics and a `HostFence`, which is `Send + Sync`
+//    without `unsafe` (asserted in `runtime/host_fence.rs`).
 unsafe impl Send for SharedBufInner {}
 // SAFETY: as `Send`; every `&self` method touches only atomics, the fence, or
 // bytes guarded by `lease`.
 unsafe impl Sync for SharedBufInner {}
 
 impl SharedBuf {
-    pub(crate) fn new(gpu: &GpuBuffer, len: usize, fence: HostFence) -> Result<Self, String> {
+    pub(crate) fn new(gpu: &GpuBuffer, len: usize, fence: HostFence, retire: Arc<RetireQueue>) -> Result<Self, String> {
         let mtl = &gpu.inner.buffer;
         let mode = mtl.storageMode();
         if mode != MTLStorageMode::Shared {
@@ -373,7 +386,7 @@ impl SharedBuf {
             len,
             gpu_addr: gpu.inner.gpu_addr,
             _mtl: mtl.clone(),
-            _pooled: Arc::clone(&gpu.inner),
+            _pooled: RetireToken::new(&gpu.inner, retire),
             fence: Arc::clone(gpu.inner.fence.get_or_init(|| Arc::new(BufferFence::new(fence)))),
         };
         Ok(Self { inner: Arc::new(inner) })
@@ -500,12 +513,13 @@ impl SharedBuf {
     /// handle is `!Send`, like every `GpuBuffer`; threads that are not the
     /// encoding thread keep leasing through `SharedBuf`.
     ///
-    /// Always `Some`: every `SharedBuf` is backed by a pool allocation. The
-    /// `Option` is the signature this method has always had.
+    /// `None` when called on any thread but the runtime's own. A `GpuBuffer`
+    /// made on a worker thread could be dropped there, and its drop schedules
+    /// a recycle on the runtime, which must not happen off the runtime's
+    /// thread. (`SharedBuf` is `Send + Sync`, so the call itself can be made
+    /// anywhere.)
     pub fn to_gpu_buffer(&self) -> Option<GpuBuffer> {
-        Some(GpuBuffer {
-            inner: Arc::clone(&self.inner._pooled),
-        })
+        self.inner._pooled.gpu_buffer()
     }
 }
 
@@ -807,7 +821,7 @@ impl SharedAlloc {
     /// Allocate `nbytes` (at least one) from `rt`'s pool.
     pub fn new(rt: &GpuRuntime, nbytes: usize) -> Result<Self, String> {
         let gpu = rt.alloc_buffer(nbytes.max(1))?;
-        let core = SharedBuf::new(&gpu, nbytes.max(1), rt.host_fence().clone())?;
+        let core = SharedBuf::new(&gpu, nbytes.max(1), rt.host_fence().clone(), rt.retire_queue())?;
         Ok(Self { core, gpu })
     }
 
@@ -1142,6 +1156,132 @@ mod tests {
         let err = result.expect_err("a replayed tape would skip the stamp");
         assert!(err.contains("ICB capture"), "{err}");
         assert_eq!(shared.last_use(), 0, "a refused capture bind stamps nothing");
+    }
+
+    /// Counts the pool's charges by class, so a double or a missed release shows.
+    #[derive(Default)]
+    struct CountingLedger {
+        live: std::sync::atomic::AtomicI64,
+        cached: std::sync::atomic::AtomicI64,
+    }
+
+    impl CountingLedger {
+        fn slot(&self, class: crate::pool_ledger::LedgerClass) -> &std::sync::atomic::AtomicI64 {
+            match class {
+                crate::pool_ledger::LedgerClass::Live => &self.live,
+                crate::pool_ledger::LedgerClass::Cached => &self.cached,
+            }
+        }
+        fn held(&self) -> (i64, i64) {
+            (self.live.load(Ordering::SeqCst), self.cached.load(Ordering::SeqCst))
+        }
+    }
+
+    impl crate::pool_ledger::PoolLedger for CountingLedger {
+        fn try_charge(
+            &self,
+            class: crate::pool_ledger::LedgerClass,
+            bytes: u64,
+        ) -> Result<(), crate::pool_ledger::LedgerRefused> {
+            self.slot(class).fetch_add(bytes as i64, Ordering::SeqCst);
+            Ok(())
+        }
+        fn release(&self, class: crate::pool_ledger::LedgerClass, bytes: u64) {
+            self.slot(class).fetch_sub(bytes as i64, Ordering::SeqCst);
+        }
+    }
+
+    /// A runtime with the counting ledger installed and one `SharedBuf` over a
+    /// fresh pool allocation (the encoding thread's `GpuBuffer` handle is gone).
+    fn runtime_with_shared_buf() -> (Arc<GpuRuntime>, Arc<CountingLedger>, SharedBuf) {
+        let rt = GpuRuntime::new().unwrap();
+        let ledger = Arc::new(CountingLedger::default());
+        rt.set_pool_ledger(Some(ledger.clone())).unwrap();
+        let shared = SharedAlloc::new(&rt, 4096).unwrap().into_shared_buf();
+        assert!(ledger.held().0 > 0, "the allocation is charged live");
+        (rt, ledger, shared)
+    }
+
+    #[test]
+    fn dropping_the_last_handle_on_a_worker_schedules_nothing_on_the_runtime() {
+        let (rt, ledger, shared) = runtime_with_shared_buf();
+        let charged = ledger.held().0;
+
+        let clone = shared.clone();
+        std::thread::spawn(move || drop(clone)).join().unwrap();
+        assert!(
+            !rt.deferred_pending(),
+            "a handle that was not the last released nothing"
+        );
+
+        std::thread::spawn(move || drop(shared)).join().unwrap();
+        assert!(
+            !rt.deferred_pending(),
+            "the worker's drop ran no runtime code: nothing was scheduled from it"
+        );
+        assert_eq!(
+            ledger.held(),
+            (charged, 0),
+            "and the pool charge is untouched until the runtime acts"
+        );
+
+        // The runtime thread's next drain takes the release, once.
+        rt.synchronize().unwrap();
+        assert_eq!(rt.pool_resident().live_bytes, 0);
+        assert_eq!(
+            ledger.held(),
+            (0, charged),
+            "recycled exactly once: live moved to cached"
+        );
+        rt.trim_free_list();
+        assert_eq!(ledger.held(), (0, 0), "and the ledger balances");
+    }
+
+    #[test]
+    fn a_worker_release_is_parked_for_the_runtime_thread_and_drained_there() {
+        let (rt, _ledger, shared) = runtime_with_shared_buf();
+        assert_eq!(rt.retire_queue().parked_len(), 0);
+        std::thread::spawn(move || drop(shared)).join().unwrap();
+        assert_eq!(rt.retire_queue().parked_len(), 1, "parked, not released");
+        rt.synchronize().unwrap();
+        assert_eq!(rt.retire_queue().parked_len(), 0, "the runtime thread dropped it");
+    }
+
+    #[test]
+    fn a_release_after_the_runtime_is_gone_hands_the_charge_back_once() {
+        let (rt, ledger, shared) = runtime_with_shared_buf();
+        let held = ledger.held();
+        assert!(held.0 > 0);
+        drop(rt);
+        assert_eq!(ledger.held(), held, "a live buffer keeps its charge past its runtime");
+        std::thread::spawn(move || drop(shared)).join().unwrap();
+        assert_eq!(
+            ledger.held(),
+            (0, 0),
+            "released exactly once, with no runtime to schedule on"
+        );
+    }
+
+    #[test]
+    fn a_parked_release_is_dropped_with_the_runtime() {
+        let (rt, ledger, shared) = runtime_with_shared_buf();
+        std::thread::spawn(move || drop(shared)).join().unwrap();
+        assert_eq!(rt.retire_queue().parked_len(), 1);
+        drop(rt);
+        assert_eq!(
+            ledger.held(),
+            (0, 0),
+            "the runtime's drop released what was parked, once"
+        );
+    }
+
+    #[test]
+    fn to_gpu_buffer_is_refused_off_the_runtime_thread() {
+        let rt = GpuRuntime::new().unwrap();
+        let shared = SharedAlloc::new(&rt, 64).unwrap().into_shared_buf();
+        assert!(shared.to_gpu_buffer().is_some());
+        let off = std::thread::scope(|s| s.spawn(|| shared.to_gpu_buffer().is_none()).join().unwrap());
+        assert!(off, "a `GpuBuffer` made on a worker could be dropped there");
     }
 
     #[test]

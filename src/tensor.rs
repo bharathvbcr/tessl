@@ -11,7 +11,8 @@
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_metal::{MTLBuffer, MTLDevice, MTLResource, MTLStorageMode};
-use std::sync::{Arc, OnceLock, Weak};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
+use std::thread::ThreadId;
 
 use crate::runtime::{BufferKind, GpuRuntime};
 use crate::shared_buf::BufferFence;
@@ -110,6 +111,141 @@ impl Drop for PooledBuffer {
             BufferKind::Hot => rt.schedule_hot_retirement(buffer),
             BufferKind::External => rt.schedule_external_release(buffer),
             BufferKind::Cold | BufferKind::Bump => rt.schedule_cold_recycle(buffer, self.nbytes),
+        }
+    }
+}
+
+/// Where a [`PooledBuffer`] released off the runtime's thread waits for that
+/// thread.
+///
+/// A `GpuRuntime` is `!Send`, and `PooledBuffer::drop` upgrades its `Weak`
+/// handle and schedules the recycle on it. Run on a worker thread, that would
+/// touch the runtime off its thread, and if the upgraded `Arc` were the last
+/// one, run `GpuRuntime::drop` there. So the one holder that can be dropped
+/// off-thread ([`RetireToken`], inside a `SharedBuf`) parks its
+/// `Arc<PooledBuffer>` here instead, and the runtime drops it on its own
+/// thread at its next drain. The queue is closed when the runtime goes; after
+/// that a release runs `PooledBuffer::drop` in place, which finds no runtime
+/// and only hands the ledger charge back.
+pub(crate) struct RetireQueue {
+    /// The thread that made the runtime, which is the only one it runs on.
+    owner: ThreadId,
+    /// `None` once the runtime is gone.
+    parked: Mutex<Option<Vec<Arc<PooledBuffer>>>>,
+}
+
+// SAFETY: the queue only stores `Arc<PooledBuffer>` and hands them back. A
+// `PooledBuffer` is `!Send` because it holds a `Retained<MTLBuffer>`, a
+// `Weak<GpuRuntime>` and an `Arc<dyn PoolLedger>`; none of those is touched
+// here. Moving the `Arc` is an atomic count operation, and the buffer is only
+// ever dropped on the owner thread (`drain`) or, once the queue is closed and
+// the runtime gone, by `PooledBuffer::drop`'s no-runtime branch, which sends
+// the `MTLBuffer` its release (atomic) and calls the `Send + Sync` ledger.
+unsafe impl Send for RetireQueue {}
+// SAFETY: as `Send`; every access to `parked` is behind the mutex.
+unsafe impl Sync for RetireQueue {}
+
+impl RetireQueue {
+    /// A queue owned by the calling thread. The runtime makes one at construction.
+    pub(crate) fn new() -> Arc<Self> {
+        Arc::new(Self {
+            owner: std::thread::current().id(),
+            parked: Mutex::new(Some(Vec::new())),
+        })
+    }
+
+    /// Release `buf` from wherever the caller is: in place on the owner thread
+    /// or once the queue is closed, parked otherwise.
+    fn retire(&self, buf: Arc<PooledBuffer>) {
+        if std::thread::current().id() != self.owner {
+            let mut parked = self.parked.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(items) = parked.as_mut() {
+                items.push(buf);
+                return;
+            }
+        }
+        drop(buf);
+    }
+
+    /// Whether this is the runtime's own thread. `GpuBuffer` is `!Send`, so a
+    /// handle made anywhere else could be dropped there.
+    pub(crate) fn on_owner_thread(&self) -> bool {
+        std::thread::current().id() == self.owner
+    }
+
+    /// Drop what other threads parked, on the owner thread (the caller). Each
+    /// drop schedules its recycle exactly as an owner-thread release does.
+    pub(crate) fn drain(&self) {
+        let items = {
+            let mut parked = self.parked.lock().unwrap_or_else(PoisonError::into_inner);
+            parked.as_mut().map(std::mem::take).unwrap_or_default()
+        };
+        drop(items);
+    }
+
+    /// How many releases are parked.
+    pub(crate) fn parked_len(&self) -> usize {
+        self.parked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .map_or(0, Vec::len)
+    }
+
+    /// Close the queue and drop what is parked. Run when the runtime is dropped.
+    pub(crate) fn close(&self) {
+        let items = self.parked.lock().unwrap_or_else(PoisonError::into_inner).take();
+        drop(items);
+    }
+}
+
+/// Closes a runtime's [`RetireQueue`] when the runtime's fields drop, after
+/// its `Drop` body has waited for the GPU.
+pub(crate) struct RetireGuard(pub(crate) Arc<RetireQueue>);
+
+impl Drop for RetireGuard {
+    fn drop(&mut self) {
+        self.0.close();
+    }
+}
+
+/// The `Send` handle a `SharedBuf` keeps on its pooled buffer. Dropping it on
+/// any thread but the runtime's parks the buffer for that thread instead of
+/// running `PooledBuffer::drop` here.
+pub(crate) struct RetireToken {
+    buf: Option<Arc<PooledBuffer>>,
+    queue: Arc<RetireQueue>,
+}
+
+// SAFETY: the `Arc<PooledBuffer>` inside is never dropped off the owner thread
+// while the runtime lives: `Drop` hands it to the queue (see `RetireQueue`).
+// Cloning it out is refused off the owner thread (`gpu_buffer`).
+unsafe impl Send for RetireToken {}
+// SAFETY: `&RetireToken` offers only `gpu_buffer`, which is owner-thread-only,
+// and `fence`, which reads a `OnceLock` of `Send + Sync` state.
+unsafe impl Sync for RetireToken {}
+
+impl RetireToken {
+    pub(crate) fn new(buf: &Arc<PooledBuffer>, queue: Arc<RetireQueue>) -> Self {
+        Self {
+            buf: Some(Arc::clone(buf)),
+            queue,
+        }
+    }
+
+    /// A `GpuBuffer` over the pooled buffer, or `None` off the runtime's thread.
+    pub(crate) fn gpu_buffer(&self) -> Option<GpuBuffer> {
+        if !self.queue.on_owner_thread() {
+            return None;
+        }
+        self.buf.as_ref().map(|b| GpuBuffer { inner: Arc::clone(b) })
+    }
+}
+
+impl Drop for RetireToken {
+    fn drop(&mut self) {
+        if let Some(buf) = self.buf.take() {
+            self.queue.retire(buf);
         }
     }
 }

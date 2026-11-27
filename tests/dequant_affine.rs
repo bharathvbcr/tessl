@@ -1071,6 +1071,103 @@ fn a_fault_word_that_is_too_small_foreign_or_overlapping_is_refused() {
     });
 }
 
+/// A wrapped GPU-private one-word buffer: the CPU cannot map it, so the host-side fault read cannot see it.
+fn private_fault_tensor(rt: &Arc<GpuRuntime>) -> tessl::Tensor {
+    use objc2_metal::{MTLDevice, MTLResourceOptions};
+    let raw = rt
+        .device
+        .newBufferWithLength_options(4, MTLResourceOptions::StorageModePrivate)
+        .expect("private buffer");
+    // SAFETY: a fresh buffer only this runtime touches.
+    unsafe { tessl::Tensor::from_mtl_buffer(rt, raw, &[1], tessl::DType::F32, 0) }.expect("wrap private")
+}
+
+/// The reader is public on its own: on a GPU-private buffer it must give `Unread`, not map it.
+#[test]
+fn the_fault_reader_returns_unread_for_a_private_buffer() {
+    with_gpu(|rt| {
+        let t = private_fault_tensor(rt);
+        match check_dequant_affine_fault(&t.buffer) {
+            Err(DequantAffineFault::Unread { .. }) => {}
+            other => panic!("a private fault buffer must be Unread, got {other:?}"),
+        }
+    });
+}
+
+/// A zero-row call is a validated no-op, and that validation covers the fault buffer's storage too.
+#[test]
+fn a_private_fault_buffer_is_refused_even_when_there_are_zero_rows() {
+    with_gpu(|rt| {
+        let (c, b, out) = tiny(rt, 1, 64, 64, 8);
+        let private = private_fault_tensor(rt);
+        let zero_rows = QuantShape { rows: 0, ..c.shape() };
+        let e = refuse(rt, AffineBits::Q8, b.bank(), &out, &private.buffer, zero_rows);
+        assert!(e.contains("fault") && e.contains("private"), "{e}");
+    });
+}
+
+/// The kernel writes the fault buffer, so it may not be the biases or the packed codes either
+/// (the scales and the output are covered above).
+#[test]
+fn a_fault_buffer_that_is_the_biases_or_the_packed_codes_is_refused() {
+    with_gpu(|rt| {
+        let (c, b, out) = tiny(rt, 2, 128, 64, 8);
+        for (what, fault) in [("biases", &b.biases), ("packed", &b.packed)] {
+            let e = refuse(rt, AffineBits::Q8, b.bank(), &out, fault, c.shape());
+            assert!(e.contains("overlap") && e.contains("fault"), "fault = {what}: {e}");
+        }
+    });
+}
+
+/// The kernel stores to word 0 only. In a larger fault buffer word 1 is neither written nor read,
+/// and `Raised.word` is the value read from word 0 (a faulting dequant stores 1), not an index.
+#[test]
+fn only_word_zero_of_a_larger_fault_buffer_is_written_or_read() {
+    with_gpu(|rt| {
+        let (packed, scales, biases, out) = (
+            rt.alloc_buffer(64).expect("packed"),
+            rt.alloc_buffer(8).expect("scales"),
+            rt.alloc_buffer(8).expect("biases"),
+            rt.alloc_buffer(128).expect("out"),
+        );
+        let bank = DequantAffineBank {
+            packed: &packed,
+            scales: &scales,
+            biases: &biases,
+        };
+        let shape = QuantShape {
+            rows: 1,
+            cols: 64,
+            group_size: 64,
+        };
+        let fault = rt.alloc_buffer(16).expect("fault");
+        fault.write_u32(&[0, 0xdead_beef, 0, 0]);
+        // Codes all 1, scale bf16 +1.0 (0x3f80), bias 0: every output is finite.
+        packed.write_u32(&[0x0101_0101; 16]);
+        scales.write_bf16_bits(&[0x3f80, 0, 0, 0]);
+        biases.write_bf16_bits(&[0, 0, 0, 0]);
+        dequant_affine_q8_bf16(rt, bank, &out, &fault, shape).expect("clean dequant");
+        rt.synchronize().expect("sync");
+        assert_eq!(
+            check_dequant_affine_fault(&fault),
+            Ok(()),
+            "word 0 is clear; the non-zero word 1 is not the fault"
+        );
+        assert_eq!(fault.read_u32()[1], 0xdead_beef, "the kernel wrote past word 0");
+
+        // An infinite scale gives infinite outputs: the kernel stores 1 into word 0.
+        scales.write_bf16_bits(&[0x7f80, 0, 0, 0]);
+        dequant_affine_q8_bf16(rt, bank, &out, &fault, shape).expect("faulting dequant");
+        rt.synchronize().expect("sync");
+        assert_eq!(
+            check_dequant_affine_fault(&fault),
+            Err(DequantAffineFault::Raised { word: 1 }),
+            "the value read from word 0 is 1"
+        );
+        assert_eq!(fault.read_u32()[1], 0xdead_beef, "the kernel wrote past word 0");
+    });
+}
+
 // ------------------------------------------------------------ fault word ---
 
 #[test]

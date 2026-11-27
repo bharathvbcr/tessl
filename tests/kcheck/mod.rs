@@ -10,5 +10,6 @@ pub mod quant;
 pub mod qwen;
 pub mod rest;
 pub mod timesfm3;
+pub mod whisper;
 
 pub use ledger::Ledger;

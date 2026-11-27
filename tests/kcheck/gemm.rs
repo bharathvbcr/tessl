@@ -8,9 +8,9 @@ use crate::common::{
 use tessl::dispatch::{dispatch_1d, set_gpu_buf, set_u32};
 use tessl::gemm::{
     gemm, gemm_epilogue_tiled, gemm_f32, gemm_f32_cpu, gemm_fixed_order_nn, gemm_fixed_order_nt, gemm_fixed_order_tn,
-    gemm_nn_splitk_par_f32, gemm_nt_bf16, gemm_nt_bf16_bias, gemm_nt_f32, gemm_tiled, gemm_tn_bf16, gemm_tn_f32,
-    gemm_tn_splitk_par_bf16, gemm_tn_splitk_par_f32, transpose_f32_into, Activation, BatchStrides, BatchedGemm,
-    EpiTile, Epilogue, GemmBackend, GemmOperands,
+    gemm_nn_splitk_par_f32, gemm_nt_bf16, gemm_nt_bf16_bias, gemm_nt_f16, gemm_nt_f16_bias, gemm_nt_f32, gemm_tiled,
+    gemm_tn_bf16, gemm_tn_f32, gemm_tn_splitk_par_bf16, gemm_tn_splitk_par_f32, transpose_f32_into, Activation,
+    BatchStrides, BatchedGemm, EpiTile, Epilogue, GemmBackend, GemmOperands,
 };
 use tessl::tensor::{bf16_bits_to_f32, f16_bits_to_f32, f32_slice_to_f16, f32_to_bf16_bits_gpu};
 use tessl::{DType, GpuRuntime, PrecisionMode, Tensor};
@@ -546,6 +546,33 @@ fn side(
     });
 }
 
+/// NT GEMM with a fused per-column f32 bias against an f64 reference on the
+/// operands as stored (bf16/f16-rounded) plus the f32 bias.
+fn nt_bias_side(
+    rt: &Arc<GpuRuntime>,
+    ledger: &mut Ledger,
+    dtype: DType,
+    (m, n, k): (usize, usize, usize),
+    kernel: &str,
+    call: impl FnOnce(&Tensor, &Tensor, &Tensor, &Tensor),
+) {
+    let case = mats(rt, Layout::Nt, m, n, k, 0xa1, dtype);
+    let bias_h = random_f32(n, 0xa2);
+    let bias = tensor_f32(rt, &[n], &bias_h);
+    let mut expect = case.expect;
+    for i in 0..m {
+        for (j, &bias_j) in bias_h.iter().enumerate() {
+            expect.c[i * n + j] += f64::from(bias_j);
+            expect.mag[i * n + j] += f64::from(bias_j.abs());
+        }
+    }
+    ledger.credit(rt, kernel, &[kernel], || {
+        call(&case.a, &case.b, &case.c, &bias);
+        sync(rt);
+        check_bound(kernel, &read_c(&case.c), &expect, k, 0.0);
+    });
+}
+
 #[allow(clippy::too_many_arguments)]
 fn accum_side(
     rt: &Arc<GpuRuntime>,
@@ -946,27 +973,46 @@ pub fn run(rt: &Arc<GpuRuntime>, ledger: &mut Ledger) {
         0.0,
     );
 
-    let (m, n, k) = (32usize, 32usize, 32usize);
-    let case = mats(rt, Layout::Nt, m, n, k, 0xa1, DType::BF16);
-    let bias_h = random_f32(n, 0xa2);
-    let bias = tensor_f32(rt, &[n], &bias_h);
-    let mut expect = case.expect;
-    for i in 0..m {
-        for (j, &bias_j) in bias_h.iter().enumerate() {
-            expect.c[i * n + j] += f64::from(bias_j);
-            expect.mag[i * n + j] += f64::from(bias_j.abs());
-        }
-    }
-    ledger.credit(
+    nt_bias_side(
         rt,
+        ledger,
+        DType::BF16,
+        (32, 32, 32),
         "matmul2d_tensorops_nt_bf16_f32_bias",
-        &["matmul2d_tensorops_nt_bf16_f32_bias"],
-        || {
-            gemm_nt_bf16_bias(&case.a, &case.b, &case.c, &bias, false).unwrap();
-            sync(rt);
-            check_bound("nt bias", &read_c(&case.c), &expect, k, 0.0);
+        |a, b, c, bias| {
+            gemm_nt_bf16_bias(a, b, c, bias, false).unwrap();
         },
     );
+
+    // IEEE f16 NT lane: f16-rounded operands make every product exact in f32, so
+    // the f32 reference bound applies with no operand term. K = 33 and the
+    // ragged M and N leave edge tiles in every dimension.
+    for (m, n, k) in [(32usize, 32usize, 32usize), (33, 35, 33)] {
+        side(
+            rt,
+            ledger,
+            Layout::Nt,
+            DType::F16,
+            m,
+            n,
+            k,
+            "matmul2d_tensorops_nt_f16_f32",
+            |a, b, c| {
+                gemm_nt_f16(a, b, c).unwrap();
+            },
+            0.0,
+        );
+        nt_bias_side(
+            rt,
+            ledger,
+            DType::F16,
+            (m, n, k),
+            "matmul2d_tensorops_nt_f16_f32_bias",
+            |a, b, c, bias| {
+                gemm_nt_f16_bias(a, b, c, bias).unwrap();
+            },
+        );
+    }
 
     rt.set_precision(PrecisionMode::F32);
     rt.set_relaxed_precision(false);

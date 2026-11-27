@@ -356,6 +356,22 @@ sequenceDiagram
 cargo add tessl
 ```
 
+That fetches the crates.io release, 0.2.0 (published 2026-09-18). It predates the
+`ojas-core` and `ojas-io` path dependencies, so it lacks the API this README
+describes. `ojas-core` and `ojas-io` are not on crates.io, so current `main` builds
+only from source, with an ojas checkout beside this one:
+
+```bash
+git clone https://github.com/bharathvbcr/ojas.git  research/ojas
+git clone https://github.com/bharathvbcr/tessl.git research/tessl
+cd research/tessl && ./scripts/check_siblings.sh
+```
+
+The directories must be named `ojas` and `tessl` and sit side by side (`Cargo.toml`
+points at `../ojas/ojas-core`). To set up ojas, tessl and gusset together, with a
+copy-paste prompt for a coding agent, see ojas's README, "Quick start"
+(<https://github.com/bharathvbcr/ojas#quick-start>).
+
 Both snippets below are compiled and run as examples, so they cannot drift from
 the API:
 
@@ -660,6 +676,7 @@ suite is warning-free. Each row is a capability the crate does not have.
 
 - **OS:** Apple Silicon, macOS 26 or newer
 - **Toolchain:** Xcode 26 with the Metal Toolchain (`xcodebuild -downloadComponent MetalToolchain`)
+- **Sibling checkout:** ojas at `../ojas` (see Quickstart); `./scripts/check_siblings.sh` verifies it
 - **Language:** Rust 1.100+ (owner override, 2026-11-12; it was 1.97, the floor the `ojas-core` / `ojas-io` path dependencies inherit from the ojas workspace, which is 1.100 as well)
 
 ---

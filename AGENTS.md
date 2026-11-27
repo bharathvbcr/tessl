@@ -9,9 +9,16 @@ Guidance for coding agents (and people) changing `tessl`.
 1. **Metal Extension of ojas:** Provides the Metal 4 runtime, unified memory allocator (`SharedBuf`), and canonical compute kernels (`DEP_TESSL_KERNELS`) that `ojas-metal` drives for training and general ops.
 2. **Mac Inference Engine:** Hand-tuned Qwen3.5 prefill and decode, decode ICB and ping-pong replay, KV caches, MLX Q4/Q8 quantization, EmbeddingGemma 2 multimodal towers, BERT, and fused kernels.
 
-Two sibling checkouts are path dependencies and must exist for any build:
-- `../ojas` (github.com/bharathvbcr/ojas): Universal training framework (path dependency for `ojas-core` HAL traits and `ojas-io`).
-- `../../devtools/gusset` (github.com/bharathvbcr/gusset): In-process FFI bridge for Go bindings.
+One sibling checkout is a path dependency and must exist for any build:
+- `../ojas` (github.com/bharathvbcr/ojas): Universal training framework (path dependency for `ojas-core` HAL traits and `ojas-io`). `./scripts/check_siblings.sh` checks it.
+
+gusset (github.com/bharathvbcr/gusset) is not a path dependency of tessl. The Go
+binding's engine crate takes it as a git dependency pinned to a commit
+(`go/engine/Cargo.toml:25`, `rev = "984209b…"`), and `go/go.mod` requires
+`github.com/bharathvbcr/gusset v0.0.3` from the Go module proxy (no `replace`), so
+neither needs a local checkout. A gusset checkout at `../../devtools/gusset`
+is needed only to build ojas itself. ojas's README "Quick start" has the full layout
+and a copy-paste agent set-up prompt.
 
 ## Invariants a change must keep
 

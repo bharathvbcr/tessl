@@ -351,28 +351,50 @@ pub fn cast_bf16_to_f32_into(src: &Tensor, dst: &Tensor) -> Result<(), String> {
 
 /// `f32 -> f16`, allocating the destination.
 pub fn cast_f32_to_f16(src: &Tensor) -> Result<Tensor, String> {
-    src.validate()?;
-    if src.dtype != DType::F32 {
-        return Err("cast_f32_to_f16 expects an f32 source".into());
-    }
+    validate_cast_input(src, DType::F32)?;
     let rt = src.runtime();
     // The cast writes every element.
     let dst = rt.alloc_tensor_unzeroed(&src.shape, DType::F16)?;
-    cast_between(src, &dst, "cast_f32_to_f16")?;
+    cast_f32_to_f16_into(src, &dst)?;
     Ok(dst)
+}
+
+/// Cast f32 into an existing f16 buffer (persistent weight/activation banks).
+pub fn cast_f32_to_f16_into(src: &Tensor, dst: &Tensor) -> Result<(), String> {
+    validate_cast_input(src, DType::F32)?;
+    dst.validate()?;
+    if dst.dtype != DType::F16
+        || src.shape != dst.shape
+        || !std::sync::Arc::ptr_eq(src.runtime(), dst.runtime())
+        || src.overlaps(dst)
+    {
+        return Err("cast destination must match shape/runtime, be f16, and not overlap source".into());
+    }
+    cast_between(src, dst, "cast_f32_to_f16")
 }
 
 /// `f16 -> f32`, allocating the destination.
 pub fn cast_f16_to_f32(src: &Tensor) -> Result<Tensor, String> {
-    src.validate()?;
-    if src.dtype != DType::F16 {
-        return Err("cast_f16_to_f32 expects an f16 source".into());
-    }
+    validate_cast_input(src, DType::F16)?;
     let rt = src.runtime();
     // The cast writes every element.
     let dst = rt.alloc_tensor_unzeroed(&src.shape, DType::F32)?;
-    cast_between(src, &dst, "cast_f16_to_f32")?;
+    cast_f16_to_f32_into(src, &dst)?;
     Ok(dst)
+}
+
+/// Widen f16 into an existing f32 tensor (exact: every f16 is an f32).
+pub fn cast_f16_to_f32_into(src: &Tensor, dst: &Tensor) -> Result<(), String> {
+    validate_cast_input(src, DType::F16)?;
+    dst.validate()?;
+    if dst.dtype != DType::F32
+        || src.shape != dst.shape
+        || !std::sync::Arc::ptr_eq(src.runtime(), dst.runtime())
+        || src.overlaps(dst)
+    {
+        return Err("cast destination must match shape/runtime, be f32, and not overlap source".into());
+    }
+    cast_between(src, dst, "cast_f16_to_f32")
 }
 
 /// Shared elementwise cast dispatch.
@@ -403,6 +425,18 @@ fn ensure_bf16(t: &Tensor) -> Result<std::borrow::Cow<'_, Tensor>, String> {
         // operand belongs on the f16 GEMM.
         DType::F16 => Err("bf16 GEMM was asked for f16 operands; convert explicitly, or use \
              the f16 kernels, which accumulate in f32 just as bf16 does"
+            .into()),
+    }
+}
+
+/// `t` as an IEEE f16 operand: borrowed when already f16, a fresh rounded copy
+/// when f32, and refused when bf16 (mirroring [`ensure_bf16`]).
+fn ensure_f16(t: &Tensor) -> Result<std::borrow::Cow<'_, Tensor>, String> {
+    match t.dtype {
+        DType::F16 => Ok(std::borrow::Cow::Borrowed(t)),
+        DType::F32 => cast_f32_to_f16(t).map(std::borrow::Cow::Owned),
+        DType::BF16 => Err("f16 GEMM was asked for bf16 operands; convert explicitly, or use \
+             the bf16 kernels, which accumulate in f32 just as f16 does"
             .into()),
     }
 }
@@ -1559,6 +1593,28 @@ fn check_bf16_lane(rt: &GpuRuntime, c: &Tensor, what: &str) -> Result<(), String
     Ok(())
 }
 
+/// The f16 lane's preconditions: TensorOps, an f32 destination, and no bf16
+/// operands (checked before either operand is cast, so an error encodes zero
+/// dispatches).
+fn check_f16_lane(rt: &GpuRuntime, a: &Tensor, b: &Tensor, c: &Tensor, what: &str) -> Result<(), String> {
+    if !rt.has_tensorops() {
+        return Err(format!("{what}: f16 operands need TensorOps, which this device lacks"));
+    }
+    if c.dtype != DType::F32 {
+        return Err(format!(
+            "{what}: f16 operands accumulate into an f32 C, got {:?}",
+            c.dtype
+        ));
+    }
+    if a.dtype == DType::BF16 || b.dtype == DType::BF16 {
+        return Err(format!(
+            "{what}: f16 GEMM was asked for bf16 operands; convert explicitly, or use \
+             the bf16 kernels, which accumulate in f32 just as f16 does"
+        ));
+    }
+    Ok(())
+}
+
 /// `C[M,N] = A[M,K] @ B[K,N]` with bf16 operands and f32 accumulation,
 /// whatever the runtime's [`PrecisionMode`]: f32 operands are rounded to bf16
 /// first (into temporaries), bf16 ones are used as they are. The lane
@@ -2375,6 +2431,75 @@ pub fn gemm_nt_bf16_bias(
         bnd.bind_u32(tiles_m as u32, 7);
         bnd.bind_tensor(bias, 8);
         bnd.bind_u32(u32::from(round_bf16), 9);
+        bnd.dispatch(mtl_size(tg, 1, 1), mtl_size(tpt, 1, 1));
+        Ok(())
+    })
+}
+
+/// `C[M,N] = A[M,K] @ B[N,K]^T` with IEEE f16 operands and f32 accumulation,
+/// whatever the runtime's [`PrecisionMode`]: f16 operands are used as they are,
+/// f32 operands are cast to f16 first, and bf16 operands are refused.
+pub fn gemm_nt_f16(a_mk: &Tensor, b_nk: &Tensor, c: &Tensor) -> Result<(), String> {
+    let (m, n, k) = validate_gemm(a_mk, b_nk, c, Layout::NT, true, "gemm_nt_f16")?;
+    let rt = a_mk.runtime();
+    check_f16_lane(rt, a_mk, b_nk, c, "gemm_nt_f16")?;
+    let a_h = ensure_f16(a_mk)?;
+    let b_h = ensure_f16(b_nk)?;
+    // Coop kernel: register accumulator, C written once, no zero pre-pass.
+    let pipeline = rt.pipeline("matmul2d_tensorops_nt_f16_f32")?;
+    dispatch_tensorops_nn_coop(rt, &pipeline, &a_h, &b_h, c, m, n, k, TILE_COOP_TN_NT)
+}
+
+/// `C[M,N] = f32(A[M,K] @ B[N,K]^T) + bias[N]` in one dispatch with IEEE f16
+/// operands, f32 register accumulation, and strict f32 bias addition in the
+/// cooperative epilogue.
+///
+/// `bias` is f32 with exactly N elements, 16-byte aligned, on the same runtime,
+/// and disjoint from `c`. A and B follow [`gemm_nt_f16`]: f16 as they are, f32
+/// cast to f16 first, bf16 refused.
+pub fn gemm_nt_f16_bias(a_mk: &Tensor, b_nk: &Tensor, c: &Tensor, bias: &Tensor) -> Result<(), String> {
+    const ENTRY: &str = "gemm_nt_f16_bias";
+    let (m, n, k) = validate_gemm(a_mk, b_nk, c, Layout::NT, true, ENTRY)?;
+    let rt = a_mk.runtime();
+    check_f16_lane(rt, a_mk, b_nk, c, ENTRY)?;
+    bias.validate()?;
+    if bias.dtype != DType::F32 {
+        return Err(format!("{ENTRY}: bias must be f32, got {:?}", bias.dtype));
+    }
+    if !std::sync::Arc::ptr_eq(rt, bias.runtime()) {
+        return Err(format!("{ENTRY}: bias belongs to a different runtime"));
+    }
+    if bias.numel() != n {
+        return Err(format!(
+            "{ENTRY}: bias is per-column and must hold exactly N = {n} elements, got {}",
+            bias.numel()
+        ));
+    }
+    require_view_alignment(bias, ENTRY, "bias")?;
+    if bias.overlaps(c) {
+        return Err(format!("{ENTRY}: bias must not overlap the output"));
+    }
+    let a_h = ensure_f16(a_mk)?;
+    let b_h = ensure_f16(b_nk)?;
+    let pipeline = rt.pipeline("matmul2d_tensorops_nt_f16_f32_bias")?;
+    let tile = TILE_COOP_TN_NT;
+    let tiles_n = n.div_ceil(tile.sn);
+    let tiles_m = m.div_ceil(tile.sm);
+    let tg = morton_tg_count(tiles_n, tiles_m);
+    let tpt = threads_per_tg(&pipeline, tile);
+    crate::dispatch::check_threadgroup_limit(rt, &pipeline, tpt)?;
+    rt.with_binder(|bnd| {
+        bnd.set_pipeline(&pipeline);
+        bnd.bind_tensor(&a_h, 0);
+        bnd.bind_tensor(&b_h, 1);
+        bnd.bind_tensor(c, 2);
+        bnd.bind_u32(m as u32, 3);
+        bnd.bind_u32(n as u32, 4);
+        bnd.bind_u32(k as u32, 5);
+        bnd.bind_u32(tiles_n as u32, 6);
+        bnd.bind_u32(tiles_m as u32, 7);
+        bnd.bind_tensor(bias, 8);
+        bnd.bind_u32(0u32, 9);
         bnd.dispatch(mtl_size(tg, 1, 1), mtl_size(tpt, 1, 1));
         Ok(())
     })

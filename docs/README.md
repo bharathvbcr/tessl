@@ -26,6 +26,7 @@ Comprehensive architectural references, kernel documentation, benchmarks, and pl
 | [**TimesFM 3**](timesfm3.md) | Time-series forecasting from `google/timesfm-3.0-pytorch`: upstream's forecaster and `decode()` on the host, the mixing transformer on Metal, a CSV command line, and parity with upstream's PyTorch code. |
 | [**EmbeddingGemma 2**](embedgemma2.md) | Full text encoder execution from SafeTensors: symmetric sliding-window attention, per-layer inputs, mean pooling, and Matryoshka dimension truncation. |
 | [**BERT & DistilBERT**](bert.md) | Learned sparse document encoders (`BertForMaskedLM` / `DistilBertForMaskedLM`): fused LayerNorms, exact erf GELU, and segment sparse max reduction. |
+| [**Whisper**](whisper.md) | Native Metal 4 Whisper transcription (`tiny`..`large-v3-turbo` in `f32`, `bf16`, `f16`, `i8`): GPU log-mel, Conv1d im2col, fused `D=64` cross-attention alignment, DTW word timestamps, and HyperFrames `caption-skin.html` CLI. |
 | [**PyTorch Interop**](../python/README.md) | `tessl_torch` C ABI bindings: drop-in cross-entropy, GDN seam patching, and full model `train_step` integration. |
 | [**Go Interop & Ollama Server**](../go/README.md) | In-process Go binding for EmbeddingGemma 2 via `gusset` and `tessl-embed` HTTP server implementing Ollama's `/api/embed`. |
 

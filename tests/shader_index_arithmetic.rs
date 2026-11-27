@@ -67,6 +67,7 @@ const DEQUANT_AFFINE: &str = include_str!("../kernels/dequant_affine.metal");
 const DEQUANT_RS: &str = include_str!("../src/dequant.rs");
 const TIMESFM3: &str = include_str!("../kernels/timesfm3.metal");
 const TIMESFM3_RS: &str = include_str!("../src/timesfm3.rs");
+const WHISPER: &str = include_str!("../kernels/whisper.metal");
 
 /// Every `.metal` file this suite inspects.
 ///
@@ -118,6 +119,7 @@ const INSPECTED_KERNELS: &[&str] = &[
     "timesfm3.metal",
     "utils.metal",
     "w4a8_tensorops.metal",
+    "whisper.metal",
 ];
 
 /// Kernels deliberately not inspected here, each with the reason it is safe.
@@ -811,6 +813,78 @@ fn gdn_gate_offsets_are_widened() {
         "gate logits row",
     );
     require(QWEN35_GDN, "const ulong o = (ulong)r * H + h;", "gate value");
+}
+
+/// Every multi-dimensional offset in `kernels/whisper.metal` (conv1d im2col,
+/// bias+GELU, positional add, token+pos embedding with clamped OOB ID,
+/// residual add, LayerNorm cast, cross-attention Q/K/V/O + alignment output,
+/// STFT/log-mel stages, and alignment z-score/median/mean) is formed in 64-bit
+/// `ulong` arithmetic and uses `ulong` strided loop counters where needed.
+#[test]
+fn whisper_offsets_are_widened() {
+    for (needle, what) in [
+        ("const ulong col_width = (ulong)C_in * 3ul;", "conv1d im2col width"),
+        (
+            "out[(ulong)gid.y * col_width + (ulong)gid.x] = OutT(val);",
+            "conv1d im2col store",
+        ),
+        (
+            "const ulong idx = (ulong)gid.y * (ulong)cols + (ulong)gid.x;",
+            "bias gelu index",
+        ),
+        (
+            "const ulong p_idx = ((ulong)pos_offset + (ulong)gid.y) * (ulong)dim + (ulong)gid.x;",
+            "positional table index",
+        ),
+        (
+            "const ulong t_idx = (ulong)(bad ? 0u : id) * (ulong)dim + (ulong)gid.x;",
+            "clamped token embed index",
+        ),
+        (
+            "device const float *xr = x + (ulong)row * (ulong)dim;",
+            "layer norm input row",
+        ),
+        (
+            "const ulong q_base = ((ulong)t_q * (ulong)H + (ulong)h) * 64ul;",
+            "cross-attn Q/O base",
+        ),
+        (
+            "for (ulong t_k = sgid; t_k < (ulong)T_enc; t_k += n_sg)",
+            "cross-attn strided key loop",
+        ),
+        (
+            "const ulong k_off = (t_k * (ulong)H + (ulong)h) * 64ul;",
+            "cross-attn K base",
+        ),
+        (
+            "const ulong v_off = (t_k * (ulong)H + (ulong)h) * 64ul;",
+            "cross-attn V base",
+        ),
+        (
+            "(((ulong)slot * (ulong)T_q + (ulong)t_q) * (ulong)T_enc)",
+            "cross-attn alignment base",
+        ),
+        ("const ulong frame_base = (ulong)t * (ulong)hop;", "STFT frame base"),
+        (
+            "power[(ulong)t * 201ul + (ulong)k] = re * re + im * im;",
+            "STFT power store",
+        ),
+        (
+            "const ulong t = (ulong)blk * (ulong)tg_w + (ulong)lid;",
+            "mel frame index",
+        ),
+        ("mel[(ulong)m * (ulong)n_frames + t] = lv;", "mel log10 store"),
+        (
+            "const ulong row_base = ((ulong)h * (ulong)n_tok + (ulong)tok) * (ulong)n_frames;",
+            "alignment post-proc row base",
+        ),
+        (
+            "for (ulong f = lid; f < (ulong)n_frames; f += tptg)",
+            "alignment post-proc strided scan",
+        ),
+    ] {
+        require(WHISPER, needle, what);
+    }
 }
 
 /// The encoder attention indexes [B, T, H, D] queries and [B, T, Hkv, D]

@@ -589,6 +589,32 @@ TN_NT_COOP_KERNEL(matmul2d_tensorops_nt_bf16_f32,       mm_nt_coop_bf16, 128, 64
 TN_NT_COOP_KERNEL(matmul2d_tensorops_tn_accum_bf16_f32, mm_tn_coop_bf16,  64, 64, 4, true)
 TN_NT_COOP_KERNEL(matmul2d_tensorops_nt_accum_bf16_f32, mm_nt_coop_bf16,  64, 64, 4, true)
 
+/// NT f16 GEMM — cooperative destination tensor (same 128x64 sg4 descriptor,
+/// operand views, and `tile_walk` as `matmul2d_tensorops_nt_bf16_f32`, over
+/// IEEE binary16 `half` operands with f32 register accumulation).
+template <int SM, int SN, int NSG, bool ACCUM>
+inline void mm_nt_coop_f16(device half *A, device half *B, device float *C,
+                           uint M, uint N, uint K, uint tiles_n, uint tiles_m,
+                           uint tgpig) {
+    mm_coop<half, SM, SN, NSG, false, true, false, ACCUM, false, walk_by_b>(
+        A, B, C, M, N, K, tiles_n, tiles_m, tgpig, nullptr, 1.0f, 0.0f, 0u);
+}
+
+#define TN_NT_COOP_F16_KERNEL(NAME, IMPL, SM, SN, NSG, ACCUM)                  \
+    kernel void NAME(device half *A [[buffer(0)]],                             \
+                     device half *B [[buffer(1)]],                             \
+                     device float *C [[buffer(2)]],                            \
+                     constant uint &M [[buffer(3)]],                           \
+                     constant uint &N [[buffer(4)]],                           \
+                     constant uint &K [[buffer(5)]],                           \
+                     constant uint &tiles_n [[buffer(6)]],                     \
+                     constant uint &tiles_m [[buffer(7)]],                     \
+                     uint tgpig [[threadgroup_position_in_grid]]) {            \
+        IMPL<SM, SN, NSG, ACCUM>(A, B, C, M, N, K, tiles_n, tiles_m, tgpig);   \
+    }
+
+TN_NT_COOP_F16_KERNEL(matmul2d_tensorops_nt_f16_f32, mm_nt_coop_f16, 128, 64, 4, false)
+
 /// NT with a per-column f32 bias and an optional bf16 round, in the register
 /// epilogue: `C = round_opt(f32(A @ B^T) + bias[n])`, stored f32. The body is
 /// `matmul2d_tensorops_nt_bf16_f32`'s own instantiation of `mm_coop` (same
@@ -617,3 +643,4 @@ TN_NT_COOP_KERNEL(matmul2d_tensorops_nt_accum_bf16_f32, mm_nt_coop_bf16,  64, 64
     }
 
 NT_COOP_EPI_KERNEL(matmul2d_tensorops_nt_bf16_f32_bias, bfloat, 128, 64, 4, true)
+NT_COOP_EPI_KERNEL(matmul2d_tensorops_nt_f16_f32_bias,  half,   128, 64, 4, true)

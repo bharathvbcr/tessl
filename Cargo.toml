@@ -202,3 +202,11 @@ path = "src/bin/bench_jpeg_decode.rs"
 [[bin]]
 name = "bench_encoder_attn"
 path = "src/bin/bench_encoder_attn.rs"
+
+[[bin]]
+name = "tessl_whisper"
+path = "src/bin/tessl_whisper.rs"
+
+[[bin]]
+name = "bench_whisper"
+path = "src/bin/bench_whisper.rs"

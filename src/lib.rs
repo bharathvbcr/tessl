@@ -86,6 +86,11 @@
 //! | [`embedgemma2_media`] | An image, audio or video file (or its bytes) to the towers' inputs: `media` decoding then `embedgemma2_pre` preprocessing, one medium at a time |
 //! | [`capi`] | The C ABI (`libtessl.dylib`) that `python/tessl_torch` calls through `ctypes` |
 //! | [`capi_embedgemma2`] | The C ABI's EmbeddingGemma 2 entries: load a snapshot, embed text, token ids, raw media, files and bytes, and text interleaved with media |
+//! | [`whisper`] | Native Metal 4 GPU Whisper inference engine (`tiny`..`large-v3-turbo` in `f32`, `bf16`, `f16`, `i8`) and 30 s seek transcription loop |
+//! | [`whisper_kernels`] | Shape-validated Metal 4 GPU launchers for `kernels/whisper.metal` (Conv1d im2col, STFT/log-mel, `D=64` cross-attention alignment, median/z-score post-proc) |
+//! | [`whisper_mel`] | Native AudioToolbox 16 kHz audio loading, 30 s chunking, periodic Hann window, Slaney mel filterbanks, and `f64` reference log-mel |
+//! | [`whisper_tok`] | Pure-Rust GPT-2 byte-level BPE Whisper tokenizer (`tokenizer.json`), special/timestamp tokens, and word splitting |
+//! | [`whisper_align`] | Alignment-head tables, DTW word-level timestamp alignment, and HyperFrames `caption-skin.html` / SRT / VTT / JSON formatters |
 //!
 //! # Encode model
 //!
@@ -107,7 +112,7 @@
 //!
 //! # Kernels
 //!
-//! 48 Metal sources compile to 393 kernel entry points: RMSNorm, gated MLP
+//! 49 Metal sources compile to 414 kernel entry points: RMSNorm, gated MLP
 //! activations, flash attention (sliding-window and global), fused
 //! RMSNorm+QKV+RoPE, MLX-format Q4 GEMV/GEMM, Q8 GEMV and a per-group matmul2d
 //! GEMM, an exact int8×int8 GEMM, W4A8, decode-only GQA, a fixed-order f32
@@ -290,6 +295,11 @@ pub mod tensor;
 pub mod timesfm3;
 pub mod timesfm3_forecast;
 pub mod timesfm3_host;
+pub mod whisper;
+pub mod whisper_align;
+pub mod whisper_kernels;
+pub mod whisper_mel;
+pub mod whisper_tok;
 
 pub use cb_replay::{
     cb_replay_api_gap_summary, survey_cb_replay_api_gaps, CbReplayApiGap, CbReplayError, CbReplayPhase, CbSlot,

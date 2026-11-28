@@ -34,6 +34,10 @@ cargo clippy --release --all-targets --features quant-prep -- -D warnings
 echo "==> doc"
 RUSTDOCFLAGS='-D warnings' cargo doc --no-deps
 
+echo "==> specs (check-specs; local only, CI runners do not have the devcouncil binary)"
+# Fails loudly when the binary is missing. Runs from $ROOT (cd above); no --project-root.
+devcouncil spec validate --all --strict
+
 echo "==> device-free selection with the device hidden (CI: check job; includes the static tile audit)"
 # The same invocation the hosted macOS job runs: scripts/hosted_tests.txt under a sandbox that
 # denies IOKit, every filter guarded to have run tests. Any test in it that opens a device fails.

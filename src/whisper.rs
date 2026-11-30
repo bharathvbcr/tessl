@@ -2544,6 +2544,72 @@ impl WhisperModel {
         self.decode_mapped(WHAT, session, enc, &[token], |logits| f(&mut logits[..v]))
     }
 
+    /// One chunk's autoregressive decode with Whisper's timestamp logit rules
+    /// ([`Self::transcribe_pcm`] step 3): run `sot_seq`, then sample up to
+    /// `max_new` tokens, stopping at `eot`. The prompt's row is copied once
+    /// (the batch pass's buffer is not the session's); every later token is
+    /// decoded and sampled in place in the session's logits buffer
+    /// ([`Self::decode_step_with`]), the rules applied where the row lies.
+    /// Step `k > 0` decodes the token step `k - 1` chose, so nothing is
+    /// decoded after the last step or after `eot`.
+    fn decode_chunk(
+        &self,
+        session: &mut WhisperDecoderSession,
+        enc: &EncoderOutput,
+        sot_seq: &[u32],
+        max_new: usize,
+        temperature: f32,
+        rules: ChunkRules<'_>,
+    ) -> Result<ChunkTokens, String> {
+        let tok = rules.tok;
+        session.reset();
+        let prompt_row = self.decode_step(session, enc, sot_seq)?;
+        let no_speech_prob = tok
+            .no_speech()
+            .and_then(|ns_id| softmax_prob_at(&prompt_row, ns_id as usize))
+            .unwrap_or(0.0);
+        let mut prompt_row = Some(prompt_row);
+        let mut prev_id = 0u32;
+        let mut out = ChunkTokens {
+            generated: Vec::new(),
+            logprobs: Vec::new(),
+            probs: Vec::new(),
+            no_speech_prob,
+        };
+        let mut last_timestamp_id: Option<u32> = None;
+        for step in 0..max_new {
+            let generated = &out.generated;
+            let pick = |logits: &mut [f32]| {
+                apply_whisper_logit_rules(
+                    logits,
+                    step,
+                    generated,
+                    tok,
+                    rules.always_suppress,
+                    rules.begin_suppress,
+                    self.cfg.max_initial_timestamp_index,
+                    last_timestamp_id,
+                );
+                select_next_token(logits, temperature, step as u64)
+            };
+            let (next_id, logp, prob) = match prompt_row.take() {
+                Some(mut row) => pick(&mut row)?,
+                None => self.decode_step_with(session, enc, prev_id, pick)??,
+            };
+            if next_id == tok.eot() {
+                break;
+            }
+            if tok.is_timestamp(next_id) {
+                last_timestamp_id = Some(next_id);
+            }
+            out.generated.push(next_id);
+            out.logprobs.push(logp);
+            out.probs.push(prob);
+            prev_id = next_id;
+        }
+        Ok(out)
+    }
+
     /// Run `tokens` and hand `read` the host mapping of their
     /// `[tokens.len(), vocab_size]` logits: the session's own buffer for one
     /// token, the batch pass's for several. The position advances once the
@@ -3962,57 +4028,26 @@ impl WhisperModel {
 
             // 3. GPU autoregressive decoding with Whisper timestamp logit rules.
             let t_dec = Instant::now();
-            session.reset();
-            // The prompt's row is copied once per chunk (the batch pass's
-            // buffer is not the session's); every later token is sampled in
-            // place in the session's logits buffer (`decode_step_with`).
-            let prompt_row = self.decode_step(&mut session, &enc, &sot_seq)?;
-            let no_speech_prob = tok
-                .no_speech()
-                .and_then(|ns_id| softmax_prob_at(&prompt_row, ns_id as usize))
-                .unwrap_or(0.0);
-            let mut prompt_row = Some(prompt_row);
-            let mut prev_id = 0u32;
-
-            let mut generated: Vec<u32> = Vec::new();
-            let mut gen_logprobs: Vec<f64> = Vec::new();
-            let mut gen_probs: Vec<f32> = Vec::new();
-            let mut last_timestamp_id: Option<u32> = None;
-
-            for step in 0..max_new {
-                let pick = |logits: &mut [f32]| {
-                    apply_whisper_logit_rules(
-                        logits,
-                        step,
-                        &generated,
-                        tok,
-                        &always_suppress,
-                        &begin_suppress,
-                        self.cfg.max_initial_timestamp_index,
-                        last_timestamp_id,
-                    );
-                    select_next_token(logits, opts.temperature, step as u64)
-                };
-                // Step 0 samples the prompt's row; step k > 0 first decodes
-                // the token step k - 1 chose, as the loop always has (no
-                // decode after the last step or after `eot`).
-                let (next_id, logp, prob) = match prompt_row.take() {
-                    Some(mut row) => pick(&mut row)?,
-                    None => self.decode_step_with(&mut session, &enc, prev_id, pick)??,
-                };
-                if next_id == tok.eot() {
-                    break;
-                }
-                if tok.is_timestamp(next_id) {
-                    last_timestamp_id = Some(next_id);
-                }
-                generated.push(next_id);
-                gen_logprobs.push(logp);
-                gen_probs.push(prob);
-                timing.tokens_generated += 1;
-                prev_id = next_id;
-            }
+            let sampled = self.decode_chunk(
+                &mut session,
+                &enc,
+                &sot_seq,
+                max_new,
+                opts.temperature,
+                ChunkRules {
+                    tok,
+                    always_suppress: &always_suppress,
+                    begin_suppress: &begin_suppress,
+                },
+            )?;
+            timing.tokens_generated += sampled.generated.len();
             timing.decode_ms += t_dec.elapsed().as_secs_f64() * 1e3;
+            let ChunkTokens {
+                generated,
+                logprobs: gen_logprobs,
+                probs: gen_probs,
+                no_speech_prob,
+            } = sampled;
 
             let avg_logprob = if gen_logprobs.is_empty() {
                 0.0
@@ -4413,6 +4448,24 @@ fn apply_whisper_logit_rules(
     }
 }
 
+/// The suppression rules one chunk's sampling applies
+/// ([`WhisperModel::decode_chunk`]).
+#[derive(Clone, Copy)]
+struct ChunkRules<'a> {
+    tok: &'a WhisperTokenizer,
+    always_suppress: &'a BTreeSet<u32>,
+    begin_suppress: &'a BTreeSet<u32>,
+}
+
+/// One chunk's sampled tokens (`eot` excluded), each one's log-probability
+/// and probability, and the no-speech probability of the prompt's row.
+struct ChunkTokens {
+    generated: Vec<u32>,
+    logprobs: Vec<f64>,
+    probs: Vec<f32>,
+    no_speech_prob: f64,
+}
+
 fn softmax_prob_at(logits: &[f32], index: usize) -> Option<f64> {
     let target = *logits.get(index)?;
     if !target.is_finite() {
@@ -4526,3 +4579,211 @@ fn byte_compression_ratio(bytes: &[u8]) -> f64 {
 
 /// Re-export `whisper_mel::SAMPLE_RATE` for callers importing `tessl::whisper`.
 pub const WHISPER_SAMPLE_RATE: u32 = whisper_mel::SAMPLE_RATE;
+
+#[cfg(test)]
+mod decode_chunk_tests {
+    use super::*;
+
+    /// The per-chunk loop as `transcribe_pcm` ran it before `decode_chunk`:
+    /// every row through `decode_step`'s `Vec`, the rules applied to that
+    /// copy, and the next token decoded at the end of the step.
+    fn copying_chunk(
+        m: &WhisperModel,
+        session: &mut WhisperDecoderSession,
+        enc: &EncoderOutput,
+        sot_seq: &[u32],
+        max_new: usize,
+        temperature: f32,
+        rules: ChunkRules<'_>,
+    ) -> Result<ChunkTokens, String> {
+        let tok = rules.tok;
+        session.reset();
+        let mut logits = m.decode_step(session, enc, sot_seq)?;
+        let no_speech_prob = tok
+            .no_speech()
+            .and_then(|ns_id| softmax_prob_at(&logits, ns_id as usize))
+            .unwrap_or(0.0);
+        let (mut generated, mut logprobs, mut probs) = (Vec::new(), Vec::new(), Vec::new());
+        let mut last_timestamp_id: Option<u32> = None;
+        for step in 0..max_new {
+            apply_whisper_logit_rules(
+                &mut logits,
+                step,
+                &generated,
+                tok,
+                rules.always_suppress,
+                rules.begin_suppress,
+                m.cfg.max_initial_timestamp_index,
+                last_timestamp_id,
+            );
+            let (next_id, logp, prob) = select_next_token(&logits, temperature, step as u64)?;
+            if next_id == tok.eot() {
+                break;
+            }
+            if tok.is_timestamp(next_id) {
+                last_timestamp_id = Some(next_id);
+            }
+            generated.push(next_id);
+            logprobs.push(logp);
+            probs.push(prob);
+            if step + 1 < max_new {
+                logits = m.decode_step(session, enc, &[next_id])?;
+            }
+        }
+        Ok(ChunkTokens {
+            generated,
+            logprobs,
+            probs,
+            no_speech_prob,
+        })
+    }
+
+    /// A multilingual Whisper tokenizer over the 256 GPT-2 byte tokens (no
+    /// merges): `eot`, `sot`, seven languages, translate/transcribe, the
+    /// LM/prev/no-speech/no-timestamps specials and the 1501 timestamps.
+    fn synthetic_tokenizer() -> WhisperTokenizer {
+        let mut b2u = ['\0'; 256];
+        let mut present = [false; 256];
+        for b in (33u8..=126).chain(161..=172).chain(174..=255) {
+            b2u[b as usize] = b as char;
+            present[b as usize] = true;
+        }
+        let mut n = 0u32;
+        for (b, &is_present) in present.iter().enumerate() {
+            if !is_present {
+                b2u[b] = char::from_u32(256 + n).unwrap();
+                n += 1;
+            }
+        }
+        let esc = |s: &str| -> String {
+            let mut out = String::from("\"");
+            for ch in s.chars() {
+                match ch {
+                    '"' => out.push_str("\\\""),
+                    '\\' => out.push_str("\\\\"),
+                    c => out.push(c),
+                }
+            }
+            out.push('"');
+            out
+        };
+        let vocab: Vec<String> = b2u
+            .iter()
+            .enumerate()
+            .map(|(id, ch)| format!("{}:{id}", esc(&ch.to_string())))
+            .collect();
+        let mut added = vec!["<|endoftext|>".to_string(), "<|startoftranscript|>".to_string()];
+        added.extend(["en", "zh", "de", "es", "fr", "ja", "yue"].map(|l| format!("<|{l}|>")));
+        added.extend(
+            [
+                "translate",
+                "transcribe",
+                "startoflm",
+                "startofprev",
+                "nospeech",
+                "notimestamps",
+            ]
+            .map(|s| format!("<|{s}|>")),
+        );
+        added.extend((0..=1500u32).map(|step| format!("<|{:.2}|>", f64::from(step) * 0.02)));
+        let added: Vec<String> = added
+            .iter()
+            .enumerate()
+            .map(|(i, c)| format!("{{\"id\":{},\"content\":{},\"special\":true}}", 256 + i, esc(c)))
+            .collect();
+        let json = format!(
+            "{{\"model\":{{\"type\":\"BPE\",\"vocab\":{{{}}},\"merges\":[]}},\"added_tokens\":[{}]}}",
+            vocab.join(","),
+            added.join(",")
+        );
+        WhisperTokenizer::from_json(&json).unwrap()
+    }
+
+    /// `decode_chunk` (sampling in place through `decode_step_with`) picks the
+    /// same tokens, with bit-identical log-probabilities, probabilities and
+    /// no-speech probability, as the copying loop it replaced, greedy and at
+    /// temperature 0.8, in every precision. The vocabulary is mostly
+    /// timestamp tokens, so the timestamp rules act on almost every step.
+    #[test]
+    fn decode_chunk_samples_what_the_copying_loop_sampled() {
+        let rt = GpuRuntime::new().unwrap();
+        let tok = synthetic_tokenizer();
+        let cfg = WhisperConfig {
+            d_model: 128,
+            encoder_layers: 2,
+            decoder_layers: 2,
+            encoder_attention_heads: 2,
+            decoder_attention_heads: 2,
+            encoder_ffn_dim: 256,
+            decoder_ffn_dim: 256,
+            num_mel_bins: 80,
+            max_source_positions: 64,
+            max_target_positions: 40,
+            vocab_size: u32::try_from(tok.vocab_size()).unwrap(),
+            layer_norm_eps: DEFAULT_LAYER_NORM_EPS,
+            alignment_heads: vec![(0, 1), (1, 0)],
+            suppress_tokens: vec![],
+            begin_suppress_tokens: vec![],
+            lang_to_id: Default::default(),
+            decoder_start_token_id: Some(tok.sot()),
+            eos_token_id: Some(tok.eot()),
+            no_timestamps_token_id: Some(tok.no_timestamps()),
+            max_initial_timestamp_index: 50,
+        };
+        cfg.validate().unwrap();
+        let weights = WhisperHostWeights::synthetic(&cfg, 11).unwrap();
+        let mel: Vec<f32> = (0..80 * 128)
+            .map(|i| ((i * 7919 % 1000) as f32 / 1000.0 - 0.5) * 0.5)
+            .collect();
+        let sot_seq = tok.sot_sequence(Some("en"), false, true).unwrap();
+        let max_new = cfg.max_target_positions as usize - sot_seq.len();
+        let always: BTreeSet<u32> = tok
+            .non_speech_tokens()
+            .into_iter()
+            .filter(|&id| id < cfg.vocab_size)
+            .collect();
+        let begin: BTreeSet<u32> = [tok.eot()].into();
+        let rules = ChunkRules {
+            tok: &tok,
+            always_suppress: &always,
+            begin_suppress: &begin,
+        };
+        let mut sampled = 0;
+        for prec in [
+            WhisperPrecision::F32,
+            WhisperPrecision::Bf16,
+            WhisperPrecision::F16,
+            WhisperPrecision::Int8,
+        ] {
+            let model = WhisperModel::from_weights(&rt, cfg.clone(), &weights, prec).unwrap();
+            let enc = model.encode_mel(&mel, 128).unwrap();
+            for temperature in [0.0f32, 0.8] {
+                let (mut a, mut b) = (
+                    model.new_decoder_session().unwrap(),
+                    model.new_decoder_session().unwrap(),
+                );
+                let got = model
+                    .decode_chunk(&mut a, &enc, &sot_seq, max_new, temperature, rules)
+                    .unwrap();
+                let want = copying_chunk(&model, &mut b, &enc, &sot_seq, max_new, temperature, rules).unwrap();
+                let what = format!("{prec:?} t={temperature}");
+                assert_eq!(got.generated, want.generated, "{what}: tokens");
+                let f64_bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+                let f32_bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+                assert_eq!(f64_bits(&got.logprobs), f64_bits(&want.logprobs), "{what}: logprobs");
+                assert_eq!(f32_bits(&got.probs), f32_bits(&want.probs), "{what}: probs");
+                assert_eq!(
+                    got.no_speech_prob.to_bits(),
+                    want.no_speech_prob.to_bits(),
+                    "{what}: no-speech"
+                );
+                assert_eq!(a.position(), b.position(), "{what}: decoded positions");
+                sampled += got.generated.len();
+            }
+        }
+        assert!(
+            sampled > 0,
+            "every chunk stopped at once; the comparison checked nothing"
+        );
+    }
+}

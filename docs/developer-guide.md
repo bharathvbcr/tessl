@@ -130,7 +130,7 @@ let out = c.buffer.read_f32();              // every element is 2.0 * k
 
 - Load: `Qwen35Model::load` (`src/qwen35_model.rs:647`), `load_tower` (no LM head, `:665`), `load_mlx_q4` (`:692`). Config: `Qwen35Config::from_config_json` (`:201`) refuses by name what the forward lacks (attention bias at `:241`, `mlp_only_layers` at `:275`).
 - Prefill and score: `forward` (`:1248`), `forward_rows` (`:1256`), `begin` returning a `Staged` snapshot (`:1293`), and `Staged::score_answers` (`:2315`).
-- Decode: `Qwen35Model::prefill(ids, max_new)` returns a `Decode` session and the first-token logits (`:1307`); `Decode::step(id)` runs one token through every layer and returns `[vocab]` f32 logits (`:2425`). Fusion of add + RMSNorm and gate/up GEMV + SiLU is chosen per session with `Decode::set_fusion` (`:2404`) or `TESSL_QWEN35_DECODE_FUSION=1` (`:2047`).
+- Decode: `Qwen35Model::prefill(ids, max_new)` returns a `Decode` session and the first-token logits (`:1307`); `Decode::step(id)` runs one token through every layer and returns `[vocab]` f32 logits (`:2429`); `Decode::step_with(id, |logits| ..)` reads the same row in place in the session's logits buffer instead of copying it (`:2445`). Fusion of add + RMSNorm and gate/up GEMV + SiLU is chosen per session with `Decode::set_fusion` (`:2404`) or `TESSL_QWEN35_DECODE_FUSION=1` (`:2047`).
 - Kernels are in `src/qwen35.rs` (`gdn_chunk_forward` `:1100`, `gdn_recurrent` `:1343`, `attn_prefill` `:2858`) and `kernels/qwen35_*.metal`.
 - Detail: [qwen35.md](qwen35.md). Its training sections (see "Doc drift noticed") describe retired ABI 13 behaviour; the prefill, decode, scoring, numerics and verification sections are the live ones.
 

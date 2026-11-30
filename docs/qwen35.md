@@ -636,7 +636,9 @@ session; `Decode::step(id)` runs one token through the same `layer` on the
 decode kernels (the conv on carried state, ping-ponging two state buffers
 because its output state may not be its input; `gdn_recurrent` updating the
 state in place; `attn_qk_norm_rope_suffix` into a suffix cache of `max_new`
-slots, then `attn_prefix_decode`) and returns that token's logits. A step
+slots, then `attn_prefix_decode`) and returns that token's logits. `Decode::step_with(id, f)` runs the
+same step and hands `f` the logits in place, in the session's own shared
+logits buffer, instead of copying them into a `Vec`. A step
 past `max_new` is refused, and a step that fails part way leaves the
 session refusing further steps rather than continuing from half-advanced
 state. A session, like a `Staged` prefill, records the model's parameter

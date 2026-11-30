@@ -35,6 +35,11 @@ All notable changes to `tessl` are recorded here. The format follows
   "poisoned" first, so a slow GPU reached ojas as a permanent device loss. One mapping
   (`shared_buf::map_host_access_error`) now serves both and checks
   `GpuRuntime::is_event_wait_timeout` first.
+- **A lease timeout carries its budget, and reaches ojas as `WaitTimeout`** (`src/shared_buf.rs`,
+  `src/runtime/host_fence.rs`). `ojas_core::FenceError::TimedOut` gained `waited_ms`, and ojas now
+  folds it into the retryable `OjasError::WaitTimeout` instead of `DeviceLost`. Both `TimedOut`
+  sites fill it from the runtime's current wait budget (`HostFence::wait_budget_ms`), and the
+  mapping test pins a 5 ms budget through to the error. Needs the matching ojas commit.
 
 ### Changed
 

@@ -660,6 +660,7 @@ pub(crate) fn map_host_access_error(e: HostAccessError, stamp: u64, fence: &Host
                 FenceError::TimedOut {
                     value: stamp,
                     completed: fence.checked_value().unwrap_or(0),
+                    waited_ms: fence.wait_budget_ms(),
                 }
             } else if why.contains("poisoned") || why.contains("DeviceLost") {
                 FenceError::Poisoned
@@ -667,6 +668,7 @@ pub(crate) fn map_host_access_error(e: HostAccessError, stamp: u64, fence: &Host
                 FenceError::TimedOut {
                     value: stamp,
                     completed: fence.checked_value().unwrap_or(0),
+                    waited_ms: fence.wait_budget_ms(),
                 }
             } else {
                 FenceError::Refused(OjasError::Backend {
@@ -886,11 +888,14 @@ mod tests {
     #[test]
     fn a_wait_budget_timeout_is_timed_out_not_poisoned() {
         let rt = GpuRuntime::new().unwrap();
+        rt.set_event_wait_ms(5).unwrap();
         let fence = rt.host_fence();
         let why = crate::runtime::event_wait_timeout_error(5, 7, 3, 7);
         assert!(why.contains("poisoned"), "the trap this guards against: {why}");
         match map_host_access_error(HostAccessError::Runtime(why), 7, fence) {
-            FenceError::TimedOut { value, .. } => assert_eq!(value, 7),
+            FenceError::TimedOut { value, waited_ms, .. } => {
+                assert_eq!((value, waited_ms), (7, 5), "the lease reports the budget that ran out")
+            }
             other => panic!("a wait timeout mapped to {other:?}"),
         }
         let poisoned = HostAccessError::Runtime("GPU runtime poisoned: command buffer failed".into());

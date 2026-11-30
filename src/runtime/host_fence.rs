@@ -54,6 +54,12 @@ impl HostFence {
         }
     }
 
+    /// The runtime's current wait budget in milliseconds: what a lease that
+    /// times out reports as `waited_ms` (`ojas_core::FenceError::TimedOut`).
+    pub(crate) fn wait_budget_ms(&self) -> u64 {
+        self.wait_ms.load(Ordering::Acquire)
+    }
+
     /// The poison error if the runtime is poisoned, else `Ok`.
     pub(crate) fn ensure_not_poisoned(&self) -> Result<(), String> {
         if self.poison.is_set() {

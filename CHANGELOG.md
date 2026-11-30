@@ -8,6 +8,13 @@ All notable changes to `tessl` are recorded here. The format follows
 
 ### Added
 
+- **The fence's bind and map cost, measured** (`bench/results/bind_fence_m5pro/`). A paired run
+  of `bench_bind_fence` (before the w11 fence merge, after it, and an after-binary control, 8
+  rounds) puts a plain bind at +0.47 ns (1.146x to 1.187x, control 0.978x to 1.023x) and a fenced
+  bind at 4.3 ns above a plain one. Against 13,055 dispatches per Qwen3.5-2B step at T=512 (ojas
+  `bench/results/2026-11-30-bind-fence-dispatches`) and at most 31 binds each (inferred from the
+  31-slot argument table), the plain-bind cost is at most 0.0113% of the step, under the 0.1% bar
+  the ojas owner review (D1) set, so per-bind stamping stays as merged.
 - **Decode logits read in place** (`src/qwen35_model.rs`, `src/whisper.rs`, `src/tensor.rs`,
   `src/runtime.rs`). `Decode::step_with(id, |logits: &[f32]| ..)` and
   `WhisperModel::decode_step_with(session, enc, token, |logits: &mut [f32]| ..)` hand the closure

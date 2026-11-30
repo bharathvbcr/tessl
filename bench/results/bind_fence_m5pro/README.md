@@ -42,7 +42,9 @@ so its bind cost what a plain bind did.
 - **A plain bind costs 0.47 ns more** (8 of 8 rounds slower, 1.146x to 1.187x), against a control
   spread of 0.978x to 1.023x. The quoted +0.45 ns is reproduced.
 - **A fenced bind costs 4.31 ns more than a plain one** after the merge (median of the per-round
-  `after` differences, [4.22, 4.65]).
+  `after` differences, [4.22, 4.65]). This comes from `bind_fenced_ns`, a series `bench_paired`
+  refused for its control spread (one control round at 1.213x), so it is a recorded figure, not a
+  published one.
 - The map deltas are a few ns, and their control spread is wide; they are recorded, not used.
 
 ## The rule
@@ -56,9 +58,12 @@ timed steps. The fastest timed steps in those rows were 2,035.9 ms and 6,243.8 m
   a dispatch binds each slot at most once, so at most 31 binds, is inferred, not counted.
 - Upper bound at T=512: 13,055 × 31 × 0.569 ns (the largest per-round delta) = 230 µs, which is
   **0.0113%** of the fastest step. At T=2,048: 235 µs, **0.0038%**.
-- ojas binds no fenced buffer in that step: no ojas library source creates a `SharedBuf`
-  (`rg -uu` over the `src/` of `ojas-metal`, `ojas-model`, `ojas-qwen35` and `ojas-core`), so the
-  4.3 ns fenced cost does not enter. The step's 343 lends add at most 343 × 9.93 ns = 3.4 µs if
+- ojas binds no fenced buffer in that step, so the 4.3 ns fenced cost does not enter. The only
+  fence install is `SharedBuf::new` (`src/shared_buf.rs:377`), reached only through
+  `SharedAlloc::new` (`:843`), which no tessl library path calls (only `bench_bind_fence` and
+  tests); no ojas library source calls it (`rg -uu` over the `src/` of `ojas-metal`,
+  `ojas-model`, `ojas-qwen35` and `ojas-core`); and the 2B rows record 0 adopted upload bytes at
+  open and in the first step, adoption being how a `SharedBuf` would reach an ojas tensor. The step's 343 lends add at most 343 × 9.93 ns = 3.4 µs if
   each took one fenced map.
 
 The delta is real and above the control spread, but it is about a ninth of the 0.1% bar even

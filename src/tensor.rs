@@ -290,6 +290,25 @@ impl<T> std::ops::Deref for HostMapping<'_, T> {
         }
     }
 }
+impl<T: Copy> HostMapping<'_, T> {
+    /// Copy elements `range` of the mapping into an owned `Vec`, and count
+    /// the bytes in the runtime's [`GpuRuntime::take_host_copy_bytes`]. Every
+    /// copy-out a library path makes goes through here, so the counter tells
+    /// a read done in place from one that copied. A range past the mapping
+    /// is `Err`.
+    pub fn copy_out(&self, range: std::ops::Range<usize>) -> Result<Vec<T>, String> {
+        let all: &[T] = self;
+        let part = all.get(range.clone()).ok_or_else(|| {
+            format!(
+                "HostMapping::copy_out: range {range:?} of a mapping of {} elements",
+                all.len()
+            )
+        })?;
+        self._runtime.note_host_copy(std::mem::size_of_val(part));
+        Ok(part.to_vec())
+    }
+}
+
 impl<T> std::ops::DerefMut for HostMapping<'_, T> {
     fn deref_mut(&mut self) -> &mut [T] {
         // SAFETY: as `Deref`, plus exclusivity. `&mut self` on a guard that
@@ -502,7 +521,8 @@ impl GpuBuffer {
     /// [`Self::read_f32`] without panicking: a poisoned or busy runtime is
     /// `Err`.
     pub fn try_read_f32(&self) -> Result<Vec<f32>, String> {
-        Ok(self.try_contents_f32()?.to_vec())
+        let m = self.try_contents_f32()?;
+        m.copy_out(0..m.len())
     }
 
     /// Write raw 16-bit elements. Named for bf16 because that was the only
@@ -595,7 +615,8 @@ impl GpuBuffer {
     /// [`Self::read_u32`] without panicking: a poisoned or busy runtime is
     /// `Err`.
     pub fn try_read_u32(&self) -> Result<Vec<u32>, String> {
-        Ok(self.try_contents_u32()?.to_vec())
+        let m = self.try_contents_u32()?;
+        m.copy_out(0..m.len())
     }
 
     pub fn zero(&self) {

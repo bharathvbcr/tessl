@@ -1133,6 +1133,11 @@ pub struct GpuRuntime {
     /// the runtime is single-threaded (`!Send`, `!Sync`), so the lock bought
     /// nothing. The same holds for the other per-dispatch flags below.
     pub dispatch_count: AtomicUsize,
+    /// Bytes copied out of host mappings into owned `Vec`s since the last
+    /// [`Self::take_host_copy_bytes`] ([`crate::tensor::HostMapping::copy_out`]:
+    /// the `GpuBuffer::try_read_*` helpers and the decode sessions' owned
+    /// logits rows). A read done in place through a mapping adds nothing.
+    host_copy_bytes: AtomicU64,
     /// A [`PrecisionMode`] as [`PrecisionMode::to_u8`].
     precision: AtomicU8,
     /// Phase H bridge: TensorOps f32 GEMM with `relaxed_precision` (tf32-class).
@@ -1481,6 +1486,7 @@ impl GpuRuntime {
             stamp_log: Mutex::new(crate::dispatch_stamps::StampLog::default()),
             last_dispatch_stamps: Mutex::new(None),
             dispatch_count: AtomicUsize::new(0),
+            host_copy_bytes: AtomicU64::new(0),
             precision: AtomicU8::new(PrecisionMode::F32.to_u8()),
             relaxed_precision: AtomicBool::new(false),
             flash_tensorops: AtomicBool::new(false),
@@ -2323,6 +2329,20 @@ impl GpuRuntime {
 
     pub fn take_dispatch_count(&self) -> usize {
         self.dispatch_count.swap(0, Ordering::AcqRel)
+    }
+
+    /// Bytes copied from host mappings into owned `Vec`s since the last call
+    /// (telemetry; only the taker clears it). Counts
+    /// [`crate::tensor::HostMapping::copy_out`], which the
+    /// `GpuBuffer::try_read_*` helpers and the decode sessions' `Vec`-returning
+    /// steps use; reads done in place (`Decode::step_with`,
+    /// `WhisperModel::decode_step_with`) add nothing.
+    pub fn take_host_copy_bytes(&self) -> u64 {
+        self.host_copy_bytes.swap(0, Ordering::AcqRel)
+    }
+
+    pub(crate) fn note_host_copy(&self, bytes: usize) {
+        self.host_copy_bytes.fetch_add(bytes as u64, Ordering::Relaxed);
     }
 
     /// Register an additional metallib (Gemma kernels, etc.). Pipeline names

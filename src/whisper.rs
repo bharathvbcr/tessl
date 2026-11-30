@@ -43,7 +43,7 @@ use crate::gemm::{
 use crate::nn::{self, AttnDims, DecodeScratch};
 use crate::runtime::GpuRuntime;
 use crate::safetensors::{CheckpointView, TensorSource};
-use crate::tensor::{f32_to_bf16_bits, f32_to_f16_bits, DType, GpuBuffer, Tensor};
+use crate::tensor::{f32_to_bf16_bits, f32_to_f16_bits, DType, GpuBuffer, HostMapping, Tensor};
 use crate::whisper_align::{
     self, align_words, resolve_alignment_heads, AlignOptions, TranscriptSegment, WordTimestamp, DEFAULT_MEDFILT_WIDTH,
 };
@@ -2503,10 +2503,11 @@ impl WhisperModel {
         enc: &EncoderOutput,
         tokens: &[u32],
     ) -> Result<Vec<f32>, String> {
-        let all = self.decode_step_all_logits(session, enc, tokens)?;
+        const WHAT: &str = "WhisperModel::decode_step";
         let v = self.cfg.vocab_size as usize;
-        let last_start = (tokens.len() - 1) * v;
-        Ok(all[last_start..last_start + v].to_vec())
+        // An empty `tokens` is refused before the read runs.
+        let last = tokens.len().saturating_sub(1) * v;
+        self.decode_mapped(WHAT, session, enc, tokens, |logits| logits.copy_out(last..last + v))?
     }
 
     /// Like [`Self::decode_step`], returning logits for every token in `tokens` (`[tokens.len(), vocab_size]`).
@@ -2517,7 +2518,45 @@ impl WhisperModel {
         tokens: &[u32],
     ) -> Result<Vec<f32>, String> {
         const WHAT: &str = "WhisperModel::decode_step_all_logits";
-        self.validate_decoder_call(WHAT, enc, tokens, session.pos, session.kv_capacity)?;
+        let want = tokens.len() * (self.cfg.vocab_size as usize);
+        self.decode_mapped(WHAT, session, enc, tokens, |logits| logits.copy_out(0..want))?
+    }
+
+    /// One single-token [`Self::decode_step`] without the copy: `f` gets the
+    /// `[vocab_size]` logits in place, in the session's own StorageModeShared
+    /// logits buffer, and its result is returned. Mutable, so a sampler can
+    /// apply logit rules where the row lies ([`Self::transcribe_pcm`] does).
+    /// The same bits `decode_step` returns and the same refusals, which come
+    /// before `f` is called: a refused or failed step never calls it.
+    ///
+    /// `f` runs under the runtime's host-access lease (a
+    /// [`GpuBuffer::try_contents_f32`] mapping), so no work can be encoded on
+    /// the runtime until it returns. The session has advanced by then.
+    pub fn decode_step_with<R>(
+        &self,
+        session: &mut WhisperDecoderSession,
+        enc: &EncoderOutput,
+        token: u32,
+        f: impl FnOnce(&mut [f32]) -> R,
+    ) -> Result<R, String> {
+        const WHAT: &str = "WhisperModel::decode_step_with";
+        let v = self.cfg.vocab_size as usize;
+        self.decode_mapped(WHAT, session, enc, &[token], |logits| f(&mut logits[..v]))
+    }
+
+    /// Run `tokens` and hand `read` the host mapping of their
+    /// `[tokens.len(), vocab_size]` logits: the session's own buffer for one
+    /// token, the batch pass's for several. The position advances once the
+    /// GPU work succeeded, before the read.
+    fn decode_mapped<R>(
+        &self,
+        what: &str,
+        session: &mut WhisperDecoderSession,
+        enc: &EncoderOutput,
+        tokens: &[u32],
+        read: impl FnOnce(&mut HostMapping<'_, f32>) -> R,
+    ) -> Result<R, String> {
+        self.validate_decoder_call(what, enc, tokens, session.pos, session.kv_capacity)?;
         let scope = self.rt.async_scope();
         let ran = if tokens.len() == 1 {
             self.decode_single_inner(session, enc, tokens[0])
@@ -2529,9 +2568,8 @@ impl WhisperModel {
         let logits_buf = ran?;
         waited?;
         session.pos += tokens.len() as u32;
-        let want = tokens.len() * (self.cfg.vocab_size as usize);
-        let out = logits_buf.try_read_f32()?;
-        Ok(out[..want].to_vec())
+        let mut logits = logits_buf.try_contents_f32()?;
+        Ok(read(&mut logits))
     }
 
     /// Single-token autoregressive decode step using `nn::flash_attn_decode_values` and
@@ -3899,16 +3937,18 @@ impl WhisperModel {
             // Auto-detect language on the first chunk if multilingual and unspecified.
             if resolved_lang.is_none() && tok.is_multilingual() {
                 session.reset();
-                let logits = self.decode_step(&mut session, &enc, &[tok.sot()])?;
-                let mut best_lang: Option<(String, f32)> = None;
-                for (code, id) in tok.all_language_tokens() {
-                    if (id as usize) < logits.len() {
-                        let v = logits[id as usize];
-                        if best_lang.as_ref().is_none_or(|(_, bv)| v > *bv) {
-                            best_lang = Some((code, v));
+                let best_lang = self.decode_step_with(&mut session, &enc, tok.sot(), |logits| {
+                    let mut best_lang: Option<(String, f32)> = None;
+                    for (code, id) in tok.all_language_tokens() {
+                        if (id as usize) < logits.len() {
+                            let v = logits[id as usize];
+                            if best_lang.as_ref().is_none_or(|(_, bv)| v > *bv) {
+                                best_lang = Some((code, v));
+                            }
                         }
                     }
-                }
+                    best_lang
+                })?;
                 resolved_lang = best_lang.map(|(code, _)| code);
             }
 
@@ -3923,11 +3963,16 @@ impl WhisperModel {
             // 3. GPU autoregressive decoding with Whisper timestamp logit rules.
             let t_dec = Instant::now();
             session.reset();
-            let mut logits = self.decode_step(&mut session, &enc, &sot_seq)?;
+            // The prompt's row is copied once per chunk (the batch pass's
+            // buffer is not the session's); every later token is sampled in
+            // place in the session's logits buffer (`decode_step_with`).
+            let prompt_row = self.decode_step(&mut session, &enc, &sot_seq)?;
             let no_speech_prob = tok
                 .no_speech()
-                .and_then(|ns_id| softmax_prob_at(&logits, ns_id as usize))
+                .and_then(|ns_id| softmax_prob_at(&prompt_row, ns_id as usize))
                 .unwrap_or(0.0);
+            let mut prompt_row = Some(prompt_row);
+            let mut prev_id = 0u32;
 
             let mut generated: Vec<u32> = Vec::new();
             let mut gen_logprobs: Vec<f64> = Vec::new();
@@ -3935,17 +3980,26 @@ impl WhisperModel {
             let mut last_timestamp_id: Option<u32> = None;
 
             for step in 0..max_new {
-                apply_whisper_logit_rules(
-                    &mut logits,
-                    step,
-                    &generated,
-                    tok,
-                    &always_suppress,
-                    &begin_suppress,
-                    self.cfg.max_initial_timestamp_index,
-                    last_timestamp_id,
-                );
-                let (next_id, logp, prob) = select_next_token(&logits, opts.temperature, step as u64)?;
+                let pick = |logits: &mut [f32]| {
+                    apply_whisper_logit_rules(
+                        logits,
+                        step,
+                        &generated,
+                        tok,
+                        &always_suppress,
+                        &begin_suppress,
+                        self.cfg.max_initial_timestamp_index,
+                        last_timestamp_id,
+                    );
+                    select_next_token(logits, opts.temperature, step as u64)
+                };
+                // Step 0 samples the prompt's row; step k > 0 first decodes
+                // the token step k - 1 chose, as the loop always has (no
+                // decode after the last step or after `eot`).
+                let (next_id, logp, prob) = match prompt_row.take() {
+                    Some(mut row) => pick(&mut row)?,
+                    None => self.decode_step_with(&mut session, &enc, prev_id, pick)??,
+                };
                 if next_id == tok.eot() {
                     break;
                 }
@@ -3956,10 +4010,7 @@ impl WhisperModel {
                 gen_logprobs.push(logp);
                 gen_probs.push(prob);
                 timing.tokens_generated += 1;
-
-                if step + 1 < max_new {
-                    logits = self.decode_step(&mut session, &enc, &[next_id])?;
-                }
+                prev_id = next_id;
             }
             timing.decode_ms += t_dec.elapsed().as_secs_f64() * 1e3;
 

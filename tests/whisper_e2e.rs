@@ -912,3 +912,103 @@ fn invalid_config_and_shapes_refuse_with_zero_dispatches() {
         );
     });
 }
+
+fn bits(row: &[f32]) -> Vec<u32> {
+    row.iter().map(|x| x.to_bits()).collect()
+}
+
+fn argmax(row: &[f32]) -> u32 {
+    let mut best = 0usize;
+    for (i, &v) in row.iter().enumerate() {
+        if v > row[best] {
+            best = i;
+        }
+    }
+    best as u32
+}
+
+/// `decode_step_with` reads each single-token step's logits in place, from
+/// the session's own logits buffer: no byte is copied to the host
+/// (`GpuRuntime::take_host_copy_bytes`; Int8 still reads its GEMM scales on
+/// the host, so there the counter is compared against that baseline). The
+/// `Vec`-returning steps copy each row they return exactly once (today's code
+/// copied a single-token row three times): `decode_step` one `[vocab]` row
+/// however many tokens it ran, `decode_step_all_logits` `[tokens, vocab]`. Logits bits and
+/// greedy tokens are the same through both entries, in every precision. A
+/// refused step never calls the closure.
+#[test]
+fn decode_step_with_reads_logits_in_place_bit_identical_to_decode_step() {
+    const STEPS: usize = 4;
+    with_gpu(|rt| {
+        let cfg = tiny_synthetic_config();
+        let row_bytes = cfg.vocab_size as u64 * 4;
+        let weights = WhisperHostWeights::synthetic(&cfg, 5).unwrap();
+        let n_frames = 128usize;
+        let mel = random_mel(cfg.num_mel_bins as usize, n_frames, 21);
+        let prompt = [1u32, 9, 17];
+        for prec in [
+            WhisperPrecision::F32,
+            WhisperPrecision::Bf16,
+            WhisperPrecision::F16,
+            WhisperPrecision::Int8,
+        ] {
+            let model = WhisperModel::from_weights(rt, cfg.clone(), &weights, prec).unwrap();
+            let enc = model.encode_mel(&mel, n_frames as u32).unwrap();
+            let (mut copied, mut in_place) = (
+                model.new_decoder_session().unwrap(),
+                model.new_decoder_session().unwrap(),
+            );
+            // Int8's GEMMs validate their scales and bias on the host
+            // (`i8_pipeline::validate` reads them through `try_read_f32`), so
+            // its counter carries those bytes on every pass; they are the same
+            // for every entry at one shape, and the logits share is measured
+            // over them. The other precisions read nothing else.
+            let int8 = prec == WhisperPrecision::Int8;
+            rt.take_host_copy_bytes();
+            let all = model.decode_step_all_logits(&mut in_place, &enc, &prompt).unwrap();
+            let all_bytes = rt.take_host_copy_bytes();
+            let first = model.decode_step(&mut copied, &enc, &prompt).unwrap();
+            let prompt_bytes = rt.take_host_copy_bytes();
+            assert_eq!(
+                all_bytes - prompt_bytes,
+                (prompt.len() as u64 - 1) * row_bytes,
+                "{prec:?}: decode_step_all_logits copies all its rows once, a prompt decode_step the last row"
+            );
+            if !int8 {
+                assert_eq!(prompt_bytes, row_bytes, "{prec:?}: a prompt decode_step copies one row");
+            }
+            assert_eq!(bits(&first), bits(&all[(prompt.len() - 1) * first.len()..]));
+
+            let mut next = argmax(&first);
+            for k in 0..STEPS {
+                rt.take_host_copy_bytes();
+                let row = model.decode_step(&mut copied, &enc, &[next]).unwrap();
+                let step_bytes = rt.take_host_copy_bytes();
+                let (tok, got) = model
+                    .decode_step_with(&mut in_place, &enc, next, |l| (argmax(l), bits(l)))
+                    .unwrap();
+                let with_bytes = rt.take_host_copy_bytes();
+                assert_eq!(
+                    step_bytes - with_bytes,
+                    row_bytes,
+                    "{prec:?} step {k}: decode_step copies one row more than decode_step_with"
+                );
+                if !int8 {
+                    assert_eq!(with_bytes, 0, "{prec:?} step {k}: decode_step_with copied to the host");
+                }
+                assert_eq!(got, bits(&row), "{prec:?} step {k}: logits bits differ");
+                assert_eq!(tok, argmax(&row), "{prec:?} step {k}: greedy token");
+                next = tok;
+            }
+            assert_eq!(copied.position(), in_place.position());
+
+            let mut called = false;
+            let pos = in_place.position();
+            assert!(model
+                .decode_step_with(&mut in_place, &enc, cfg.vocab_size, |_| called = true)
+                .is_err());
+            assert!(!called, "{prec:?}: a refused step called the closure");
+            assert_eq!(in_place.position(), pos, "{prec:?}: a refused step moved the session");
+        }
+    });
+}

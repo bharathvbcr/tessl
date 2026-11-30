@@ -2190,3 +2190,74 @@ fn a_head_in_another_shard_than_the_embedding_loads() {
         }
     });
 }
+
+fn bits(row: &[f32]) -> Vec<u32> {
+    row.iter().map(|x| x.to_bits()).collect()
+}
+
+/// `Decode::step_with` reads each token's logits in place, from the session's
+/// own logits buffer: across a greedy decode it copies no byte to the host
+/// (`GpuRuntime::take_host_copy_bytes`), where `step` copies one `[vocab]` f32
+/// row per token. The two give bit-identical logits and the same greedy
+/// tokens, unfused and fused, on every always-run model.
+#[test]
+fn step_with_reads_logits_in_place_bit_identical_to_step() {
+    use tessl::qwen35_model::DecodeFusion;
+    const STEPS: u32 = 4;
+    with_gpu(|rt| {
+        for (name, model) in models(rt) {
+            let vocab = model.config().vocab as usize;
+            for fusion in [DecodeFusion::NONE, DecodeFusion::ALL] {
+                let ids = seq(5);
+                let (mut copied, first_c) = model.prefill(&ids, STEPS).unwrap();
+                let (mut in_place, first_p) = model.prefill(&ids, STEPS).unwrap();
+                copied.set_fusion(fusion);
+                in_place.set_fusion(fusion);
+                assert_eq!(bits(&first_c), bits(&first_p), "{name}: prefill rows");
+                let (mut next_c, mut next_p) = (argmax32(&first_c) as u32, argmax32(&first_p) as u32);
+                for k in 0..STEPS {
+                    rt.take_host_copy_bytes();
+                    let row = copied.step(next_c).unwrap();
+                    assert_eq!(
+                        rt.take_host_copy_bytes(),
+                        (vocab * 4) as u64,
+                        "{name} {fusion:?} step {k}: step copies one row"
+                    );
+                    let (tok, got) = in_place.step_with(next_p, |l| (argmax32(l) as u32, bits(l))).unwrap();
+                    assert_eq!(
+                        rt.take_host_copy_bytes(),
+                        0,
+                        "{name} {fusion:?} step {k}: step_with copied logits to the host"
+                    );
+                    assert_eq!(got, bits(&row), "{name} {fusion:?} step {k}: logits bits differ");
+                    next_c = argmax32(&row) as u32;
+                    next_p = tok;
+                    assert_eq!(next_c, next_p, "{name} {fusion:?} step {k}: greedy token");
+                }
+                assert_eq!(copied.position(), in_place.position());
+            }
+        }
+    });
+}
+
+/// A refused `step_with` never calls its closure and leaves the session
+/// where it was: an id past the vocabulary, and a step past `max_new`.
+#[test]
+fn a_refused_step_with_never_calls_its_closure() {
+    let st = SafeTensors::open(&fixture().join("model.safetensors")).unwrap();
+    let cfg = tiny_config();
+    with_gpu(|rt| {
+        let model = Qwen35Model::load(rt, &st, "model.", cfg.clone(), Precision::F32).unwrap();
+        let ids = seq(5);
+        let (mut dec, _) = model.prefill(&ids[..4], 1).unwrap();
+        let mut called = false;
+        assert!(dec.step_with(cfg.vocab, |_| called = true).is_err(), "id past vocab");
+        assert!(!called, "a refused step called the closure");
+        assert_eq!(dec.position(), 4, "a refused step must not move");
+        let len = dec.step_with(ids[4], <[f32]>::len).unwrap();
+        assert_eq!(len, cfg.vocab as usize);
+        let e = dec.step_with(ids[0], |_| called = true).unwrap_err();
+        assert!(e.contains("max_new"), "{e}");
+        assert!(!called, "a step past max_new called the closure");
+    });
+}

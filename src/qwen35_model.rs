@@ -109,7 +109,7 @@ use crate::qwen35_q4::{
 };
 use crate::runtime::{BufferKind, GpuRuntime};
 use crate::safetensors::TensorSource;
-use crate::tensor::{DType, GpuBuffer, Tensor};
+use crate::tensor::{DType, GpuBuffer, HostMapping, Tensor};
 use ojas_io::json::JsonValue;
 
 const BACKEND: GemmBackend = GemmBackend::TensorOps;
@@ -2422,7 +2422,32 @@ impl Decode<'_> {
     /// once `max_new` tokens have been decoded, once the model's weights
     /// have been written since the prefill, and for good after a step that
     /// failed part way.
+    ///
+    /// The row is copied out of the session's logits buffer (counted in
+    /// [`GpuRuntime::take_host_copy_bytes`]); [`Self::step_with`] reads it in
+    /// place.
     pub fn step(&mut self, id: u32) -> Result<Vec<f32>, String> {
+        let vocab = self.model.cfg.vocab as usize;
+        self.step_mapped(id, |logits| logits.copy_out(0..vocab))?
+    }
+
+    /// [`Self::step`] without the copy: `f` reads the `[vocab]` logits in
+    /// place, in the session's own StorageModeShared logits buffer, and its
+    /// result is returned. The same bits `step` returns, and the same
+    /// refusals, which come before `f` is called: a refused or failed step
+    /// never calls it.
+    ///
+    /// `f` runs under the runtime's host-access lease (a
+    /// [`GpuBuffer::try_contents_f32`] mapping), so no work can be encoded on
+    /// the runtime until it returns: sample, or copy what you keep, and
+    /// return. The session has advanced by the time `f` runs, so a panic in
+    /// `f` loses the row but leaves the session consistent.
+    pub fn step_with<R>(&mut self, id: u32, f: impl FnOnce(&[f32]) -> R) -> Result<R, String> {
+        let vocab = self.model.cfg.vocab as usize;
+        self.step_mapped(id, |logits| f(&logits[..vocab]))
+    }
+
+    fn step_mapped<R>(&mut self, id: u32, read: impl FnOnce(&HostMapping<'_, f32>) -> R) -> Result<R, String> {
         const WHAT: &str = "Decode::step";
         let m = self.model;
         if self.broken {
@@ -2464,10 +2489,10 @@ impl Decode<'_> {
         // Read before advancing: a failed read leaves `position()` where it was,
         // and the session poisoned, since the layers' state has moved past it.
         m.take_read_fault()?;
-        let row = self.logits.buffer.try_contents_f32()?[..m.cfg.vocab as usize].to_vec();
+        let logits = self.logits.buffer.try_contents_f32()?;
         self.decoded += 1;
         self.broken = false;
-        Ok(row)
+        Ok(read(&logits))
     }
 }
 

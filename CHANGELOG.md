@@ -8,6 +8,15 @@ All notable changes to `tessl` are recorded here. The format follows
 
 ### Added
 
+- **Decode logits read in place** (`src/qwen35_model.rs`, `src/whisper.rs`, `src/tensor.rs`,
+  `src/runtime.rs`). `Decode::step_with(id, |logits: &[f32]| ..)` and
+  `WhisperModel::decode_step_with(session, enc, token, |logits: &mut [f32]| ..)` hand the closure
+  each token's `[vocab]` logits in the session's own StorageModeShared buffer, under the fenced
+  host mapping, instead of copying them into a `Vec`. Same bits and same refusals as `step` and
+  `decode_step`, and a refused or failed step never calls the closure. `step` and `decode_step`
+  keep their signatures. `GpuRuntime::take_host_copy_bytes` counts the bytes copied out of host
+  mappings (`HostMapping::copy_out`, which the `try_read_*` helpers now use). No C ABI, Go or
+  Python entry point decodes, so `TESSL_ABI_VERSION` is unchanged.
 - **TimesFM 3 forecasting** (`src/timesfm3.rs`, `src/timesfm3_host.rs`, `src/timesfm3_forecast.rs`,
   `kernels/timesfm3.metal`, `src/bin/timesfm3_forecast.rs`, `docs/timesfm3.md`).
   `google/timesfm-3.0-pytorch` from `config.json` and `model.safetensors` to quantile forecasts,
@@ -20,6 +29,11 @@ All notable changes to `tessl` are recorded here. The format follows
 
 ### Changed
 
+- **Whisper decode copies each logits row once** (`src/whisper.rs`). A single-token
+  `decode_step` copied its row three times (the whole buffer, the wanted rows, then the last row);
+  it now copies it once, and `decode_step_all_logits` copies its rows once. `transcribe_pcm`
+  applies the logit rules and samples each generated token in place through `decode_step_with`,
+  so its per-token loop copies no logits; the prompt's row is copied once per 30 s chunk.
 - **Rust floor raised to 1.100** (owner override, 2026-11-12; it was 1.97). `Cargo.toml`,
   `go/engine/Cargo.toml` and `numcheck/Cargo.toml` declare `rust-version = "1.100"`, as does the
   ojas workspace this crate path-depends on, and the README badge and requirement lines say 1.100+.

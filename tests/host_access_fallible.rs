@@ -377,6 +377,20 @@ fn a_failed_host_read_is_an_error_and_a_failed_step_does_not_advance() {
         let (mut d, _) = model.prefill(&ids(4), 3).unwrap();
         assert_eq!(d.step(5).unwrap().len(), cfg.vocab as usize);
         assert_eq!(d.position(), pos + 1);
+
+        // Decode::step_with: the same read, so the same fault, and the
+        // closure never sees a row the step failed to read.
+        let (mut d, _) = model.prefill(&ids(4), 3).unwrap();
+        model.fail_host_read_after_for_test(0);
+        let mut called = false;
+        faulted(
+            "Decode::step_with",
+            catch_unwind(AssertUnwindSafe(|| d.step_with(5, |_| called = true))),
+        );
+        assert!(!called, "a faulted step_with called its closure");
+        assert_eq!(d.position(), pos, "a failed read advanced the session");
+        let e = d.step_with(5, |_| ()).unwrap_err();
+        assert!(e.contains("failed part way"), "the session must stay poisoned: {e}");
     });
 }
 
@@ -397,6 +411,11 @@ fn decode_prefill_and_step_report_a_busy_runtime_without_poisoning() {
         let r = catch_unwind(AssertUnwindSafe(|| d.step(5).map(|_| ())));
         let e = r.expect("Decode::step panicked on a busy runtime").unwrap_err();
         assert!(e.contains("busy"), "{e}");
+        let mut called = false;
+        let r = catch_unwind(AssertUnwindSafe(|| d.step_with(5, |_| called = true)));
+        let e = r.expect("Decode::step_with panicked on a busy runtime").unwrap_err();
+        assert!(e.contains("busy"), "{e}");
+        assert!(!called, "a step_with refused as busy called its closure");
         let r = catch_unwind(AssertUnwindSafe(|| model.prefill(&ids(4), 3).map(|_| ())));
         let e = r.expect("prefill panicked on a busy runtime").unwrap_err();
         assert!(e.contains("busy"), "{e}");

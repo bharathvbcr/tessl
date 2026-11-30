@@ -1165,6 +1165,10 @@ pub struct GpuRuntime {
     /// Self weak handle so Drop on pooled buffers can schedule recycle. Set
     /// once at construction ([`Arc::new_cyclic`]), so reading it takes no lock.
     self_weak: Weak<GpuRuntime>,
+    /// Pooled buffers released on other threads, parked for this one. Drained
+    /// at the head of [`Self::drain_cold_recycles`]; closed when the runtime
+    /// goes. See [`crate::tensor::RetireQueue`].
+    retire: crate::tensor::RetireGuard,
     /// Probed working-set / wired budget (P0b).
     memory_info: Mutex<DeviceMemoryInfo>,
     /// Highest [`Self::current_allocated_bytes`] seen at a fresh pool
@@ -1489,6 +1493,7 @@ impl GpuRuntime {
             pending_release: Mutex::new(Vec::new()),
             params: Mutex::new(None),
             self_weak: self_weak.clone(),
+            retire: crate::tensor::RetireGuard(crate::tensor::RetireQueue::new()),
             memory_info: Mutex::new(mem_info),
             peak_allocated: AtomicU64::new(0),
             #[cfg(test)]
@@ -1963,6 +1968,9 @@ impl GpuRuntime {
     /// ([`Self::recycle_if_idle`]), so what was dropped after a wait is
     /// reusable at once rather than at the next commit.
     fn drain_cold_recycles(&self, completed: u64) {
+        // Buffers other threads released are dropped here, on this thread, so
+        // their recycles are scheduled below like any other drop's.
+        self.retire.0.drain();
         let mut cold = Requeue {
             queue: &self.pending_cold_recycle,
             items: take_completed_deferred(&self.pending_cold_recycle, completed),
@@ -2104,8 +2112,13 @@ impl GpuRuntime {
         releases.finish();
     }
 
+    /// The queue other threads release pooled buffers into, for the `SharedBuf`s made over this runtime.
+    pub(crate) fn retire_queue(&self) -> Arc<crate::tensor::RetireQueue> {
+        Arc::clone(&self.retire.0)
+    }
+
     /// Whether any deferred release is waiting on the GPU.
-    fn deferred_pending(&self) -> bool {
+    pub(crate) fn deferred_pending(&self) -> bool {
         fn waiting<T>(queue: &Mutex<Vec<Deferred<T>>>) -> bool {
             !queue.lock().unwrap_or_else(PoisonError::into_inner).is_empty()
         }
@@ -2140,7 +2153,7 @@ impl GpuRuntime {
     /// is queued or running allocates fresh memory, as before. Errors only
     /// where that check does (a dishonest lifetime event).
     fn recycle_if_idle(&self) -> Result<(), String> {
-        if !self.deferred_pending() {
+        if !self.deferred_pending() && self.retire.0.parked_len() == 0 {
             return Ok(());
         }
         {
@@ -2445,6 +2458,7 @@ impl GpuRuntime {
                 runtime: weak,
                 gpu_addr,
                 ledger: None,
+                fence: std::sync::OnceLock::new(),
             }),
         })
     }
@@ -2529,6 +2543,7 @@ impl GpuRuntime {
                 runtime: weak,
                 gpu_addr,
                 ledger,
+                fence: std::sync::OnceLock::new(),
             }),
         })
     }

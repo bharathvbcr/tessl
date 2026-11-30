@@ -6,19 +6,31 @@
 //! runtime-wide exclusive lease on the thread that owns the runtime, and
 //! `read_f32`/`write_f32` copy). This module is that way.
 //!
-//! # Two types
+//! # Two types, one fence
 //!
 //! - [`SharedBuf`] is the `Send + Sync` core: the host pointer, the length, a
-//!   retained `MTLBuffer`, two atomic stamps and a lease counter. It carries
-//!   the crate's one `unsafe impl Send + Sync` for a Metal buffer wrapper
+//!   retained `MTLBuffer` and a handle on the buffer's fence. It carries the
+//!   crate's one `unsafe impl Send + Sync` for a Metal buffer wrapper
 //!   (audited at the impl). CPU threads use it through [`SharedBuf::read`]
-//!   and [`SharedBuf::write`].
+//!   and [`SharedBuf::write`]. It is `Clone` (a clone is another handle on
+//!   the same fence, not another buffer), so a caller can keep a handle after
+//!   giving one away; nothing about the fence depends on there being one.
 //! - [`SharedAlloc`] owns the pooled [`GpuBuffer`] behind it and is what the
 //!   encoding thread binds ([`crate::dispatch::Binder::bind_shared_ro`] /
 //!   [`bind_shared_rw`](crate::dispatch::Binder::bind_shared_rw)). It is
 //!   `!Send` like every `GpuBuffer`, and derefs to the core. A host lease
 //!   borrows the core, so a lease cannot outlive the allocation, and the pool
 //!   cannot hand the same `MTLBuffer` to another tensor while a lease is live.
+//!
+//! The fence itself (the two stamps, the lease counter and the `HostFence`)
+//! is a `BufferFence` owned by the pooled buffer, not by `SharedBuf`. That is
+//! what makes it unskippable: [`SharedBuf::to_gpu_buffer`] returns a plain
+//! [`GpuBuffer`] over the same pooled buffer, so the handle it returns
+//! reaches the same fence. [`GpuBuffer::try_contents_f32`] and the other host
+//! maps take the fence's write lease, and every owned bind
+//! ([`crate::dispatch::Binder::bind_gpu_buf`], `bind_tensor`) stamps it and
+//! checks it. A buffer that never backed a `SharedBuf` carries no fence and
+//! pays one pointer load for the question.
 //!
 //! # The fence protocol
 //!
@@ -46,6 +58,16 @@
 //!   sees the other. A refused bind is a caller bug and, like every binder
 //!   error, poisons the runtime; [`SharedBuf::check_gpu_access`] is the
 //!   non-poisoning pre-flight.
+//! - `bind_shared_ro` and `bind_shared_rw` name the role. `bind_gpu_buf`,
+//!   `bind_gpu_buf_offset` and `bind_tensor` carry none, so on a fenced buffer
+//!   they are treated as **write** binds: the conservative reading, which
+//!   costs a stricter host wait and never a missed one.
+//! - A host map of the buffer ([`GpuBuffer::try_contents_f32`] and its
+//!   siblings) hands out `&mut [T]`, so it takes the write lease, waits for
+//!   `last_use`, and is refused (not blocked) while any other lease is live.
+//!   It takes the runtime-wide host-access lease first and the buffer's lease
+//!   second, and releases them in the reverse order. No path takes them the
+//!   other way round, and neither blocks, so the order cannot deadlock.
 //! - Every fence checks poison first, and waits go through the private
 //!   lifetime event (see `runtime/host_fence.rs`), never the forgeable
 //!   handoff event.
@@ -54,10 +76,36 @@
 //!
 //! A captured tape records binds and replays them without running the binder,
 //! so a replayed command buffer would skip the stamp above. Rather than
-//! re-stamp on replay, a `SharedAlloc` bind during an ICB capture is refused
-//! (`bind_shared_*` fails the binder), and the `GpuBuffer` inside a
-//! `SharedAlloc` is crate-private, so no other route puts the allocation on a
-//! tape. A tape therefore never contains a shared buffer.
+//! re-stamp on replay, any bind of a fenced buffer during an ICB capture is
+//! refused: the stamp-and-check in `Binder::bind_owned` is the one place every
+//! owned bind passes, and it fails the binder before the tape can record the
+//! buffer. `DecodeIcb::from_commands` takes public `DecodeIcbBind::Buf` values
+//! that did not come from a capture, so it refuses a fenced buffer too. The
+//! other routes that freeze a buffer's address (an `MTLTensor` bound by
+//! resource id, a `SqNormPlan` window, an ICB smoke command) refuse it by the
+//! same check (`GpuBuffer::refuse_fenced`). A tape therefore never contains a
+//! buffer that has a fence.
+//!
+//! ```compile_fail,E0277
+//! // A `GpuBuffer` is `!Send`: the handle `to_gpu_buffer` returns cannot be
+//! // moved to a worker thread, so the encoding thread stays the only one that
+//! // binds. Worker threads lease through `SharedBuf`, which is `Send + Sync`.
+//! fn derive(shared: &tessl::shared_buf::SharedBuf) {
+//!     let gpu = shared.to_gpu_buffer().unwrap();
+//!     std::thread::spawn(move || drop(gpu));
+//! }
+//! ```
+//!
+//! ```compile_fail,E0505
+//! // A host lease borrows the allocation, so it cannot outlive it: the pool
+//! // could otherwise hand the same `MTLBuffer` to another tensor under it.
+//! fn escape(rt: &tessl::GpuRuntime) {
+//!     let alloc = tessl::shared_buf::SharedAlloc::new(rt, 64).unwrap();
+//!     let lease = alloc.read().unwrap();
+//!     drop(alloc);
+//!     let _ = lease.len();
+//! }
+//! ```
 
 use std::any::Any;
 use std::fmt;
@@ -74,7 +122,7 @@ use ojas_core::{BackendId, DeviceBuffer, FenceError, HostLease, HostLeaseMut, Ma
 
 use crate::runtime::host_fence::HostFence;
 use crate::runtime::GpuRuntime;
-use crate::tensor::GpuBuffer;
+use crate::tensor::{GpuBuffer, RetireQueue, RetireToken};
 
 /// Why a host lease or a GPU bind on a [`SharedBuf`] was refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -126,13 +174,142 @@ pub enum GpuRole {
 
 /// The `Send + Sync` core of a shared buffer. See the module docs.
 ///
-/// There is no public constructor and the type is not `Clone`: it is reached
-/// by `&` through [`SharedAlloc`], which is what keeps every lease inside the
-/// allocation's life.
-/// The `Send + Sync` core of a shared buffer. See the module docs.
+/// There is no public constructor: a `SharedBuf` comes from a
+/// [`SharedAlloc`]. It is `Clone`, and a clone is another handle on the same
+/// buffer and the same fence. That is safe because no handle holds any state
+/// of its own: the stamps, the lease counter and the bytes' lifetime all live
+/// behind the shared `Arc`, a lease is a guard over that fence (so two
+/// handles contend for one lease, not two), and each handle retains the pooled
+/// buffer, so the pool cannot recycle the memory under any of them.
 #[derive(Clone)]
 pub struct SharedBuf {
     pub(crate) inner: Arc<SharedBufInner>,
+}
+
+/// The fence of one pooled buffer: the two GPU-use stamps, the host lease
+/// counter and the thread-safe view of the runtime's lifetime event.
+///
+/// Owned by the [`PooledBuffer`] (installed once, by [`SharedBuf::new`]), so
+/// every route to the buffer reaches it: a [`SharedBuf`] lease, a host map of
+/// a derived [`GpuBuffer`], and a bind through the `Binder`. It holds no
+/// reference to the buffer, so the two do not form a cycle.
+pub(crate) struct BufferFence {
+    /// Highest commit value of any GPU command that reads or writes the buffer.
+    last_use: AtomicU64,
+    /// Highest commit value of any GPU command that writes the buffer.
+    last_write: AtomicU64,
+    /// `0` free, `n > 0` that many read leases, `-1` one write lease.
+    lease: AtomicI32,
+    host: HostFence,
+}
+
+impl BufferFence {
+    pub(crate) fn new(host: HostFence) -> Self {
+        Self {
+            last_use: AtomicU64::new(0),
+            last_write: AtomicU64::new(0),
+            lease: AtomicI32::new(0),
+            host,
+        }
+    }
+
+    /// Take one read slot, or refuse without waiting. The slot is taken
+    /// before any stamp is read, and the caller releases it on every error.
+    fn take_read(&self) -> Result<(), HostAccessError> {
+        let mut cur = self.lease.load(Ordering::SeqCst);
+        loop {
+            if cur < 0 {
+                return Err(HostAccessError::Busy("a host write lease is live".into()));
+            }
+            if cur == i32::MAX {
+                return Err(HostAccessError::Busy("too many host read leases".into()));
+            }
+            match self
+                .lease
+                .compare_exchange_weak(cur, cur + 1, Ordering::SeqCst, Ordering::SeqCst)
+            {
+                Ok(_) => return Ok(()),
+                Err(now) => cur = now,
+            }
+        }
+    }
+
+    /// Take the one write slot, or refuse without waiting.
+    fn take_write(&self) -> Result<(), HostAccessError> {
+        self.lease
+            .compare_exchange(0, -1, Ordering::SeqCst, Ordering::SeqCst)
+            .map(|_| ())
+            .map_err(|_| HostAccessError::Busy("a host lease is live".into()))
+    }
+
+    fn release_read(&self) {
+        self.lease.fetch_sub(1, Ordering::SeqCst);
+    }
+
+    fn release_write(&self) {
+        self.lease.store(0, Ordering::SeqCst);
+    }
+
+    /// The exclusive host lease, and the one place any host route takes it.
+    ///
+    /// Waits until the GPU has completed every command that read or wrote the
+    /// buffer, and refuses (never blocks) while any other lease is live. A
+    /// refused call holds no lease. [`SharedBuf::write`] and
+    /// [`GpuBuffer::try_contents_f32`] (every host map) both come through here.
+    pub(crate) fn write_lease(self: &Arc<Self>) -> Result<FenceWriteLease, HostAccessError> {
+        self.host.ensure_not_poisoned().map_err(HostAccessError::Runtime)?;
+        self.take_write()?;
+        let lease = FenceWriteLease {
+            fence: Arc::clone(self),
+        };
+        self.host.wait_stamp(self.last_use.load(Ordering::SeqCst))?;
+        Ok(lease)
+    }
+
+    /// Record a GPU use at commit value `commit` and refuse it if a host lease
+    /// conflicts. Stamps first, then checks (both sequentially consistent):
+    /// the mirror of a lease taking its slot first and reading the stamp
+    /// second. A refused bind keeps its stamp; the stamp only ever makes a
+    /// later lease wait for a commit that is still to come.
+    ///
+    /// The one stamp-and-check every owned bind goes through
+    /// (`Binder::bind_owned`).
+    pub(crate) fn stamp_gpu(&self, commit: u64, role: GpuRole) -> Result<(), HostAccessError> {
+        self.last_use.fetch_max(commit, Ordering::SeqCst);
+        if role == GpuRole::Write {
+            self.last_write.fetch_max(commit, Ordering::SeqCst);
+        }
+        Self::gpu_access(self.lease.load(Ordering::SeqCst), role)
+    }
+
+    fn gpu_access(lease: i32, role: GpuRole) -> Result<(), HostAccessError> {
+        match (role, lease) {
+            (GpuRole::Read, l) if l >= 0 => Ok(()),
+            (GpuRole::Write, 0) => Ok(()),
+            (GpuRole::Read, _) => Err(HostAccessError::Busy(
+                "a GPU read bind was refused: a host write lease is live".into(),
+            )),
+            (GpuRole::Write, _) => Err(HostAccessError::Busy(
+                "a GPU write bind was refused: a host lease is live".into(),
+            )),
+        }
+    }
+}
+
+/// The exclusive host lease on a [`BufferFence`], released on drop.
+///
+/// It owns a handle on the fence instead of borrowing it. A borrow would give
+/// `HostMapping<'a, T>` a destructor that uses `'a`, and a temporary mapping
+/// at the end of a block (`Ok(buf.try_contents_f32()?.to_vec())`) would then
+/// stop compiling.
+pub(crate) struct FenceWriteLease {
+    fence: Arc<BufferFence>,
+}
+
+impl Drop for FenceWriteLease {
+    fn drop(&mut self) {
+        self.fence.release_write();
+    }
 }
 
 pub(crate) struct SharedBufInner {
@@ -148,14 +325,9 @@ pub(crate) struct SharedBufInner {
     _mtl: Retained<ProtocolObject<dyn MTLBuffer>>,
     /// Retains the underlying pooled buffer so dropping a `SharedAlloc` does
     /// not recycle the memory while a `SharedBuf` or `HostLease` is still live.
-    _pooled: Option<Arc<crate::tensor::PooledBuffer>>,
-    /// Highest commit value of any GPU command that reads or writes the buffer.
-    last_use: AtomicU64,
-    /// Highest commit value of any GPU command that writes the buffer.
-    last_write: AtomicU64,
-    /// `0` free, `n > 0` that many read leases, `-1` one write lease.
-    lease: AtomicI32,
-    fence: HostFence,
+    _pooled: RetireToken,
+    /// The pooled buffer's fence, the same one every `GpuBuffer` over it sees.
+    fence: Arc<BufferFence>,
 }
 
 // SAFETY: this is the one place the crate asserts thread-safety for a Metal
@@ -163,33 +335,46 @@ pub(crate) struct SharedBufInner {
 // `MTLEvent` `Send + Sync` (`MTLEvent.rs:14`) but declares `MTLBuffer` with no
 // such supertrait (`MTLBuffer.rs:23`), because it cannot know per protocol;
 // that is the only reason `Retained<ProtocolObject<dyn MTLBuffer>>` is not
-// `Send`/`Sync`. Three facts discharge it:
+// `Send`/`Sync`. `SharedBuf` is `Clone`, so any number of handles share this
+// one value through an `Arc`, and the last one to drop runs this struct's
+// destructor on whatever thread that is. Four facts discharge it:
 //
 // 1. No Objective-C message reaches the retained `MTLBuffer` after
 //    construction except its release on drop, which is an atomic reference
 //    count decrement that Objective-C permits from any thread. `contents()`
 //    was read once into `ptr` and `length()` is not read again; the GPU
-//    address and every bind go through the owning `GpuBuffer` on the encoding
-//    thread, never through this struct.
-// 2. The pointee is `MTLStorageMode.shared` memory: Apple documents it as
+//    address and every bind go through a `GpuBuffer` on the encoding thread,
+//    never through this struct.
+// 2. The pooled buffer (`_pooled`) is a `RetireToken`, whose destructor never
+//    runs `PooledBuffer::drop` off the runtime's thread while the runtime is
+//    alive: it parks the buffer in the runtime's retire queue, and the runtime
+//    drops it on its own thread. So the last handle dropping on a worker
+//    thread runs no runtime code: no `Weak<GpuRuntime>` is upgraded and no
+//    recycle is scheduled from here. Once the runtime is gone the queue is
+//    closed and the drop runs in place, where `PooledBuffer::drop` finds no
+//    runtime and only releases the `MTLBuffer` (fact 1) and the ledger
+//    charge (a `Send + Sync` trait object).
+// 3. The pointee is `MTLStorageMode.shared` memory: Apple documents it as
 //    visible to CPU and GPU at one fixed address for the buffer's life, and
 //    the buffer is kept alive by `_mtl` (and by `_pooled` which keeps the
 //    pool from recycling it). Apple states no further thread-safety for `MTLBuffer`;
 //    what Metal leaves to the caller is exactly the CPU/GPU ordering that the
-//    stamps, the lease counter and the lifetime-event fence below enforce
+//    stamps, the lease counter and the lifetime-event fence enforce
 //    (`MTLBuffer.rs:15-18`).
-// 3. Rust-side data races on the bytes are excluded by `lease`: any number of
-//    `&[u8]` readers or exactly one `&mut [u8]` writer, and a GPU bind is
-//    refused while a conflicting lease is live. The remaining fields are
-//    atomics and a `HostFence`, which is `Send + Sync` without `unsafe`
-//    (asserted in `runtime/host_fence.rs`).
+// 4. Rust-side data races on the bytes are excluded by the fence's `lease`:
+//    any number of `&[u8]` readers or exactly one `&mut [u8]` writer, and a
+//    GPU bind or a host map of a derived `GpuBuffer` is refused while a
+//    conflicting lease is live. The fence is on the pooled buffer, not on any
+//    handle, so a clone of the `SharedBuf` contends for the same lease. The
+//    remaining state is atomics and a `HostFence`, which is `Send + Sync`
+//    without `unsafe` (asserted in `runtime/host_fence.rs`).
 unsafe impl Send for SharedBufInner {}
 // SAFETY: as `Send`; every `&self` method touches only atomics, the fence, or
 // bytes guarded by `lease`.
 unsafe impl Sync for SharedBufInner {}
 
 impl SharedBuf {
-    pub(crate) fn new(gpu: &GpuBuffer, len: usize, fence: HostFence) -> Result<Self, String> {
+    pub(crate) fn new(gpu: &GpuBuffer, len: usize, fence: HostFence, retire: Arc<RetireQueue>) -> Result<Self, String> {
         let mtl = &gpu.inner.buffer;
         let mode = mtl.storageMode();
         if mode != MTLStorageMode::Shared {
@@ -206,11 +391,8 @@ impl SharedBuf {
             len,
             gpu_addr: gpu.inner.gpu_addr,
             _mtl: mtl.clone(),
-            _pooled: Some(Arc::clone(&gpu.inner)),
-            last_use: AtomicU64::new(0),
-            last_write: AtomicU64::new(0),
-            lease: AtomicI32::new(0),
-            fence,
+            _pooled: RetireToken::new(&gpu.inner, retire),
+            fence: Arc::clone(gpu.inner.fence.get_or_init(|| Arc::new(BufferFence::new(fence)))),
         };
         Ok(Self { inner: Arc::new(inner) })
     }
@@ -228,12 +410,12 @@ impl SharedBuf {
     /// Highest commit value of any GPU command that read or wrote the buffer
     /// (`0` if none has).
     pub fn last_use(&self) -> u64 {
-        self.inner.last_use.load(Ordering::SeqCst)
+        self.inner.fence.last_use.load(Ordering::SeqCst)
     }
 
     /// Highest commit value of any GPU command that wrote the buffer.
     pub fn last_write(&self) -> u64 {
-        self.inner.last_write.load(Ordering::SeqCst)
+        self.inner.fence.last_write.load(Ordering::SeqCst)
     }
 
     /// A read lease: any number may be live at once, alongside GPU reads.
@@ -244,33 +426,13 @@ impl SharedBuf {
     /// open command buffer, and with [`HostAccessError::Runtime`] when the
     /// runtime is poisoned. A refused call holds no lease.
     pub fn read(&self) -> Result<HostRead<'_>, HostAccessError> {
-        self.inner
-            .fence
-            .ensure_not_poisoned()
-            .map_err(HostAccessError::Runtime)?;
-        let mut cur = self.inner.lease.load(Ordering::SeqCst);
-        loop {
-            if cur < 0 {
-                return Err(HostAccessError::Busy("a host write lease is live".into()));
-            }
-            if cur == i32::MAX {
-                return Err(HostAccessError::Busy("too many host read leases".into()));
-            }
-            match self
-                .inner
-                .lease
-                .compare_exchange_weak(cur, cur + 1, Ordering::SeqCst, Ordering::SeqCst)
-            {
-                Ok(_) => break,
-                Err(now) => cur = now,
-            }
-        }
+        let fence = &self.inner.fence;
+        fence.host.ensure_not_poisoned().map_err(HostAccessError::Runtime)?;
+        fence.take_read()?;
         // The slot is taken before the stamp is read; the guard releases it on
         // every error below.
         let lease = HostRead { buf: self };
-        self.inner
-            .fence
-            .wait_stamp(self.inner.last_write.load(Ordering::SeqCst))?;
+        fence.host.wait_stamp(fence.last_write.load(Ordering::SeqCst))?;
         Ok(lease)
     }
 
@@ -281,56 +443,23 @@ impl SharedBuf {
     /// and with the same `NotSubmitted` / `Runtime` errors as [`Self::read`].
     /// A refused call holds no lease.
     pub fn write(&self) -> Result<HostWrite<'_>, HostAccessError> {
-        self.inner
-            .fence
-            .ensure_not_poisoned()
-            .map_err(HostAccessError::Runtime)?;
-        if self
-            .inner
-            .lease
-            .compare_exchange(0, -1, Ordering::SeqCst, Ordering::SeqCst)
-            .is_err()
-        {
-            return Err(HostAccessError::Busy("a host lease is live".into()));
-        }
-        let lease = HostWrite { buf: self };
-        self.inner
-            .fence
-            .wait_stamp(self.inner.last_use.load(Ordering::SeqCst))?;
-        Ok(lease)
+        Ok(HostWrite {
+            buf: self,
+            _lease: self.inner.fence.write_lease()?,
+        })
     }
 
     /// Acquire a boxed host read lease for `MappedBuffer`.
     fn acquire_read(&self) -> Result<SharedHostReadLease, FenceError> {
-        self.inner
-            .fence
-            .ensure_not_poisoned()
-            .map_err(|_| FenceError::Poisoned)?;
-        let mut cur = self.inner.lease.load(Ordering::SeqCst);
-        loop {
-            if cur < 0 {
-                return Err(FenceError::Busy {
-                    detail: "a host write lease is live".into(),
-                });
-            }
-            if cur == i32::MAX {
-                return Err(FenceError::Busy {
-                    detail: "too many host read leases".into(),
-                });
-            }
-            match self
-                .inner
-                .lease
-                .compare_exchange_weak(cur, cur + 1, Ordering::SeqCst, Ordering::SeqCst)
-            {
-                Ok(_) => break,
-                Err(now) => cur = now,
-            }
-        }
-        let stamp = self.inner.last_write.load(Ordering::SeqCst);
-        if let Err(e) = self.inner.fence.wait_stamp(stamp) {
-            self.inner.lease.fetch_sub(1, Ordering::SeqCst);
-            return Err(map_host_access_error(e, stamp, &self.inner.fence));
+        let fence = &self.inner.fence;
+        fence.host.ensure_not_poisoned().map_err(|_| FenceError::Poisoned)?;
+        fence
+            .take_read()
+            .map_err(|e| map_host_access_error(e, 0, &fence.host))?;
+        let stamp = fence.last_write.load(Ordering::SeqCst);
+        if let Err(e) = fence.host.wait_stamp(stamp) {
+            fence.release_read();
+            return Err(map_host_access_error(e, stamp, &fence.host));
         }
         Ok(SharedHostReadLease {
             inner: Arc::clone(&self.inner),
@@ -339,24 +468,15 @@ impl SharedBuf {
 
     /// Acquire a boxed host write lease for `MappedBuffer`.
     fn acquire_write(&self) -> Result<SharedHostWriteLease, FenceError> {
-        self.inner
-            .fence
-            .ensure_not_poisoned()
-            .map_err(|_| FenceError::Poisoned)?;
-        if self
-            .inner
-            .lease
-            .compare_exchange(0, -1, Ordering::SeqCst, Ordering::SeqCst)
-            .is_err()
-        {
-            return Err(FenceError::Busy {
-                detail: "a host lease is live".into(),
-            });
-        }
-        let stamp = self.inner.last_use.load(Ordering::SeqCst);
-        if let Err(e) = self.inner.fence.wait_stamp(stamp) {
-            self.inner.lease.store(0, Ordering::SeqCst);
-            return Err(map_host_access_error(e, stamp, &self.inner.fence));
+        let fence = &self.inner.fence;
+        fence.host.ensure_not_poisoned().map_err(|_| FenceError::Poisoned)?;
+        fence
+            .take_write()
+            .map_err(|e| map_host_access_error(e, 0, &fence.host))?;
+        let stamp = fence.last_use.load(Ordering::SeqCst);
+        if let Err(e) = fence.host.wait_stamp(stamp) {
+            fence.release_write();
+            return Err(map_host_access_error(e, stamp, &fence.host));
         }
         Ok(SharedHostWriteLease {
             inner: Arc::clone(&self.inner),
@@ -367,33 +487,7 @@ impl SharedBuf {
     /// stamping or poisoning anything. Advisory: a lease can be taken the
     /// next instant. The bind itself is the authoritative check.
     pub fn check_gpu_access(&self, role: GpuRole) -> Result<(), HostAccessError> {
-        Self::gpu_access(self.inner.lease.load(Ordering::SeqCst), role)
-    }
-
-    fn gpu_access(lease: i32, role: GpuRole) -> Result<(), HostAccessError> {
-        match (role, lease) {
-            (GpuRole::Read, l) if l >= 0 => Ok(()),
-            (GpuRole::Write, 0) => Ok(()),
-            (GpuRole::Read, _) => Err(HostAccessError::Busy(
-                "a GPU read bind was refused: a host write lease is live".into(),
-            )),
-            (GpuRole::Write, _) => Err(HostAccessError::Busy(
-                "a GPU write bind was refused: a host lease is live".into(),
-            )),
-        }
-    }
-
-    /// Record a GPU use at commit value `commit` and refuse it if a host lease
-    /// conflicts. Stamps first, then checks (both sequentially consistent):
-    /// the mirror of a lease taking its slot first and reading the stamp
-    /// second. A refused bind keeps its stamp; the stamp only ever makes a
-    /// later lease wait for a commit that is still to come.
-    pub(crate) fn stamp_gpu(&self, commit: u64, role: GpuRole) -> Result<(), HostAccessError> {
-        self.inner.last_use.fetch_max(commit, Ordering::SeqCst);
-        if role == GpuRole::Write {
-            self.inner.last_write.fetch_max(commit, Ordering::SeqCst);
-        }
-        Self::gpu_access(self.inner.lease.load(Ordering::SeqCst), role)
+        BufferFence::gpu_access(self.inner.fence.lease.load(Ordering::SeqCst), role)
     }
 
     /// The bytes. Callers hold a lease.
@@ -412,9 +506,28 @@ impl SharedBuf {
         self.inner.ptr.as_ptr() as usize
     }
 
-    /// Return the underlying pooled `GpuBuffer` if backed by a pool allocation.
+    /// A [`GpuBuffer`] over the same pooled allocation, for a caller that
+    /// adopts the memory as a tensor (ojas-metal's mapped upload does).
+    ///
+    /// It is the **stamped route**: the fence lives on the pooled buffer, so
+    /// the handle this returns reaches the same fence as `self`. Mapping it on
+    /// the host (`try_contents_*`) takes the write lease and is refused while
+    /// a lease from [`Self::read`] or [`Self::write`] is live; binding it
+    /// (`bind_gpu_buf`, `bind_tensor`) stamps `last_use` and `last_write` and is
+    /// refused while any lease is live or during a DecodeIcb capture. The
+    /// handle is `!Send`, like every `GpuBuffer`; threads that are not the
+    /// encoding thread keep leasing through `SharedBuf`.
+    ///
+    /// `None` for either of two reasons: the buffer is not backed by a pool
+    /// allocation (every `SharedBuf` made today is, so this cannot happen now,
+    /// and the `Option` is the signature this method has always had), or the
+    /// call is made on a thread other than the runtime's own. A `GpuBuffer`
+    /// made on a worker thread could be dropped there, and its drop schedules
+    /// a recycle on the runtime, which must not happen off the runtime's
+    /// thread. (`SharedBuf` is `Send + Sync`, so the call itself can be made
+    /// anywhere.)
     pub fn to_gpu_buffer(&self) -> Option<GpuBuffer> {
-        self.inner._pooled.as_ref().map(|p| GpuBuffer { inner: Arc::clone(p) })
+        self.inner._pooled.gpu_buffer()
     }
 }
 
@@ -482,7 +595,7 @@ impl Deref for HostRead<'_> {
 
 impl Drop for HostRead<'_> {
     fn drop(&mut self) {
-        self.buf.inner.lease.fetch_sub(1, Ordering::SeqCst);
+        self.buf.inner.fence.release_read();
     }
 }
 
@@ -490,6 +603,8 @@ impl Drop for HostRead<'_> {
 /// copy. Split it with `chunks_mut` to fill it from several threads.
 pub struct HostWrite<'a> {
     buf: &'a SharedBuf,
+    /// Releases the write lease when the guard drops.
+    _lease: FenceWriteLease,
 }
 
 impl HostWrite<'_> {
@@ -524,12 +639,6 @@ impl Deref for HostWrite<'_> {
 impl DerefMut for HostWrite<'_> {
     fn deref_mut(&mut self) -> &mut [u8] {
         self.buf.bytes_mut()
-    }
-}
-
-impl Drop for HostWrite<'_> {
-    fn drop(&mut self) {
-        self.buf.inner.lease.store(0, Ordering::SeqCst);
     }
 }
 
@@ -585,7 +694,7 @@ impl HostLease for SharedHostReadLease {
 
 impl Drop for SharedHostReadLease {
     fn drop(&mut self) {
-        self.inner.lease.fetch_sub(1, Ordering::SeqCst);
+        self.inner.fence.release_read();
     }
 }
 
@@ -636,7 +745,7 @@ impl HostLeaseMut for SharedHostWriteLease {
 
 impl Drop for SharedHostWriteLease {
     fn drop(&mut self) {
-        self.inner.lease.store(0, Ordering::SeqCst);
+        self.inner.fence.release_write();
     }
 }
 
@@ -647,7 +756,7 @@ impl fmt::Debug for SharedBuf {
             .field("gpu_addr", &self.inner.gpu_addr)
             .field("last_use", &self.last_use())
             .field("last_write", &self.last_write())
-            .field("lease", &self.inner.lease.load(Ordering::SeqCst))
+            .field("lease", &self.inner.fence.lease.load(Ordering::SeqCst))
             .finish()
     }
 }
@@ -692,7 +801,7 @@ impl MappedBuffer for SharedBuf {
     }
 
     fn timeline(&self) -> &dyn Timeline {
-        &self.inner.fence
+        &self.inner.fence.host
     }
 
     fn host_read(&self) -> Result<Box<dyn HostLease>, FenceError> {
@@ -720,7 +829,7 @@ impl SharedAlloc {
     /// Allocate `nbytes` (at least one) from `rt`'s pool.
     pub fn new(rt: &GpuRuntime, nbytes: usize) -> Result<Self, String> {
         let gpu = rt.alloc_buffer(nbytes.max(1))?;
-        let core = SharedBuf::new(&gpu, nbytes.max(1), rt.host_fence().clone())?;
+        let core = SharedBuf::new(&gpu, nbytes.max(1), rt.host_fence().clone(), rt.retire_queue())?;
         Ok(Self { core, gpu })
     }
 
@@ -1055,6 +1164,132 @@ mod tests {
         let err = result.expect_err("a replayed tape would skip the stamp");
         assert!(err.contains("ICB capture"), "{err}");
         assert_eq!(shared.last_use(), 0, "a refused capture bind stamps nothing");
+    }
+
+    /// Counts the pool's charges by class, so a double or a missed release shows.
+    #[derive(Default)]
+    struct CountingLedger {
+        live: std::sync::atomic::AtomicI64,
+        cached: std::sync::atomic::AtomicI64,
+    }
+
+    impl CountingLedger {
+        fn slot(&self, class: crate::pool_ledger::LedgerClass) -> &std::sync::atomic::AtomicI64 {
+            match class {
+                crate::pool_ledger::LedgerClass::Live => &self.live,
+                crate::pool_ledger::LedgerClass::Cached => &self.cached,
+            }
+        }
+        fn held(&self) -> (i64, i64) {
+            (self.live.load(Ordering::SeqCst), self.cached.load(Ordering::SeqCst))
+        }
+    }
+
+    impl crate::pool_ledger::PoolLedger for CountingLedger {
+        fn try_charge(
+            &self,
+            class: crate::pool_ledger::LedgerClass,
+            bytes: u64,
+        ) -> Result<(), crate::pool_ledger::LedgerRefused> {
+            self.slot(class).fetch_add(bytes as i64, Ordering::SeqCst);
+            Ok(())
+        }
+        fn release(&self, class: crate::pool_ledger::LedgerClass, bytes: u64) {
+            self.slot(class).fetch_sub(bytes as i64, Ordering::SeqCst);
+        }
+    }
+
+    /// A runtime with the counting ledger installed and one `SharedBuf` over a
+    /// fresh pool allocation (the encoding thread's `GpuBuffer` handle is gone).
+    fn runtime_with_shared_buf() -> (Arc<GpuRuntime>, Arc<CountingLedger>, SharedBuf) {
+        let rt = GpuRuntime::new().unwrap();
+        let ledger = Arc::new(CountingLedger::default());
+        rt.set_pool_ledger(Some(ledger.clone())).unwrap();
+        let shared = SharedAlloc::new(&rt, 4096).unwrap().into_shared_buf();
+        assert!(ledger.held().0 > 0, "the allocation is charged live");
+        (rt, ledger, shared)
+    }
+
+    #[test]
+    fn dropping_the_last_handle_on_a_worker_schedules_nothing_on_the_runtime() {
+        let (rt, ledger, shared) = runtime_with_shared_buf();
+        let charged = ledger.held().0;
+
+        let clone = shared.clone();
+        std::thread::spawn(move || drop(clone)).join().unwrap();
+        assert!(
+            !rt.deferred_pending(),
+            "a handle that was not the last released nothing"
+        );
+
+        std::thread::spawn(move || drop(shared)).join().unwrap();
+        assert!(
+            !rt.deferred_pending(),
+            "the worker's drop ran no runtime code: nothing was scheduled from it"
+        );
+        assert_eq!(
+            ledger.held(),
+            (charged, 0),
+            "and the pool charge is untouched until the runtime acts"
+        );
+
+        // The runtime thread's next drain takes the release, once.
+        rt.synchronize().unwrap();
+        assert_eq!(rt.pool_resident().live_bytes, 0);
+        assert_eq!(
+            ledger.held(),
+            (0, charged),
+            "recycled exactly once: live moved to cached"
+        );
+        rt.trim_free_list();
+        assert_eq!(ledger.held(), (0, 0), "and the ledger balances");
+    }
+
+    #[test]
+    fn a_worker_release_is_parked_for_the_runtime_thread_and_drained_there() {
+        let (rt, _ledger, shared) = runtime_with_shared_buf();
+        assert_eq!(rt.retire_queue().parked_len(), 0);
+        std::thread::spawn(move || drop(shared)).join().unwrap();
+        assert_eq!(rt.retire_queue().parked_len(), 1, "parked, not released");
+        rt.synchronize().unwrap();
+        assert_eq!(rt.retire_queue().parked_len(), 0, "the runtime thread dropped it");
+    }
+
+    #[test]
+    fn a_release_after_the_runtime_is_gone_hands_the_charge_back_once() {
+        let (rt, ledger, shared) = runtime_with_shared_buf();
+        let held = ledger.held();
+        assert!(held.0 > 0);
+        drop(rt);
+        assert_eq!(ledger.held(), held, "a live buffer keeps its charge past its runtime");
+        std::thread::spawn(move || drop(shared)).join().unwrap();
+        assert_eq!(
+            ledger.held(),
+            (0, 0),
+            "released exactly once, with no runtime to schedule on"
+        );
+    }
+
+    #[test]
+    fn a_parked_release_is_dropped_with_the_runtime() {
+        let (rt, ledger, shared) = runtime_with_shared_buf();
+        std::thread::spawn(move || drop(shared)).join().unwrap();
+        assert_eq!(rt.retire_queue().parked_len(), 1);
+        drop(rt);
+        assert_eq!(
+            ledger.held(),
+            (0, 0),
+            "the runtime's drop released what was parked, once"
+        );
+    }
+
+    #[test]
+    fn to_gpu_buffer_is_refused_off_the_runtime_thread() {
+        let rt = GpuRuntime::new().unwrap();
+        let shared = SharedAlloc::new(&rt, 64).unwrap().into_shared_buf();
+        assert!(shared.to_gpu_buffer().is_some());
+        let off = std::thread::scope(|s| s.spawn(|| shared.to_gpu_buffer().is_none()).join().unwrap());
+        assert!(off, "a `GpuBuffer` made on a worker could be dropped there");
     }
 
     #[test]

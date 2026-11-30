@@ -322,7 +322,7 @@ impl<'a> Binder<'a> {
         }
         // `validate` has already held the view inside the buffer's logical
         // window, so `bind_owned`'s offset check cannot fire here.
-        self.bind_owned(&t.buffer, t.byte_offset, index);
+        self.bind_owned(&t.buffer, t.byte_offset, GpuRole::Write, index);
     }
 
     pub fn bind_gpu_buf(&mut self, b: &GpuBuffer, index: usize) {
@@ -336,7 +336,7 @@ impl<'a> Binder<'a> {
             self.fail("buffer belongs to another runtime");
             return;
         }
-        self.bind_owned(b, byte_offset, index);
+        self.bind_owned(b, byte_offset, GpuRole::Write, index);
     }
 
     /// Bind a [`SharedAlloc`] the kernel only reads. Stamps the buffer's
@@ -359,28 +359,27 @@ impl<'a> Binder<'a> {
     }
 
     fn bind_shared(&mut self, s: &SharedAlloc, role: GpuRole, index: usize) {
-        // A captured tape replays binds without running this code, so it would
-        // skip the stamp. A shared buffer therefore never goes on a tape.
-        if crate::decode_icb::decode_icb_capture_active() {
-            self.fail(
-                "a SharedAlloc bind is refused during an ICB capture: a replayed tape would skip its fence stamp",
-            );
-            return;
-        }
         let gpu = s.gpu_buffer();
         if !gpu.belongs_to(self.runtime) {
             self.fail("buffer belongs to another runtime");
             return;
         }
-        if let Err(e) = s.stamp_gpu(self.runtime.pending_commit_value(), role) {
-            self.fail(e.to_string());
-            return;
-        }
-        self.bind_owned(gpu, 0, index);
+        self.bind_owned(gpu, 0, role, index);
     }
 
     /// Bind an owned buffer (runtime identity already checked) and record it
     /// on an active DecodeIcb capture.
+    ///
+    /// The one place every owned bind passes, so the one place the fence is
+    /// stamped and checked. When the buffer carries a fence (it backs a
+    /// [`crate::shared_buf::SharedBuf`]) the bind stamps it with the commit
+    /// that will carry this command, then checks it against the live host
+    /// leases, in that order and both sequentially consistent: a conflicting
+    /// lease refuses the bind. `role` says how the command uses the buffer;
+    /// `bind_gpu_buf*` and `bind_tensor` carry none and pass
+    /// [`GpuRole::Write`], the conservative reading. A fenced buffer is also
+    /// refused during a DecodeIcb capture, because a replayed tape runs no
+    /// binder and would skip the stamp. A buffer with no fence pays one load.
     ///
     /// Unlike `bind_buf` this sends no Objective-C messages: the GPU
     /// address is cached on the buffer, and the logical `nbytes` bound implies
@@ -388,7 +387,7 @@ impl<'a> Binder<'a> {
     /// buffer). It also does not mark the capture incomplete. Routing owned
     /// binds through `bind_buf` used to count every one of them as
     /// unrecordable, so every captured tape reported itself incomplete.
-    fn bind_owned(&mut self, b: &GpuBuffer, byte_offset: usize, index: usize) {
+    fn bind_owned(&mut self, b: &GpuBuffer, byte_offset: usize, role: GpuRole, index: usize) {
         if !self.valid_index(index) {
             return;
         }
@@ -400,6 +399,19 @@ impl<'a> Binder<'a> {
             self.fail("GPU address overflow");
             return;
         };
+        if let Some(fence) = b.inner.fence() {
+            if crate::decode_icb::decode_icb_capture_active() {
+                self.fail(
+                    "a bind of a SharedBuf-backed buffer is refused during an ICB capture: \
+                     a replayed tape would skip its fence stamp",
+                );
+                return;
+            }
+            if let Err(e) = fence.stamp_gpu(self.runtime.pending_commit_value(), role) {
+                self.fail(e.to_string());
+                return;
+            }
+        }
         // SAFETY: `addr` is `b`'s own GPU address plus an offset checked against
         // `b.nbytes()` above; the caller's `&GpuBuffer` pins the allocation and
         // the runtime's residency set covers it for the command buffer.

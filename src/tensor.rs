@@ -11,9 +11,11 @@
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_metal::{MTLBuffer, MTLDevice, MTLResource, MTLStorageMode};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
+use std::thread::ThreadId;
 
 use crate::runtime::{BufferKind, GpuRuntime};
+use crate::shared_buf::BufferFence;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DType {
@@ -77,6 +79,19 @@ pub(crate) struct PooledBuffer {
     /// buffer that outlives its runtime hand its live charge back, since no
     /// runtime is left to do it.
     pub(crate) ledger: Option<Arc<dyn crate::pool_ledger::PoolLedger>>,
+    /// The host/GPU fence, present once a [`crate::shared_buf::SharedBuf`]
+    /// has been made over this buffer and never removed. Every host map and
+    /// every owned bind asks for it, so a buffer that backs a `SharedBuf` is
+    /// fenced on every route, and a plain one pays this one load.
+    pub(crate) fence: OnceLock<Arc<BufferFence>>,
+}
+
+impl PooledBuffer {
+    /// The buffer's fence, if it has one.
+    #[inline]
+    pub(crate) fn fence(&self) -> Option<&Arc<BufferFence>> {
+        self.fence.get()
+    }
 }
 
 impl Drop for PooledBuffer {
@@ -96,6 +111,141 @@ impl Drop for PooledBuffer {
             BufferKind::Hot => rt.schedule_hot_retirement(buffer),
             BufferKind::External => rt.schedule_external_release(buffer),
             BufferKind::Cold | BufferKind::Bump => rt.schedule_cold_recycle(buffer, self.nbytes),
+        }
+    }
+}
+
+/// Where a [`PooledBuffer`] released off the runtime's thread waits for that
+/// thread.
+///
+/// A `GpuRuntime` is `!Send`, and `PooledBuffer::drop` upgrades its `Weak`
+/// handle and schedules the recycle on it. Run on a worker thread, that would
+/// touch the runtime off its thread, and if the upgraded `Arc` were the last
+/// one, run `GpuRuntime::drop` there. So the one holder that can be dropped
+/// off-thread ([`RetireToken`], inside a `SharedBuf`) parks its
+/// `Arc<PooledBuffer>` here instead, and the runtime drops it on its own
+/// thread at its next drain. The queue is closed when the runtime goes; after
+/// that a release runs `PooledBuffer::drop` in place, which finds no runtime
+/// and only hands the ledger charge back.
+pub(crate) struct RetireQueue {
+    /// The thread that made the runtime, which is the only one it runs on.
+    owner: ThreadId,
+    /// `None` once the runtime is gone.
+    parked: Mutex<Option<Vec<Arc<PooledBuffer>>>>,
+}
+
+// SAFETY: the queue only stores `Arc<PooledBuffer>` and hands them back. A
+// `PooledBuffer` is `!Send` because it holds a `Retained<MTLBuffer>`, a
+// `Weak<GpuRuntime>` and an `Arc<dyn PoolLedger>`; none of those is touched
+// here. Moving the `Arc` is an atomic count operation, and the buffer is only
+// ever dropped on the owner thread (`drain`) or, once the queue is closed and
+// the runtime gone, by `PooledBuffer::drop`'s no-runtime branch, which sends
+// the `MTLBuffer` its release (atomic) and calls the `Send + Sync` ledger.
+unsafe impl Send for RetireQueue {}
+// SAFETY: as `Send`; every access to `parked` is behind the mutex.
+unsafe impl Sync for RetireQueue {}
+
+impl RetireQueue {
+    /// A queue owned by the calling thread. The runtime makes one at construction.
+    pub(crate) fn new() -> Arc<Self> {
+        Arc::new(Self {
+            owner: std::thread::current().id(),
+            parked: Mutex::new(Some(Vec::new())),
+        })
+    }
+
+    /// Release `buf` from wherever the caller is: in place on the owner thread
+    /// or once the queue is closed, parked otherwise.
+    fn retire(&self, buf: Arc<PooledBuffer>) {
+        if std::thread::current().id() != self.owner {
+            let mut parked = self.parked.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(items) = parked.as_mut() {
+                items.push(buf);
+                return;
+            }
+        }
+        drop(buf);
+    }
+
+    /// Whether this is the runtime's own thread. `GpuBuffer` is `!Send`, so a
+    /// handle made anywhere else could be dropped there.
+    pub(crate) fn on_owner_thread(&self) -> bool {
+        std::thread::current().id() == self.owner
+    }
+
+    /// Drop what other threads parked, on the owner thread (the caller). Each
+    /// drop schedules its recycle exactly as an owner-thread release does.
+    pub(crate) fn drain(&self) {
+        let items = {
+            let mut parked = self.parked.lock().unwrap_or_else(PoisonError::into_inner);
+            parked.as_mut().map(std::mem::take).unwrap_or_default()
+        };
+        drop(items);
+    }
+
+    /// How many releases are parked.
+    pub(crate) fn parked_len(&self) -> usize {
+        self.parked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .map_or(0, Vec::len)
+    }
+
+    /// Close the queue and drop what is parked. Run when the runtime is dropped.
+    pub(crate) fn close(&self) {
+        let items = self.parked.lock().unwrap_or_else(PoisonError::into_inner).take();
+        drop(items);
+    }
+}
+
+/// Closes a runtime's [`RetireQueue`] when the runtime's fields drop, after
+/// its `Drop` body has waited for the GPU.
+pub(crate) struct RetireGuard(pub(crate) Arc<RetireQueue>);
+
+impl Drop for RetireGuard {
+    fn drop(&mut self) {
+        self.0.close();
+    }
+}
+
+/// The `Send` handle a `SharedBuf` keeps on its pooled buffer. Dropping it on
+/// any thread but the runtime's parks the buffer for that thread instead of
+/// running `PooledBuffer::drop` here.
+pub(crate) struct RetireToken {
+    buf: Option<Arc<PooledBuffer>>,
+    queue: Arc<RetireQueue>,
+}
+
+// SAFETY: the `Arc<PooledBuffer>` inside is never dropped off the owner thread
+// while the runtime lives: `Drop` hands it to the queue (see `RetireQueue`).
+// Cloning it out is refused off the owner thread (`gpu_buffer`).
+unsafe impl Send for RetireToken {}
+// SAFETY: `&RetireToken` offers only `gpu_buffer`, which is owner-thread-only,
+// and `fence`, which reads a `OnceLock` of `Send + Sync` state.
+unsafe impl Sync for RetireToken {}
+
+impl RetireToken {
+    pub(crate) fn new(buf: &Arc<PooledBuffer>, queue: Arc<RetireQueue>) -> Self {
+        Self {
+            buf: Some(Arc::clone(buf)),
+            queue,
+        }
+    }
+
+    /// A `GpuBuffer` over the pooled buffer, or `None` off the runtime's thread.
+    pub(crate) fn gpu_buffer(&self) -> Option<GpuBuffer> {
+        if !self.queue.on_owner_thread() {
+            return None;
+        }
+        self.buf.as_ref().map(|b| GpuBuffer { inner: Arc::clone(b) })
+    }
+}
+
+impl Drop for RetireToken {
+    fn drop(&mut self) {
+        if let Some(buf) = self.buf.take() {
+            self.queue.retire(buf);
         }
     }
 }
@@ -120,6 +270,9 @@ impl std::fmt::Debug for GpuBuffer {
 pub struct HostMapping<'a, T> {
     buffer: &'a GpuBuffer,
     _runtime: Arc<GpuRuntime>,
+    // Field order is drop order: the buffer's own lease goes before the
+    // runtime-wide one, the reverse of the order `map_host` took them.
+    _lease: Option<crate::shared_buf::FenceWriteLease>,
     _access: crate::runtime::RuntimeAccess,
     _element: std::marker::PhantomData<T>,
 }
@@ -167,6 +320,32 @@ impl GpuBuffer {
     pub(crate) fn belongs_to_addr(&self, runtime_addr: usize) -> bool {
         std::sync::Weak::strong_count(&self.inner.runtime) > 0
             && std::sync::Weak::as_ptr(&self.inner.runtime) as usize == runtime_addr
+    }
+
+    /// Refuse a buffer that backs a [`crate::shared_buf::SharedBuf`], for a
+    /// route that freezes the buffer's address (or its `MTLBuffer`) somewhere
+    /// no bind can stamp the fence again: a DecodeIcb tape, an ICB command, a
+    /// plan holding an address, an `MTLTensor` bound by resource id. Such a
+    /// route would replay a GPU use past the host leases. `route` names it in
+    /// the error.
+    ///
+    /// The fence is installed when the `SharedBuf` is made, over a buffer
+    /// allocated for it, before any other handle to the buffer exists. So a
+    /// buffer cannot become fenced after a route has accepted it, provided
+    /// the route retains the `GpuBuffer` it accepted: a route that kept only
+    /// the address would let the buffer be dropped and its `MTLBuffer`
+    /// recycled into a new, fenced allocation. Every route that calls this
+    /// retains its buffers (the tape's `DecodeIcbBind::Buf`, `GpuTensor`'s
+    /// storage, `SqNormPlan`'s pinned handles, `IcbCopySmoke`'s `src`/`dst`).
+    pub(crate) fn refuse_fenced(&self, route: &str) -> Result<(), String> {
+        if self.inner.fence().is_some() {
+            return Err(format!(
+                "{route}: the buffer backs a SharedBuf (it carries a host fence) and this route \
+                 freezes its address where no bind can stamp that fence; bind it with \
+                 bind_gpu_buf on every encode instead"
+            ));
+        }
+        Ok(())
     }
 
     /// Whether two handles name the same Metal allocation.
@@ -221,10 +400,19 @@ impl GpuBuffer {
             .runtime
             .upgrade()
             .ok_or_else(|| "host mapping runtime has been dropped".to_string())?;
+        // Lock order: the runtime-wide lease first (it also commits, so every
+        // stamp is submitted and the wait below cannot report `NotSubmitted`),
+        // the buffer's write lease second. Neither blocks. See `crate::shared_buf`.
         let access = runtime.host_access()?;
+        let lease = self
+            .inner
+            .fence()
+            .map(|fence| fence.write_lease().map_err(|e| e.to_string()))
+            .transpose()?;
         Ok(HostMapping {
             buffer: self,
             _runtime: runtime,
+            _lease: lease,
             _access: access,
             _element: std::marker::PhantomData,
         })
@@ -664,6 +852,13 @@ impl Tensor {
     /// again. A host mapping during a foreign write is a data race on the
     /// mapped slice.
     ///
+    /// Never wrap the `MTLBuffer` of a [`crate::shared_buf::SharedAlloc`] or
+    /// [`crate::shared_buf::SharedBuf`] (reachable through
+    /// [`GpuBuffer::metal`]): the wrapper is a new, unfenced owner of the same
+    /// bytes, so binding or mapping it ignores the host leases that the
+    /// `SharedBuf` hands out. That is "the CPU through another pointer" in the
+    /// paragraph above.
+    ///
     /// ```compile_fail,E0133
     /// # use objc2::rc::Retained;
     /// # use objc2::runtime::ProtocolObject;
@@ -701,6 +896,7 @@ impl Tensor {
                 runtime: weak,
                 gpu_addr,
                 ledger: None,
+                fence: OnceLock::new(),
             }),
         };
         Self::from_buffer(runtime, gpu_buf, shape, dtype, byte_offset)

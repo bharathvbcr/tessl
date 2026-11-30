@@ -211,6 +211,7 @@ impl IcbCopySmoke {
             if !b.belongs_to_addr(self.rt_addr) {
                 return Err(format!("icb smoke: {name} buffer belongs to another runtime"));
             }
+            b.refuse_fenced(&format!("icb smoke: {name} buffer"))?;
             if b.nbytes() < need {
                 return Err(format!(
                     "icb smoke: {name} buffer has {} bytes, but copying n = {} floats needs {need}",

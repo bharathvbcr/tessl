@@ -3521,7 +3521,7 @@ const EVENT_WAIT_TIMEOUT_PREFIX: &str = "Metal 4 SharedEvent wait budget exceede
 /// it usable, so one slow wait can be retried.
 const CONSECUTIVE_EVENT_WAIT_TIMEOUTS: u32 = 3;
 
-fn event_wait_timeout_error(budget_ms: u64, value: u64, signaled: u64, submitted: u64) -> String {
+pub(crate) fn event_wait_timeout_error(budget_ms: u64, value: u64, signaled: u64, submitted: u64) -> String {
     format!(
         "{EVENT_WAIT_TIMEOUT_PREFIX} (timed out): waited {budget_ms} ms for lifetime event value {value} \
          (reached {signaled}, submitted {submitted}); the GPU work may only be slow, so the runtime is \

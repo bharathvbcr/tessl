@@ -164,29 +164,8 @@ impl ojas_core::Timeline for HostFence {
     }
 
     fn wait(&self, value: u64) -> Result<(), ojas_core::FenceError> {
-        match self.wait_stamp(value) {
-            Ok(()) => Ok(()),
-            Err(HostAccessError::NotSubmitted { needed, submitted }) => Err(ojas_core::FenceError::NotSubmitted {
-                value: needed,
-                submitted,
-            }),
-            Err(HostAccessError::Busy(why)) => Err(ojas_core::FenceError::Busy { detail: why }),
-            Err(HostAccessError::Runtime(why)) => {
-                if why.contains("poisoned") || why.contains("DeviceLost") {
-                    Err(ojas_core::FenceError::Poisoned)
-                } else if why.contains("timeout") || why.contains("exceeded") {
-                    Err(ojas_core::FenceError::TimedOut {
-                        value,
-                        completed: self.current_value(),
-                    })
-                } else {
-                    Err(ojas_core::FenceError::Refused(ojas_core::OjasError::Backend {
-                        id: ojas_core::BackendId::Metal,
-                        detail: why,
-                    }))
-                }
-            }
-        }
+        self.wait_stamp(value)
+            .map_err(|e| crate::shared_buf::map_host_access_error(e, value, self))
     }
 }
 

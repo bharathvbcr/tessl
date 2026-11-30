@@ -642,7 +642,13 @@ impl DerefMut for HostWrite<'_> {
     }
 }
 
-fn map_host_access_error(e: HostAccessError, stamp: u64, fence: &HostFence) -> FenceError {
+/// The one mapping from a host-fence failure to the HAL's [`FenceError`], for
+/// the `SharedBuf` leases and [`HostFence`]'s `Timeline::wait`. A wait-budget
+/// timeout ([`GpuRuntime::is_event_wait_timeout`]) is checked first: its
+/// text says the runtime is "not poisoned", which the substring test below
+/// would otherwise read as [`FenceError::Poisoned`], a permanent device loss,
+/// for what is a retryable [`FenceError::TimedOut`].
+pub(crate) fn map_host_access_error(e: HostAccessError, stamp: u64, fence: &HostFence) -> FenceError {
     match e {
         HostAccessError::NotSubmitted { needed, submitted } => FenceError::NotSubmitted {
             value: needed,
@@ -650,7 +656,12 @@ fn map_host_access_error(e: HostAccessError, stamp: u64, fence: &HostFence) -> F
         },
         HostAccessError::Busy(detail) => FenceError::Busy { detail },
         HostAccessError::Runtime(why) => {
-            if why.contains("poisoned") || why.contains("DeviceLost") {
+            if GpuRuntime::is_event_wait_timeout(&why) {
+                FenceError::TimedOut {
+                    value: stamp,
+                    completed: fence.checked_value().unwrap_or(0),
+                }
+            } else if why.contains("poisoned") || why.contains("DeviceLost") {
                 FenceError::Poisoned
             } else if why.contains("timeout") || why.contains("exceeded") {
                 FenceError::TimedOut {
@@ -866,6 +877,28 @@ mod tests {
     use std::time::{Duration, Instant};
 
     const N: usize = 1 << 18; // 1 MiB of u32
+
+    /// A wait-budget timeout from the host fence is the HAL's retryable
+    /// `TimedOut`, not `Poisoned`: the runtime's own timeout message says the
+    /// runtime is "not poisoned", which the substring test used to read as a
+    /// device loss. Both lease and `Timeline::wait` go through this mapping;
+    /// a genuine poison message still maps to `Poisoned`.
+    #[test]
+    fn a_wait_budget_timeout_is_timed_out_not_poisoned() {
+        let rt = GpuRuntime::new().unwrap();
+        let fence = rt.host_fence();
+        let why = crate::runtime::event_wait_timeout_error(5, 7, 3, 7);
+        assert!(why.contains("poisoned"), "the trap this guards against: {why}");
+        match map_host_access_error(HostAccessError::Runtime(why), 7, fence) {
+            FenceError::TimedOut { value, .. } => assert_eq!(value, 7),
+            other => panic!("a wait timeout mapped to {other:?}"),
+        }
+        let poisoned = HostAccessError::Runtime("GPU runtime poisoned: command buffer failed".into());
+        assert!(matches!(
+            map_host_access_error(poisoned, 7, fence),
+            FenceError::Poisoned
+        ));
+    }
 
     fn bits(i: usize) -> u32 {
         0x3f80_0000 | (((i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 41) as u32)

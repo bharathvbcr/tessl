@@ -27,6 +27,15 @@ All notable changes to `tessl` are recorded here. The format follows
   on the real checkpoint (`tests/timesfm3_*.rs`; real max error 1.4e-5 of peak, 2026-11-19).
   `bench_timesfm3` is added but not yet timed.
 
+### Fixed
+
+- **A host-fence wait timeout is `TimedOut`, not `Poisoned`** (`src/shared_buf.rs`,
+  `src/runtime/host_fence.rs`). The wait-budget timeout message says the runtime is "not
+  poisoned", and both the `SharedBuf` leases and `HostFence`'s `Timeline::wait` tested for
+  "poisoned" first, so a slow GPU reached ojas as a permanent device loss. One mapping
+  (`shared_buf::map_host_access_error`) now serves both and checks
+  `GpuRuntime::is_event_wait_timeout` first.
+
 ### Changed
 
 - **Whisper decode copies each logits row once** (`src/whisper.rs`). A single-token

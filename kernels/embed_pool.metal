@@ -39,7 +39,7 @@ kernel void segment_mean_rows_f32(
     for (uint r = start; r < end; ++r) {
         acc += x[(ulong)r * D + d];
     }
-    out[(ulong)s * D + d] = (end > start) ? acc / (float)(end - start) : 0.0f;
+    out[(ulong)s * D + d] = (end > start) ? precise::divide(acc, (float)(end - start)) : 0.0f;
 }
 
 kernel void l2_normalize_rows_f32(
@@ -62,7 +62,7 @@ kernel void l2_normalize_rows_f32(
         ss += v * v;
     }
     const float total = reduce_row_add(ss, scratch, sgid, lane, tptg);
-    const float inv = 1.0f / max(sqrt(total), 1e-12f);
+    const float inv = precise::divide(1.0f, max(precise::sqrt(total), 1e-12f));
     for (uint d = lid; d < dim; d += tptg) {
         r[d] *= inv;
     }

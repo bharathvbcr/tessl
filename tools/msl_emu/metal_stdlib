@@ -241,6 +241,7 @@ inline float pow(float a, float b) { return emu::perturb(std::pow(a, b), a * 31.
 inline float sin(float x) { return emu::perturb(std::sin(x), x); }
 inline float cos(float x) { return emu::perturb(std::cos(x), x); }
 using std::fabs;
+using std::isfinite;
 using std::sqrt;
 template <typename T>
 inline T min(T a, T b) { return a < b ? a : b; }

@@ -62,6 +62,14 @@ kernel void l2_normalize_rows_f32(
         ss += v * v;
     }
     const float total = reduce_row_add(ss, scratch, sgid, lane, tptg);
+    if (!isfinite(total)) {
+        // NaN as integer bits so Metal fast-math cannot fold the store away.
+        device uint *rb = (device uint *)r;
+        for (uint d = lid; d < dim; d += tptg) {
+            rb[d] = 0x7fc00000u;
+        }
+        return;
+    }
     const float inv = 1.0f / max(sqrt(total), 1e-12f);
     for (uint d = lid; d < dim; d += tptg) {
         r[d] *= inv;

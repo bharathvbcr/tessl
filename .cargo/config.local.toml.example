@@ -1,0 +1,27 @@
+# Local co-development Cargo override template for maintainers working across
+# tessl and ojas simultaneously.
+#
+# Usage (option A — per-command, keeps tracked .cargo/config.toml clean):
+#   cp .cargo/config.local.toml.example .cargo/config.local.toml
+#   cargo test --workspace --config .cargo/config.local.toml
+#
+# Usage (option B — shared parent config across sibling checkouts):
+#   Copy the [patch.crates-io] section below into <parent>/.cargo/config.toml
+#   (for example ~/Code/research/.cargo/config.toml). Cargo walks parent
+#   directories and merges .cargo/config.toml automatically.
+#
+# .cargo/config.local.toml is gitignored; never commit local filesystem paths.
+
+[patch.crates-io]
+ojas-core = { path = "../ojas/ojas-core" }
+ojas-io = { path = "../ojas/ojas-io" }
+ojas-device = { path = "../ojas/ojas-device" }
+ojas-kernels = { path = "../ojas/ojas-kernels" }
+ojas-cpu = { path = "../ojas/ojas-cpu" }
+ojas-autograd = { path = "../ojas/ojas-autograd" }
+ojas-data = { path = "../ojas/ojas-data" }
+ojas-train = { path = "../ojas/ojas-train" }
+ojas-model = { path = "../ojas/ojas-model" }
+ojas-oracle = { path = "../ojas/ojas-oracle" }
+ojas-cluster = { path = "../ojas/ojas-cluster" }
+ojas-qwen35 = { path = "../ojas/ojas-qwen35" }

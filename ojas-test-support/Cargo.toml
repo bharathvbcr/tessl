@@ -1,0 +1,10 @@
+[package]
+name = "ojas-test-support"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+rust-version = "1.100"
+publish = false
+description = "Internal dev-only helpers for tessl's ojas-metal / ojas-cluster-metal / ojas-qwen35-metal test suites."
+
+[dependencies]

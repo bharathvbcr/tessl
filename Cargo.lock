@@ -31,9 +31,9 @@ dependencies = [
 
 [[package]]
 name = "libc"
-version = "0.2.186"
+version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "68ab91017fe16c622486840e4c83c9a37afeff978bd239b5293d61ece587de66"
+checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
 name = "numcheck"
@@ -93,14 +93,153 @@ dependencies = [
 ]
 
 [[package]]
+name = "ojas-autograd"
+version = "0.1.0"
+dependencies = [
+ "ojas-core",
+ "ojas-cpu",
+ "ojas-kernels",
+]
+
+[[package]]
+name = "ojas-cluster"
+version = "0.1.0"
+dependencies = [
+ "ojas-core",
+ "ojas-simd",
+]
+
+[[package]]
+name = "ojas-cluster-metal"
+version = "0.1.0"
+dependencies = [
+ "ojas-cluster",
+ "ojas-core",
+ "ojas-test-support",
+ "tessl",
+]
+
+[[package]]
 name = "ojas-core"
 version = "0.1.0"
+
+[[package]]
+name = "ojas-cpu"
+version = "0.1.0"
+dependencies = [
+ "ojas-core",
+ "ojas-simd",
+]
+
+[[package]]
+name = "ojas-data"
+version = "0.1.0"
+dependencies = [
+ "ojas-core",
+ "ojas-io",
+ "ojas-kernels",
+]
+
+[[package]]
+name = "ojas-device"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "ojas-core",
+]
 
 [[package]]
 name = "ojas-io"
 version = "0.1.0"
 dependencies = [
  "ojas-core",
+]
+
+[[package]]
+name = "ojas-kernels"
+version = "0.1.0"
+dependencies = [
+ "ojas-core",
+]
+
+[[package]]
+name = "ojas-metal"
+version = "0.1.0"
+dependencies = [
+ "ojas-autograd",
+ "ojas-core",
+ "ojas-cpu",
+ "ojas-data",
+ "ojas-device",
+ "ojas-io",
+ "ojas-model",
+ "ojas-oracle",
+ "ojas-test-support",
+ "ojas-train",
+ "tessl",
+]
+
+[[package]]
+name = "ojas-model"
+version = "0.1.0"
+dependencies = [
+ "ojas-autograd",
+ "ojas-core",
+ "ojas-cpu",
+ "ojas-data",
+ "ojas-device",
+ "ojas-io",
+ "ojas-kernels",
+ "ojas-train",
+]
+
+[[package]]
+name = "ojas-oracle"
+version = "0.1.0"
+dependencies = [
+ "ojas-core",
+ "ojas-io",
+]
+
+[[package]]
+name = "ojas-qwen35"
+version = "0.1.0"
+dependencies = [
+ "ojas-core",
+ "ojas-io",
+ "ojas-model",
+]
+
+[[package]]
+name = "ojas-qwen35-metal"
+version = "0.1.0"
+dependencies = [
+ "ojas-autograd",
+ "ojas-core",
+ "ojas-cpu",
+ "ojas-io",
+ "ojas-metal",
+ "ojas-model",
+ "ojas-qwen35",
+ "ojas-test-support",
+ "ojas-train",
+ "tessl",
+]
+
+[[package]]
+name = "ojas-simd"
+version = "0.1.0"
+
+[[package]]
+name = "ojas-test-support"
+version = "0.1.0"
+
+[[package]]
+name = "ojas-train"
+version = "0.1.0"
+dependencies = [
+ "ojas-core",
+ "ojas-io",
 ]
 
 [[package]]

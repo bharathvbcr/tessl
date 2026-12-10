@@ -189,12 +189,23 @@ case "$(basename "$0")" in
     fi
     ;;
   metal)
-    # The math mode must be an argument, not the compiler's implicit default.
-    # Throughput kernels keep contraction; the exact-numerics TensorOps sources
-    # (build.rs `disable_fp_contract`: i8_w8a8, w4a8_tensorops, emeans) must turn it off.
+    # The math mode must be an explicit argument, not the compiler's implicit default.
+    # Audited hot TensorOps kernels (matmul_tensorops, conv2d_tensorops) opt into fast math;
+    # exact-numerics TensorOps sources (i8_w8a8, w4a8_tensorops, emeans) compile with safe math
+    # and -ffp-contract=off.
     case " $* " in
-      *" -fmetal-math-mode=fast "*) ;;
-      *) echo "missing -fmetal-math-mode=fast: $*" >&2; exit 1 ;;
+      *"/matmul_tensorops.metal "*|*"/conv2d_tensorops.metal "*)
+        case " $* " in
+          *" -fmetal-math-mode=fast "*) ;;
+          *) echo "allowlisted hot kernel missing -fmetal-math-mode=fast: $*" >&2; exit 1 ;;
+        esac
+        ;;
+      *)
+        case " $* " in
+          *" -fmetal-math-mode=safe "*) ;;
+          *) echo "non-allowlisted kernel missing -fmetal-math-mode=safe: $*" >&2; exit 1 ;;
+        esac
+        ;;
     esac
     case " $* " in
       *"/i8_w8a8.metal "*|*"/w4a8_tensorops.metal "*|*"/emeans.metal "*)
@@ -514,4 +525,148 @@ fn metal_diagnostics_are_forwarded_cached_and_strict_on_request() {
             "{src} compiled without -Wall -Werror: {line}"
         );
     }
+}
+
+/// Every shader defaults to `-fmetal-math-mode=safe`; only kernels explicitly
+/// listed in `allow_fast_math` receive `-fmetal-math-mode=fast`. Changing the
+/// `allow_fast_math` allowlist invalidates the `AirCache` entry so stale `.air`
+/// files are never reused under the wrong math mode.
+#[test]
+fn safe_math_is_default_and_air_cache_invalidates_when_allowlist_changes() {
+    let scratch = Scratch::new();
+    let manifest = scratch.0.join("crate");
+    let kernels = manifest.join("kernels");
+    fs::create_dir_all(&kernels).expect("create synthetic kernels");
+    write_tensorops_sources(&kernels);
+    for extra in [
+        "matmul_fixed_order.metal",
+        "embed_pool.metal",
+        "encoder_attn.metal",
+        "qwen35_gdn.metal",
+        "gdn_train.metal",
+        "qwen35_adamw.metal",
+        "gqa_decode.metal",
+        "new_unlisted_kernel.metal",
+    ] {
+        fs::write(kernels.join(extra), "kernel void synthetic() {}\n").expect("write synthetic kernel");
+    }
+
+    let build_src = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("build.rs")).expect("read build.rs");
+    let build_script = scratch.0.join("tessl-build-script");
+    let compile = Command::new("rustc")
+        .arg("--edition=2021")
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("build.rs"))
+        .arg("-o")
+        .arg(&build_script)
+        .output()
+        .expect("compile tessl build script");
+    assert!(
+        compile.status.success(),
+        "build.rs did not compile: {}",
+        String::from_utf8_lossy(&compile.stderr)
+    );
+
+    let tools = scratch.0.join("fake-tools");
+    fs::create_dir(&tools).expect("create fake tool directory");
+    for name in ["xcrun", "metal", "metallib"] {
+        write_executable(&tools.join(name), DIAGNOSING_TOOLS);
+    }
+    let out = scratch.0.join("target/out");
+    fs::create_dir_all(&out).expect("create OUT_DIR");
+    let log = scratch.0.join("metal.log");
+
+    let run = |bin: &Path| {
+        let mut command = build_command(bin, &manifest, &out, &tools);
+        command
+            .env("TESSL_FAKE_METAL_LOG", &log)
+            .env_remove("TESSL_METAL_WERROR");
+        command.output().expect("run build script")
+    };
+
+    // 1. Fresh build: verify safe-math default vs fast-math allowlist.
+    let first = run(&build_script);
+    assert!(first.status.success(), "{}", String::from_utf8_lossy(&first.stderr));
+    let first_log = log_lines(&log);
+
+    for safe_src in [
+        "matmul_fixed_order.metal",
+        "embed_pool.metal",
+        "encoder_attn.metal",
+        "qwen35_gdn.metal",
+        "gdn_train.metal",
+        "qwen35_adamw.metal",
+        "gqa_decode.metal",
+        "i8_w8a8.metal",
+        "w4a8_tensorops.metal",
+        "emeans.metal",
+        "new_unlisted_kernel.metal",
+    ] {
+        let line = first_log
+            .iter()
+            .find(|l| l.starts_with(&format!("{safe_src} ")))
+            .unwrap_or_else(|| panic!("{safe_src} not compiled: {first_log:?}"));
+        assert!(
+            line.contains(" -fmetal-math-mode=safe ") && !line.contains("-fmetal-math-mode=fast"),
+            "{safe_src} must compile with -fmetal-math-mode=safe: {line}"
+        );
+    }
+
+    for fast_src in ["matmul_tensorops.metal", "conv2d_tensorops.metal"] {
+        let line = first_log
+            .iter()
+            .find(|l| l.starts_with(&format!("{fast_src} ")))
+            .unwrap_or_else(|| panic!("{fast_src} not compiled: {fast_log:?}", fast_log = first_log));
+        assert!(
+            line.contains(" -fmetal-math-mode=fast ") && !line.contains("-fmetal-math-mode=safe"),
+            "{fast_src} must compile with -fmetal-math-mode=fast: {line}"
+        );
+    }
+
+    // 2. Second identical build reuses all cached .air files (zero new compiles).
+    let before_cached = log_lines(&log).len();
+    let second = run(&build_script);
+    assert!(second.status.success(), "{}", String::from_utf8_lossy(&second.stderr));
+    assert_eq!(
+        log_lines(&log).len(),
+        before_cached,
+        "identical build should reuse cached .air files"
+    );
+
+    // 3. Patching allow_fast_math to add `new_unlisted_kernel.metal` invalidates
+    //    the cache and recompiles it with -fmetal-math-mode=fast.
+    let patched_src = build_src.replace(
+        "\"mlp_gelu_tanh.metal\",",
+        "\"mlp_gelu_tanh.metal\",\n        \"new_unlisted_kernel.metal\",",
+    );
+    assert_ne!(patched_src, build_src, "allowlist patch anchor not found");
+    let patched_rs = scratch.0.join("build.rs");
+    fs::write(&patched_rs, patched_src).expect("write patched build.rs");
+    let patched_bin = scratch.0.join("tessl-build-script-patched");
+    let compile_patched = Command::new("rustc")
+        .arg("--edition=2021")
+        .arg(&patched_rs)
+        .arg("-o")
+        .arg(&patched_bin)
+        .output()
+        .expect("compile patched build.rs");
+    assert!(
+        compile_patched.status.success(),
+        "patched build.rs did not compile: {}",
+        String::from_utf8_lossy(&compile_patched.stderr)
+    );
+
+    let before_patched = log_lines(&log).len();
+    let third = run(&patched_bin);
+    assert!(third.status.success(), "{}", String::from_utf8_lossy(&third.stderr));
+    let third_log = log_lines(&log).split_off(before_patched);
+    let recompiled = third_log
+        .iter()
+        .find(|l| l.starts_with("new_unlisted_kernel.metal "))
+        .unwrap_or_else(|| {
+            panic!("new_unlisted_kernel.metal was not recompiled after allowlist change: {third_log:?}")
+        });
+    assert!(
+        recompiled.contains(" -fmetal-math-mode=fast "),
+        "recompiled kernel did not pick up -fmetal-math-mode=fast: {recompiled}"
+    );
 }

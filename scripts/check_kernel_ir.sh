@@ -67,12 +67,17 @@ inf_nan_constants() {
 }
 
 compile() { # compile <src> <std> <out.ll>
-  local src="$1" std="$2" ll="$3" extra=()
+  local src="$1" std="$2" ll="$3" math_mode="-fmetal-math-mode=safe" extra=()
+  case "$(basename "$src")" in
+    matmul_tensorops.metal|matmul_tensorops_tune.metal|matmul_simdgroup.metal|conv2d_tensorops.metal|gemm_q4_mlx_tensorops.metal|gemm_q4_mlx.metal|gemm_q8_tensorops.metal|gemv_q4.metal|gemv_q4_mlx.metal|gemv_q8.metal|flash_attn_decode.metal|flash_attn_global_h512.metal|flash_attn_rows.metal|flash_attn_swa_h128.metal|flash_attn_swa_h256.metal|qwen35_attn_tiled.metal|qwen35_mlp.metal|mlp_silu.metal|mlp_gelu_tanh.metal)
+      math_mode="-fmetal-math-mode=fast" ;;
+  esac
   case "$(basename "$src")" in
     qwen35_adamw.metal|i8_w8a8.metal|w4a8_tensorops.metal|gqa_decode.metal|matmul_fixed_order.metal|emeans.metal)
+      math_mode="-fmetal-math-mode=safe"
       extra=(-ffp-contract=off) ;;
   esac
-  "$METAL" "-std=$std" -O2 -fmetal-math-mode=fast -isysroot "$SDK" \
+  "$METAL" "-std=$std" -O2 "$math_mode" -isysroot "$SDK" \
     -mmacosx-version-min=26.0 ${extra[@]+"${extra[@]}"} \
     -S -emit-llvm "$src" -o "$ll" 2>"$ll.err"
 }

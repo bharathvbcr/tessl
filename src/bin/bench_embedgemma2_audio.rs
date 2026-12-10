@@ -467,7 +467,7 @@ fn main() -> Result<(), String> {
                 audio_workloads::json_opt(audio_workloads::check(w, &out.soft_tokens, SOFT_BOUND)?),
                 "null".to_string(),
             ),
-            GemmOperands::Bf16 => {
+            GemmOperands::RelaxedF32 | GemmOperands::Bf16 => {
                 let seen = audio_workloads::check_cosine(w, &out.soft_tokens, SOFT_COS_FLOOR)?;
                 (
                     audio_workloads::json_opt(seen.map(|(e, _)| e)),

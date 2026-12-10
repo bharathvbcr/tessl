@@ -565,7 +565,7 @@ pub fn bounds(operands: GemmOperands) -> Bounds {
             emb_abs: 1e-4,
             emb_cos: 0.99999,
         },
-        GemmOperands::Bf16 => Bounds {
+        GemmOperands::RelaxedF32 | GemmOperands::Bf16 => Bounds {
             layer_rel: 5e-2,
             emb_abs: 1e-2,
             emb_cos: 0.9999,

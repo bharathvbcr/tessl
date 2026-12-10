@@ -482,6 +482,7 @@ struct Cx<'a> {
 fn project_with(operands: GemmOperands, a: &Tensor, w: &Tensor, out: &Tensor) -> Result<(), String> {
     match operands {
         GemmOperands::ExactF32 => gemm(a, w, out, BACKEND),
+        GemmOperands::RelaxedF32 => GemmOperands::RelaxedF32.nn(a, w, out),
         GemmOperands::Bf16 => GemmOperands::Bf16.nn(a, w, out),
     }
 }

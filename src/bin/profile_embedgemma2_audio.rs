@@ -156,7 +156,7 @@ fn main() -> Result<(), String> {
             GemmOperands::ExactF32 => {
                 audio_workloads::json_opt(audio_workloads::check(w, &out.soft_tokens, SOFT_BOUND)?)
             }
-            GemmOperands::Bf16 => audio_workloads::json_opt(
+            GemmOperands::RelaxedF32 | GemmOperands::Bf16 => audio_workloads::json_opt(
                 audio_workloads::check_cosine(w, &out.soft_tokens, SOFT_COS_FLOOR)?.map(|(e, _)| e),
             ),
         };

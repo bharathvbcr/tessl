@@ -731,6 +731,7 @@ fn forward(cx: &Cx<'_>, mask: u32) -> Result<(), String> {
     // forward's idle buffer as its scratch), the bf16 GEMM otherwise.
     let project = |a_in: &Tensor, wt: &Tensor, out: &Tensor, scratch: &Tensor| match operands {
         GemmOperands::ExactF32 => gemm_small_m(a_in, wt, out, BACKEND, Some(scratch)),
+        GemmOperands::RelaxedF32 => GemmOperands::RelaxedF32.nn(a_in, wt, out),
         GemmOperands::Bf16 => GemmOperands::Bf16.nn(a_in, wt, out),
     };
     // A standalone norm into `x_in`: bf16 straight from the norm under `Bf16`.
@@ -953,6 +954,7 @@ fn forward(cx: &Cx<'_>, mask: u32) -> Result<(), String> {
             stage!(cx, mask, C::PleProj, {
                 match operands {
                     GemmOperands::ExactF32 => gemm_nt_f32(&embeds_in, &wv, &out, BACKEND)?,
+                    GemmOperands::RelaxedF32 => GemmOperands::RelaxedF32.nt(&embeds_in, &wv, &out)?,
                     GemmOperands::Bf16 => GemmOperands::Bf16.nt(&embeds_in, &wv, &out)?,
                 }
             });

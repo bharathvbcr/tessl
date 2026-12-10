@@ -277,7 +277,7 @@ fn bounds(operands: GemmOperands) -> Bounds {
             layer_rel: LAYER_REL,
             soft: SoftBound::Abs(SOFT_ABS),
         },
-        GemmOperands::Bf16 => Bounds {
+        GemmOperands::RelaxedF32 | GemmOperands::Bf16 => Bounds {
             patch_rel: BF16_PATCH_REL,
             layer_rel: BF16_LAYER_REL,
             soft: SoftBound::RelAndCosine {
@@ -295,7 +295,7 @@ fn bounds(operands: GemmOperands) -> Bounds {
 /// activations round.
 fn setup(operands: GemmOperands, seed: u64) -> (VisionConfig, Weights) {
     let (text, all_bf16) = match operands {
-        GemmOperands::ExactF32 => (CONFIG.to_string(), false),
+        GemmOperands::ExactF32 | GemmOperands::RelaxedF32 => (CONFIG.to_string(), false),
         GemmOperands::Bf16 => {
             let from = "\"num_attention_heads\":3,\"num_key_value_heads\":3,\"head_dim\":32";
             assert!(CONFIG.contains(from), "test bug: the config changed");
@@ -801,10 +801,10 @@ fn relaxed_precision_is_refused_by_exact_f32_and_moves_nothing_at_bf16() {
                     };
                     assert!(err.contains("exact-f32"), "{err}");
                 }
-                GemmOperands::Bf16 => assert_eq!(
-                    bits(&relaxed.expect("Bf16 refused relaxed precision").soft[0]),
+                GemmOperands::RelaxedF32 | GemmOperands::Bf16 => assert_eq!(
+                    bits(&relaxed.expect("Bf16/RelaxedF32 refused relaxed precision").soft[0]),
                     bits(&strict.soft[0]),
-                    "relaxed precision changed a bf16 soft token"
+                    "relaxed precision changed a bf16/relaxed-f32 soft token"
                 ),
             }
         });

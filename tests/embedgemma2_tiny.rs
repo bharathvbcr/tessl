@@ -632,10 +632,10 @@ fn relaxed_precision_is_refused_by_exact_f32_and_moves_nothing_at_bf16() {
                     let err = relaxed.err().expect("ExactF32 ran with relaxed precision on");
                     assert!(err.contains("exact-f32"), "{err}");
                 }
-                GemmOperands::Bf16 => assert_eq!(
-                    bits(&relaxed.expect("Bf16 refused relaxed precision").embeddings),
+                GemmOperands::RelaxedF32 | GemmOperands::Bf16 => assert_eq!(
+                    bits(&relaxed.expect("Bf16/RelaxedF32 refused relaxed precision").embeddings),
                     bits(&exact.embeddings),
-                    "relaxed precision changed a bf16 embedding"
+                    "relaxed precision changed a bf16/relaxed-f32 embedding"
                 ),
             }
             // The refusal leaves the model usable.

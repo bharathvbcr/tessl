@@ -190,22 +190,43 @@ case "$(basename "$0")" in
     ;;
   metal)
     # The math mode must be an argument, not the compiler's implicit default.
-    # Throughput kernels keep contraction; the exact-numerics TensorOps sources
-    # (build.rs `disable_fp_contract`: i8_w8a8, w4a8_tensorops, emeans) must turn it off.
-    case " $* " in
-      *" -fmetal-math-mode=fast "*) ;;
-      *) echo "missing -fmetal-math-mode=fast: $*" >&2; exit 1 ;;
-    esac
+    # Throughput kernels use fast math and keep contraction; the exact-numerics
+    # TensorOps sources (build.rs `disable_fp_contract` / `use_safe_math`:
+    # i8_w8a8, w4a8_tensorops, emeans) must use safe math and turn contraction off.
     case " $* " in
       *"/i8_w8a8.metal "*|*"/w4a8_tensorops.metal "*|*"/emeans.metal "*)
+        case " $* " in
+          *" -fmetal-math-mode=safe "*) ;;
+          *) echo "exact-numerics kernel missing -fmetal-math-mode=safe: $*" >&2; exit 1 ;;
+        esac
+        case " $* " in
+          *" -fmetal-math-mode=fast "*)
+            echo "exact-numerics kernel must not use -fmetal-math-mode=fast: $*" >&2
+            exit 1
+            ;;
+        esac
         case " $* " in
           *" -ffp-contract=off "*) ;;
           *) echo "exact-numerics kernel must disable contraction: $*" >&2; exit 1 ;;
         esac
         ;;
-      *" -ffp-contract=off "*)
-        echo "throughput kernel must not disable contraction: $*" >&2
-        exit 1
+      *)
+        case " $* " in
+          *" -fmetal-math-mode=fast "*) ;;
+          *) echo "throughput kernel missing -fmetal-math-mode=fast: $*" >&2; exit 1 ;;
+        esac
+        case " $* " in
+          *" -fmetal-math-mode=safe "*)
+            echo "throughput kernel must not use -fmetal-math-mode=safe: $*" >&2
+            exit 1
+            ;;
+        esac
+        case " $* " in
+          *" -ffp-contract=off "*)
+            echo "throughput kernel must not disable contraction: $*" >&2
+            exit 1
+            ;;
+        esac
         ;;
     esac
     write_out "$@"

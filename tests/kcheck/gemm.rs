@@ -8,9 +8,9 @@ use crate::common::{
 use tessl::dispatch::{dispatch_1d, set_gpu_buf, set_u32};
 use tessl::gemm::{
     gemm, gemm_epilogue_tiled, gemm_f32, gemm_f32_cpu, gemm_fixed_order_nn, gemm_fixed_order_nt, gemm_fixed_order_tn,
-    gemm_nn_splitk_par_f32, gemm_nt_bf16, gemm_nt_bf16_bias, gemm_nt_f16, gemm_nt_f16_bias, gemm_nt_f32, gemm_tiled,
-    gemm_tn_bf16, gemm_tn_f32, gemm_tn_splitk_par_bf16, gemm_tn_splitk_par_f32, transpose_f32_into, Activation,
-    BatchStrides, BatchedGemm, EpiTile, Epilogue, GemmBackend, GemmOperands,
+    gemm_nn_splitk_par_f32, gemm_nt_bf16, gemm_nt_bf16_bias, gemm_nt_f16, gemm_nt_f16_bias, gemm_nt_f32,
+    gemm_nt_f32_bias, gemm_tiled, gemm_tn_bf16, gemm_tn_f32, gemm_tn_splitk_par_bf16, gemm_tn_splitk_par_f32,
+    transpose_f32_into, Activation, BatchStrides, BatchedGemm, EpiTile, Epilogue, GemmBackend, GemmOperands,
 };
 use tessl::tensor::{bf16_bits_to_f32, f16_bits_to_f32, f32_slice_to_f16, f32_to_bf16_bits_gpu};
 use tessl::{DType, GpuRuntime, PrecisionMode, Tensor};
@@ -1012,6 +1012,61 @@ pub fn run(rt: &Arc<GpuRuntime>, ledger: &mut Ledger) {
                 gemm_nt_f16_bias(a, b, c, bias).unwrap();
             },
         );
+    }
+
+    // Cooperative exact-f32 NN, TN, NT, and NT-bias (64x64 narrow at N <= 512,
+    // 128x64 wide at N > 512).
+    for (n, suffix) in [(64usize, "_64x64_sg4"), (576, "")] {
+        let nn_name = format!("matmul2d_tensorops_f32_exact{suffix}");
+        side(
+            rt,
+            ledger,
+            Layout::Nn,
+            DType::F32,
+            64,
+            n,
+            32,
+            &nn_name,
+            |a, b, c| {
+                GemmOperands::ExactF32.nn(a, b, c).unwrap();
+            },
+            0.0,
+        );
+        // M = 256, K = 32 keeps tn_par_k_tile off so the coop TN kernel runs.
+        let tn_name = format!("matmul2d_tensorops_tn_f32_exact{suffix}");
+        side(
+            rt,
+            ledger,
+            Layout::Tn,
+            DType::F32,
+            256,
+            n,
+            32,
+            &tn_name,
+            |a, b, c| {
+                GemmOperands::ExactF32.tn(a, b, c).unwrap();
+            },
+            0.0,
+        );
+        let nt_name = format!("matmul2d_tensorops_nt_f32_exact{suffix}");
+        side(
+            rt,
+            ledger,
+            Layout::Nt,
+            DType::F32,
+            64,
+            n,
+            32,
+            &nt_name,
+            |a, b, c| {
+                GemmOperands::ExactF32.nt(a, b, c).unwrap();
+            },
+            0.0,
+        );
+        let nt_bias_name = format!("matmul2d_tensorops_nt_f32_exact_bias{suffix}");
+        nt_bias_side(rt, ledger, DType::F32, (64, n, 32), &nt_bias_name, |a, b, c, bias| {
+            gemm_nt_f32_bias(a, b, c, bias).unwrap();
+        });
     }
 
     rt.set_precision(PrecisionMode::F32);

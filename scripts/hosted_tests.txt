@@ -10,7 +10,7 @@
 ignored hosted_selection hosted_selection_has_no_device
 
 # Whole integration binaries: every test in them is device-free.
-bin audit_gemm_tiles 18
+bin audit_gemm_tiles 19
 bin bench_clip_2048_result 11
 bin bench_env_validation 2
 bin bench_paired_cli 35
@@ -131,7 +131,7 @@ lib embedgemma2_audio::tests:: 9
 lib embedgemma2_pre::tests:: 24
 lib embedgemma2_tok::tests:: 7
 lib emeans::tests:: 6
-lib gemm::coop_tile_select:: 4
+lib gemm::coop_tile_select:: 5
 lib gemm::small_m_select:: 4
 lib par_batch::tests:: 6
 lib media:: 19

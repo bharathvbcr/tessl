@@ -414,6 +414,8 @@ const ANCHORS: &[(&str, &str)] = &[
     ("coop_kernel", "fn coop_kernel("),
     ("epi_kernel", "fn epi_kernel("),
     ("epi_exact_f32_kernel", "fn epi_exact_f32_kernel("),
+    ("exact_f32_coop_kernel", "fn exact_f32_coop_kernel("),
+    ("exact_f32_nt_bias_kernel", "fn exact_f32_nt_bias_kernel("),
     (
         "the batched match in gemm_batched",
         "match (elem, coop_narrow(m, n, elem))",
@@ -856,6 +858,37 @@ fn a_mismatched_nt_f16_tile_fails() {
         run_bias
             .report
             .contains("MISMATCH  matmul2d_tensorops_nt_f16_f32_bias "),
+        "{}",
+        run_bias.report
+    );
+}
+
+#[test]
+fn a_mismatched_exact_f32_coop_arm_fails() {
+    let tree = Tree::load().inject_rs(
+        "src/gemm.rs",
+        "(Layout::NT, false) => (\"matmul2d_tensorops_nt_f32_exact\", TILE_COOP_DEFAULT)",
+        "(Layout::NT, false) => (\"matmul2d_tensorops_nt_f32_exact\", TILE_COOP_NARROW)",
+    );
+    let run = audit(&tree);
+    assert!(!run.ok);
+    assert!(
+        run.report.contains("MISMATCH  matmul2d_tensorops_nt_f32_exact "),
+        "{}",
+        run.report
+    );
+
+    let tree_bias = Tree::load().inject_rs(
+        "src/gemm.rs",
+        "(\"matmul2d_tensorops_nt_f32_exact_bias\", TILE_COOP_DEFAULT)",
+        "(\"matmul2d_tensorops_nt_f32_exact_bias\", TILE_COOP_NARROW)",
+    );
+    let run_bias = audit(&tree_bias);
+    assert!(!run_bias.ok);
+    assert!(
+        run_bias
+            .report
+            .contains("MISMATCH  matmul2d_tensorops_nt_f32_exact_bias "),
         "{}",
         run_bias.report
     );

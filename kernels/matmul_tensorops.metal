@@ -644,3 +644,4 @@ TN_NT_COOP_F16_KERNEL(matmul2d_tensorops_nt_f16_f32, mm_nt_coop_f16, 128, 64, 4,
 
 NT_COOP_EPI_KERNEL(matmul2d_tensorops_nt_bf16_f32_bias, bfloat, 128, 64, 4, true)
 NT_COOP_EPI_KERNEL(matmul2d_tensorops_nt_f16_f32_bias,  half,   128, 64, 4, true)
+NT_COOP_EPI_KERNEL(matmul2d_tensorops_nt_f32_exact_bias, float, 128, 64, 4, true)

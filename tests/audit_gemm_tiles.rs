@@ -861,6 +861,22 @@ fn a_mismatched_nt_f16_tile_fails() {
     );
 }
 
+#[test]
+fn a_mismatched_nt_f32_exact_bias_tile_fails() {
+    let tree = Tree::load().inject_rs(
+        "src/gemm.rs",
+        "let pipeline = rt.pipeline(\"matmul2d_tensorops_nt_f32_exact_bias\")?;\n    let tile = TILE_COOP_TN_NT;",
+        "let pipeline = rt.pipeline(\"matmul2d_tensorops_nt_f32_exact_bias\")?;\n    let tile = TILE_COOP_ACCUM;",
+    );
+    let run = audit(&tree);
+    assert!(!run.ok);
+    assert!(
+        run.report.contains("MISMATCH  matmul2d_tensorops_nt_f32_exact_bias "),
+        "{}",
+        run.report
+    );
+}
+
 /// A selector the audit cannot find is a selector it did not check.
 #[test]
 fn a_renamed_selector_fails_instead_of_dropping_out() {

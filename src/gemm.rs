@@ -2505,6 +2505,64 @@ pub fn gemm_nt_f16_bias(a_mk: &Tensor, b_nk: &Tensor, c: &Tensor, bias: &Tensor)
     })
 }
 
+/// `C[M,N] = A[M,K] @ B[N,K]^T + bias[N]` in one dispatch with exact f32
+/// products, f32 register accumulation, and strict f32 bias addition in the
+/// cooperative epilogue (`matmul2d_tensorops_nt_f32_exact_bias`).
+///
+/// Refuses when TensorOps is unavailable, when any operand or `bias` is not
+/// f32, or when `bias` does not hold exactly `N` 16-byte-aligned elements
+/// disjoint from `c`.
+pub fn gemm_nt_f32_bias(a_mk: &Tensor, b_nk: &Tensor, c: &Tensor, bias: &Tensor) -> Result<(), String> {
+    const ENTRY: &str = "gemm_nt_f32_bias";
+    let (m, n, k) = validate_gemm(a_mk, b_nk, c, Layout::NT, false, ENTRY)?;
+    let rt = a_mk.runtime();
+    if !rt.has_tensorops() {
+        return Err(format!(
+            "{ENTRY}: fused exact-f32 bias needs TensorOps, which this device lacks"
+        ));
+    }
+    bias.validate()?;
+    if bias.dtype != DType::F32 {
+        return Err(format!("{ENTRY}: bias must be f32, got {:?}", bias.dtype));
+    }
+    if !std::sync::Arc::ptr_eq(rt, bias.runtime()) {
+        return Err(format!("{ENTRY}: bias belongs to a different runtime"));
+    }
+    if bias.numel() != n {
+        return Err(format!(
+            "{ENTRY}: bias is per-column and must hold exactly N = {n} elements, got {}",
+            bias.numel()
+        ));
+    }
+    require_view_alignment(bias, ENTRY, "bias")?;
+    // The bias is read while C is stored, by threadgroups that run apart.
+    if bias.overlaps(c) {
+        return Err(format!("{ENTRY}: bias must not overlap the output"));
+    }
+    let pipeline = rt.pipeline("matmul2d_tensorops_nt_f32_exact_bias")?;
+    let tile = TILE_COOP_TN_NT;
+    let tiles_n = n.div_ceil(tile.sn);
+    let tiles_m = m.div_ceil(tile.sm);
+    let tg = morton_tg_count(tiles_n, tiles_m);
+    let tpt = threads_per_tg(&pipeline, tile);
+    crate::dispatch::check_threadgroup_limit(rt, &pipeline, tpt)?;
+    rt.with_binder(|bnd| {
+        bnd.set_pipeline(&pipeline);
+        bnd.bind_tensor(a_mk, 0);
+        bnd.bind_tensor(b_nk, 1);
+        bnd.bind_tensor(c, 2);
+        bnd.bind_u32(m as u32, 3);
+        bnd.bind_u32(n as u32, 4);
+        bnd.bind_u32(k as u32, 5);
+        bnd.bind_u32(tiles_n as u32, 6);
+        bnd.bind_u32(tiles_m as u32, 7);
+        bnd.bind_tensor(bias, 8);
+        bnd.bind_u32(0u32, 9);
+        bnd.dispatch(mtl_size(tg, 1, 1), mtl_size(tpt, 1, 1));
+        Ok(())
+    })
+}
+
 /// `C += A[K,M]^T @ B[K,N]` on the accumulate kernels, C not zeroed: bf16
 /// operands (f32 ones rounded first) or exact f32. Validation is the
 /// caller's. Tall-K, small-MN shapes ([`prefer_tn_splitk`]) take a split-K

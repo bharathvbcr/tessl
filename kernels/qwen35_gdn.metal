@@ -1241,6 +1241,16 @@ GDN_SIMD_KERNEL(qwen35_gdn_recurrent_simd_pre_l8_vec, 8u, true, true)
 ///
 /// Launch whole simdgroups; the host dispatches `ceil(rows*H / per_tg)` groups.
 
+static inline void gated_rms_store_qnan(device float *p, uint d)
+{
+    ((device uint *)p)[d] = 0x7fc00000u;
+}
+
+static inline void gated_rms_store_qnan(device bfloat *p, uint d)
+{
+    ((device ushort *)p)[d] = 0x7fc0u;
+}
+
 /// Shared body of the two gated-norm kernels; `OutT` is the store type only.
 template <typename OutT>
 inline void gated_rms_norm_row(
@@ -1256,11 +1266,43 @@ inline void gated_rms_norm_row(
     for (uint d = lane; d < D; d += 32u) {
         ss += xr[d] * xr[d];
     }
-    // `precise::`: `qwen35_gated_rms_norm_bwd_f32` rebuilds this `rstd` with
-    // `precise::rsqrt`, and training needs both to be the same bits.
-    const float inv = precise::rsqrt(simd_sum(ss) / (float)D + eps);
+    const float tot = simd_sum(ss);
+    if (isfinite(tot)) {
+        // `precise::`: `qwen35_gated_rms_norm_bwd_f32` rebuilds this `rstd` with
+        // `precise::rsqrt`, and training needs both to be the same bits.
+        const float inv = precise::rsqrt(tot / (float)D + eps);
+        for (uint d = lane; d < D; d += 32u) {
+            orow[d] = (OutT)(w[d] * (xr[d] * inv) * tessl_silu(zr[d]));
+        }
+        return;
+    }
+    float local_max = 0.0f;
     for (uint d = lane; d < D; d += 32u) {
-        orow[d] = (OutT)(w[d] * (xr[d] * inv) * tessl_silu(zr[d]));
+        local_max = max(local_max, fabs(xr[d]));
+    }
+    const float m = simd_max(local_max);
+    if (!isfinite(m) || !(m > 0.0f)) {
+        for (uint d = lane; d < D; d += 32u) {
+            gated_rms_store_qnan(orow, d);
+        }
+        return;
+    }
+    float ss_u = 0.0f;
+    for (uint d = lane; d < D; d += 32u) {
+        const float u = precise::divide(xr[d], m);
+        ss_u += u * u;
+    }
+    const float tot_u = simd_sum(ss_u);
+    if (!isfinite(tot_u)) {
+        for (uint d = lane; d < D; d += 32u) {
+            gated_rms_store_qnan(orow, d);
+        }
+        return;
+    }
+    const float eps_u = precise::divide(precise::divide(eps, m), m);
+    const float inv_u = precise::rsqrt(precise::divide(tot_u, (float)D) + eps_u);
+    for (uint d = lane; d < D; d += 32u) {
+        orow[d] = (OutT)(w[d] * (precise::divide(xr[d], m) * inv_u) * tessl_silu(zr[d]));
     }
 }
 

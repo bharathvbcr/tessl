@@ -62,16 +62,42 @@ kernel void l2_normalize_rows_f32(
         ss += v * v;
     }
     const float total = reduce_row_add(ss, scratch, sgid, lane, tptg);
-    if (!isfinite(total)) {
-        // NaN as integer bits so Metal fast-math cannot fold the store away.
+    if (isfinite(total)) {
+        const float inv = precise::divide(1.0f, max(precise::sqrt(total), 1e-12f));
+        for (uint d = lid; d < dim; d += tptg) {
+            r[d] *= inv;
+        }
+        return;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    float local_max = 0.0f;
+    for (uint d = lid; d < dim; d += tptg) {
+        local_max = max(local_max, fabs(r[d]));
+    }
+    const float m = reduce_row_max(local_max, scratch, sgid, lane, tptg);
+    if (!isfinite(m) || !(m > 0.0f)) {
         device uint *rb = (device uint *)r;
         for (uint d = lid; d < dim; d += tptg) {
             rb[d] = 0x7fc00000u;
         }
         return;
     }
-    const float inv = precise::divide(1.0f, max(precise::sqrt(total), 1e-12f));
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    float ss_u = 0.0f;
     for (uint d = lid; d < dim; d += tptg) {
-        r[d] *= inv;
+        const float u = precise::divide(r[d], m);
+        ss_u += u * u;
+    }
+    const float total_u = reduce_row_add(ss_u, scratch, sgid, lane, tptg);
+    if (!isfinite(total_u)) {
+        device uint *rb = (device uint *)r;
+        for (uint d = lid; d < dim; d += tptg) {
+            rb[d] = 0x7fc00000u;
+        }
+        return;
+    }
+    const float inv_u = precise::divide(1.0f, max(precise::sqrt(total_u), precise::divide(1e-12f, m)));
+    for (uint d = lid; d < dim; d += tptg) {
+        r[d] = precise::divide(r[d], m) * inv_u;
     }
 }

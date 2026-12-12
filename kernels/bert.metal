@@ -58,15 +58,18 @@ static inline float bert_log1p(float x) {
 /// element is (a gather sum, a fused residual, a plain read) without a
 /// function-pointer or a temporary row.
 ///
-/// `BAD` is set when `mean`, `var`, or `var + eps` is non-finite (e.g. finite
-/// inputs above ~1.85e19 whose squared deviations overflow f32), so callers
-/// write quiet NaN bits (`0x7fc00000u`) instead of letting `rsqrt(+inf) == 0`
-/// silently collapse the row to `bias`.
-#define BERT_ROW_STATS(VALUE, D, EPS, MEAN, INV, BAD)                         \
+/// Fast path: normal finite `MEAN` and `var` run unchanged with zero extra
+/// memory passes. When `MEAN` or `var` overflows `f32` on a finite row, the
+/// fallback rescales by `m = max_d |VALUE(d)|` using the existing `scratch`
+/// buffer so outputs never collapse to bias; truly non-finite inputs set
+/// `NONFINITE = true` so the caller emits quiet-NaN bits (`0x7fc00000u`).
+#define BERT_ROW_STATS(VALUE, D, EPS, MEAN, INV, SCALE, SCALED, NONFINITE)    \
     threadgroup float scratch[2u * REDUCE_MAX_SIMDGROUPS];                    \
     float MEAN;                                                               \
     float INV;                                                                \
-    bool BAD;                                                                 \
+    float SCALE = 1.0f;                                                       \
+    bool SCALED = false;                                                      \
+    bool NONFINITE = false;                                                   \
     {                                                                         \
         float s = 0.0f;                                                       \
         for (ulong d = lid; d < (ulong)(D); d += tptg) { s += (VALUE(d)); }   \
@@ -80,9 +83,49 @@ static inline float bert_log1p(float x) {
         const float var = precise::divide(                                    \
             reduce_row_add(q, scratch + REDUCE_MAX_SIMDGROUPS, sgid, lane, tptg), \
             (float)(D));                                                      \
-        const float var_eps = var + (EPS);                                    \
-        BAD = !isfinite(MEAN) || !isfinite(var) || !isfinite(var_eps);        \
-        INV = BAD ? 0.0f : precise::rsqrt(var_eps);                           \
+        if (isfinite(MEAN) && isfinite(var)) {                                \
+            INV = precise::rsqrt(var + (EPS));                                \
+        } else {                                                              \
+            threadgroup_barrier(mem_flags::mem_threadgroup);                  \
+            float local_max = 0.0f;                                           \
+            for (ulong d = lid; d < (ulong)(D); d += tptg) {                  \
+                local_max = max(local_max, fabs(VALUE(d)));                   \
+            }                                                                 \
+            const float m = reduce_row_max(local_max, scratch, sgid, lane, tptg); \
+            if (!isfinite(m) || !(m > 0.0f)) {                                \
+                NONFINITE = true;                                             \
+                INV = 0.0f;                                                   \
+            } else {                                                          \
+                float su = 0.0f;                                              \
+                for (ulong d = lid; d < (ulong)(D); d += tptg) {              \
+                    su += precise::divide(VALUE(d), m);                       \
+                }                                                             \
+                const float mean_u = precise::divide(                         \
+                    reduce_row_add(su, scratch + REDUCE_MAX_SIMDGROUPS, sgid, lane, tptg), \
+                    (float)(D));                                              \
+                threadgroup_barrier(mem_flags::mem_threadgroup);              \
+                float qu = 0.0f;                                              \
+                for (ulong d = lid; d < (ulong)(D); d += tptg) {              \
+                    const float c = precise::divide(VALUE(d), m) - mean_u;    \
+                    qu += c * c;                                              \
+                }                                                             \
+                const float var_u = precise::divide(                          \
+                    reduce_row_add(qu, scratch, sgid, lane, tptg),            \
+                    (float)(D));                                              \
+                if (!isfinite(mean_u) || !isfinite(var_u)) {                  \
+                    NONFINITE = true;                                         \
+                    INV = 0.0f;                                               \
+                } else {                                                      \
+                    const float eps_u = precise::divide(                      \
+                        precise::divide((EPS), m), m);                        \
+                    const float denom_u = var_u + eps_u;                      \
+                    SCALE = m;                                                \
+                    MEAN = mean_u;                                            \
+                    INV = (denom_u > 0.0f) ? precise::rsqrt(denom_u) : 0.0f;  \
+                    SCALED = true;                                            \
+                }                                                             \
+            }                                                                 \
+        }                                                                     \
     }
 
 /// out[r] = LayerNorm(word[ids[r]] + pos[r % seq] + type_row) * w + b.
@@ -117,14 +160,16 @@ kernel void bert_embed_layer_norm_f32(
     device const float *pr = pos + (ulong)(row % seq) * dim;
     device float *o = out + (ulong)row * dim;
 #define BERT_EMBED_VALUE(d) (wr[(d)] + pr[(d)] + type_row[(d)])
-    BERT_ROW_STATS(BERT_EMBED_VALUE, dim, eps, mean, inv, stats_bad)
+    BERT_ROW_STATS(BERT_EMBED_VALUE, dim, eps, mean, inv, scale, scaled, nonfinite)
     // NaN as bits, not a float: fast math may assume no value is NaN and fold
     // a NaN literal away (qwen35_score.metal stores its NaN the same way).
-    const bool row_bad = bad || stats_bad;
     device uint *ob = (device uint *)o;
+    const bool bad_row = bad || nonfinite;
     for (ulong d = lid; d < (ulong)dim; d += tptg) {
-        const float v = (BERT_EMBED_VALUE(d) - mean) * inv * w[d] + b[d];
-        ob[d] = row_bad ? 0x7fc00000u : as_type<uint>(v);
+        const float v = scaled
+            ? (precise::divide(BERT_EMBED_VALUE(d), scale) - mean) * inv * w[d] + b[d]
+            : (BERT_EMBED_VALUE(d) - mean) * inv * w[d] + b[d];
+        ob[d] = bad_row ? 0x7fc00000u : as_type<uint>(v);
     }
 #undef BERT_EMBED_VALUE
 }
@@ -152,11 +197,20 @@ kernel void bert_bias_residual_layer_norm_f32(
     device const float *yr = y + (ulong)row * dim;
     device float *rr = resid + (ulong)row * dim;
 #define BERT_RESID_VALUE(d) (yr[(d)] + bias[(d)] + rr[(d)])
-    BERT_ROW_STATS(BERT_RESID_VALUE, dim, eps, mean, inv, stats_bad)
-    device uint *rb = (device uint *)rr;
-    for (ulong d = lid; d < (ulong)dim; d += tptg) {
-        const float v = (BERT_RESID_VALUE(d) - mean) * inv * w[d] + b[d];
-        rb[d] = stats_bad ? 0x7fc00000u : as_type<uint>(v);
+    BERT_ROW_STATS(BERT_RESID_VALUE, dim, eps, mean, inv, scale, scaled, nonfinite)
+    if (nonfinite) {
+        device uint *rb = (device uint *)rr;
+        for (ulong d = lid; d < (ulong)dim; d += tptg) {
+            rb[d] = 0x7fc00000u;
+        }
+    } else if (scaled) {
+        for (ulong d = lid; d < (ulong)dim; d += tptg) {
+            rr[d] = (precise::divide(BERT_RESID_VALUE(d), scale) - mean) * inv * w[d] + b[d];
+        }
+    } else {
+        for (ulong d = lid; d < (ulong)dim; d += tptg) {
+            rr[d] = (BERT_RESID_VALUE(d) - mean) * inv * w[d] + b[d];
+        }
     }
 #undef BERT_RESID_VALUE
 }
@@ -180,11 +234,20 @@ kernel void bert_layer_norm_f32(
     device const float *xr = x + (ulong)row * dim;
     device float *o = out + (ulong)row * dim;
 #define BERT_PLAIN_VALUE(d) (xr[(d)])
-    BERT_ROW_STATS(BERT_PLAIN_VALUE, dim, eps, mean, inv, stats_bad)
-    device uint *ob = (device uint *)o;
-    for (ulong d = lid; d < (ulong)dim; d += tptg) {
-        const float v = (BERT_PLAIN_VALUE(d) - mean) * inv * w[d] + b[d];
-        ob[d] = stats_bad ? 0x7fc00000u : as_type<uint>(v);
+    BERT_ROW_STATS(BERT_PLAIN_VALUE, dim, eps, mean, inv, scale, scaled, nonfinite)
+    if (nonfinite) {
+        device uint *ob = (device uint *)o;
+        for (ulong d = lid; d < (ulong)dim; d += tptg) {
+            ob[d] = 0x7fc00000u;
+        }
+    } else if (scaled) {
+        for (ulong d = lid; d < (ulong)dim; d += tptg) {
+            o[d] = (precise::divide(BERT_PLAIN_VALUE(d), scale) - mean) * inv * w[d] + b[d];
+        }
+    } else {
+        for (ulong d = lid; d < (ulong)dim; d += tptg) {
+            o[d] = (BERT_PLAIN_VALUE(d) - mean) * inv * w[d] + b[d];
+        }
     }
 #undef BERT_PLAIN_VALUE
 }

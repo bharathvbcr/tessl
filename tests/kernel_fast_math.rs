@@ -820,3 +820,48 @@ fn inf_nan_spellings_are_found_and_plain_bit_tests_are_not() {
         assert!(hit(ok).is_empty(), "{ok}");
     }
 }
+
+/// Exact, normalization, encoder-attention, GDN, and all `disable_fp_contract`
+/// shaders must remain outside `allow_fast_math` so they compile under
+/// `-fmetal-math-mode=safe`.
+#[test]
+fn exact_and_guarded_shaders_stay_outside_allow_fast_math() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let build = std::fs::read_to_string(root.join("build.rs")).expect("build.rs is readable");
+    let extract_metals = |fn_name: &str| -> Vec<String> {
+        let start = build
+            .find(fn_name)
+            .unwrap_or_else(|| panic!("build.rs defines {fn_name}"));
+        let body = &build[start..];
+        let end = body.find("\n}\n").unwrap_or_else(|| panic!("{fn_name} ends"));
+        body[..end]
+            .split('"')
+            .skip(1)
+            .step_by(2)
+            .filter(|l| l.ends_with(".metal"))
+            .map(str::to_string)
+            .collect()
+    };
+    let fast = extract_metals("fn allow_fast_math");
+    let off = extract_metals("fn disable_fp_contract");
+    assert!(!fast.is_empty(), "allow_fast_math must list audited hot kernels");
+    assert!(!off.is_empty(), "disable_fp_contract must list exact shaders");
+    for must_be_safe in [
+        "matmul_fixed_order.metal",
+        "embed_pool.metal",
+        "encoder_attn.metal",
+        "qwen35_gdn.metal",
+        "gdn_train.metal",
+    ] {
+        assert!(
+            !fast.iter().any(|s| s == must_be_safe),
+            "{must_be_safe} must stay outside allow_fast_math (safe math required)"
+        );
+    }
+    for src in &off {
+        assert!(
+            !fast.iter().any(|s| s == src),
+            "disable_fp_contract shader {src} must stay outside allow_fast_math"
+        );
+    }
+}

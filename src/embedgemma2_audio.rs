@@ -1978,6 +1978,15 @@ impl EmbedGemma2Audio {
         cfg.validate()?;
         let proj = match operands {
             GemmOperands::ExactF32 => Precision::F32,
+            GemmOperands::RelaxedF32 => {
+                if !rt.has_tensorops() {
+                    return Err(
+                        "EmbedGemma2Audio::load_with: relaxed-f32 operands need TensorOps, which this device lacks"
+                            .into(),
+                    );
+                }
+                Precision::F32
+            }
             GemmOperands::Bf16 => {
                 if !rt.has_tensorops() {
                     return Err(
@@ -2438,7 +2447,7 @@ impl EmbedGemma2Audio {
         };
         let (ex, bf, tower_w) = match self.operands {
             // `tower` and `emb` also hold k's and v's clamped input, `hidden` wide.
-            GemmOperands::ExactF32 => {
+            GemmOperands::ExactF32 | GemmOperands::RelaxedF32 => {
                 let tail_w = out_dims.max(h);
                 let ex = ExactActs {
                     n: f32s(&[rows, h])?,
@@ -2573,6 +2582,7 @@ impl EmbedGemma2Audio {
         let mm = |inp: &Tensor, w: &Tensor, out: &Tensor| -> Result<(), String> {
             match operands {
                 GemmOperands::ExactF32 => gemm(inp, w, out, backend),
+                GemmOperands::RelaxedF32 => GemmOperands::RelaxedF32.nn(inp, w, out),
                 GemmOperands::Bf16 => {
                     if inp.dtype != DType::BF16 {
                         return Err(format!(

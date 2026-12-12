@@ -247,7 +247,7 @@ fn check(rt: &Arc<GpuRuntime>, c: &Case) -> f64 {
     }
     let w = maybe_round(w, c.w_dtype);
     let want = match c.operands {
-        GemmOperands::ExactF32 => reference(c, &h, &w),
+        GemmOperands::ExactF32 | GemmOperands::RelaxedF32 => reference(c, &h, &w),
         GemmOperands::Bf16 => reference(c, &round_trip_bf16(&h), &round_trip_bf16(&w)),
     };
     // Exact f32: the measured error sits near 1e-6. bf16 operands: the softmax
@@ -256,7 +256,7 @@ fn check(rt: &Arc<GpuRuntime>, c: &Case) -> f64 {
     // 2^-7 of the peak, written before the first run.
     let grad_bound = match c.operands {
         GemmOperands::ExactF32 => 1e-4,
-        GemmOperands::Bf16 => 2f64.powi(-7),
+        GemmOperands::RelaxedF32 | GemmOperands::Bf16 => 2f64.powi(-7),
     };
 
     let ht = upload_at(rt, &h, c.h_dtype, &[c.rows_total, c.ld], c.h_base);
@@ -936,12 +936,12 @@ fn check_logit_rows(
         };
     let (grad_rel, check_sum) = match operands {
         GemmOperands::ExactF32 => (3e-5, true),
-        GemmOperands::Bf16 => (2f64.powi(-7), false),
+        GemmOperands::RelaxedF32 | GemmOperands::Bf16 => (2f64.powi(-7), false),
     };
     let mut total = 0.0;
     for r in 0..n {
         let zr: Vec<f64> = match operands {
-            GemmOperands::ExactF32 => z[r].iter().map(|&x| f64::from(x)).collect(),
+            GemmOperands::ExactF32 | GemmOperands::RelaxedF32 => z[r].iter().map(|&x| f64::from(x)).collect(),
             GemmOperands::Bf16 => round_trip_bf16(&z[r]).into_iter().map(f64::from).collect(),
         };
         let t = targets[r] as usize;

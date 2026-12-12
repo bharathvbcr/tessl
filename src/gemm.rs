@@ -1429,12 +1429,16 @@ pub fn gemm_train(a: &Tensor, b: &Tensor, c: &Tensor, backend: GemmBackend) -> R
 }
 
 /// The operand precision of a caller that chooses per call rather than
-/// through the runtime's [`PrecisionMode`]. Both accumulate in f32 into an f32
+/// through the runtime's [`PrecisionMode`]. All accumulate in f32 into an f32
 /// C on the TensorOps backend.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GemmOperands {
     /// f32 operands, exact (not `relaxed_precision`) products.
     ExactF32,
+    /// f32 operands, relaxed-precision (`RELAXED=true`) cooperative 4-simdgroup
+    /// TensorOps kernels, selected per call without toggling global
+    /// `GpuRuntime::set_relaxed_precision`.
+    RelaxedF32,
     /// Operands rounded to bf16 ([`gemm_bf16`], [`gemm_tn_bf16`], [`gemm_nt_bf16`]).
     Bf16,
 }
@@ -1468,6 +1472,7 @@ impl GemmOperands {
                 let pipeline = rt.pipeline(kernel)?;
                 dispatch_tensorops_nn_coop(rt, &pipeline, a, b, c, m, n, k, tile)
             }
+            Self::RelaxedF32 => gemm_f32_relaxed(a, b, c),
             Self::Bf16 => gemm_bf16(a, b, c),
         }
     }
@@ -1490,6 +1495,7 @@ impl GemmOperands {
                 let pipeline = rt.pipeline(kernel)?;
                 dispatch_tensorops_nn_coop(rt, &pipeline, a_km, b_kn, c, m, n, k, tile)
             }
+            Self::RelaxedF32 => gemm_tn_f32_relaxed(a_km, b_kn, c),
             Self::Bf16 => gemm_tn_bf16(a_km, b_kn, c),
         }
     }
@@ -1509,7 +1515,21 @@ impl GemmOperands {
                 let pipeline = rt.pipeline(kernel)?;
                 dispatch_tensorops_nn_coop(rt, &pipeline, a_mk, b_nk, c, m, n, k, tile)
             }
+            Self::RelaxedF32 => gemm_nt_f32_relaxed(a_mk, b_nk, c),
             Self::Bf16 => gemm_nt_bf16(a_mk, b_nk, c),
+        }
+    }
+
+    /// `C = A @ B^T + bias[N]`, B stored `[N, K]`, fused in the cooperative
+    /// register epilogue.
+    pub fn nt_bias(self, a_mk: &Tensor, b_nk: &Tensor, c: &Tensor, bias: &Tensor) -> Result<(), String> {
+        match self {
+            Self::ExactF32 => {
+                Self::exact(a_mk.runtime(), "GemmOperands::nt_bias")?;
+                gemm_nt_f32_bias(a_mk, b_nk, c, bias)
+            }
+            Self::RelaxedF32 => gemm_nt_f32_relaxed_bias(a_mk, b_nk, c, bias),
+            Self::Bf16 => gemm_nt_bf16_bias(a_mk, b_nk, c, bias, false),
         }
     }
 
@@ -1517,11 +1537,15 @@ impl GemmOperands {
     /// overwriting it, in the GEMM itself (no temporary, no second pass).
     /// Exact f32 accumulates the products into `C` as it goes, so the sum is
     /// rounded in a different order from `C + (A @ B)` and the bits differ;
-    /// bf16 operands add the f32 product to `C` once, as `C + (A @ B)` does.
+    /// bf16 and relaxed f32 add the f32 product to `C` once, as `C + (A @ B)`
+    /// does.
     pub fn nn_acc(self, a: &Tensor, b: &Tensor, c: &Tensor) -> Result<(), String> {
         const WHAT: &str = "GemmOperands::nn_acc";
         let dims = validate_gemm(a, b, c, Layout::NN, self == Self::Bf16, WHAT)?;
         self.accum_lane(a, c, WHAT)?;
+        if self == Self::RelaxedF32 {
+            return nn_accum_relaxed_f32(a, b, c, dims);
+        }
         nn_accum(a, b, c, dims, self == Self::Bf16)
     }
 
@@ -1531,6 +1555,11 @@ impl GemmOperands {
         const WHAT: &str = "GemmOperands::tn_acc";
         let dims = validate_gemm(a_km, b_kn, c, Layout::TN, self == Self::Bf16, WHAT)?;
         self.accum_lane(a_km, c, WHAT)?;
+        if self == Self::RelaxedF32 {
+            let rt = a_km.runtime();
+            let pipeline = rt.pipeline("matmul2d_tensorops_tn_accum_f32_relaxed")?;
+            return dispatch_tensorops_accum(rt, &pipeline, a_km, b_kn, c, dims.0, dims.1, dims.2, TILE_COOP_ACCUM);
+        }
         tn_accum(a_km, b_kn, c, dims, self == Self::Bf16)
     }
 
@@ -1540,10 +1569,15 @@ impl GemmOperands {
         const WHAT: &str = "GemmOperands::nt_acc";
         let dims = validate_gemm(a_mk, b_nk, c, Layout::NT, self == Self::Bf16, WHAT)?;
         self.accum_lane(a_mk, c, WHAT)?;
+        if self == Self::RelaxedF32 {
+            let rt = a_mk.runtime();
+            let pipeline = rt.pipeline("matmul2d_tensorops_nt_accum_f32_relaxed")?;
+            return dispatch_tensorops_accum(rt, &pipeline, a_mk, b_nk, c, dims.0, dims.1, dims.2, TILE_COOP_ACCUM);
+        }
         nt_accum(a_mk, b_nk, c, dims, self == Self::Bf16)
     }
 
-    /// The accumulate kernels are TensorOps kernels on either lane.
+    /// The accumulate kernels are TensorOps kernels on every lane.
     fn accum_lane(self, a: &Tensor, c: &Tensor, what: &str) -> Result<(), String> {
         let rt = a.runtime();
         match self {
@@ -1554,6 +1588,7 @@ impl GemmOperands {
                 }
                 Ok(())
             }
+            Self::RelaxedF32 => check_relaxed_f32_lane(rt, what),
             Self::Bf16 => check_bf16_lane(rt, c, what),
         }
     }
@@ -1562,12 +1597,13 @@ impl GemmOperands {
     /// and a `B [k, n]` of dtype `b`, at allocated sizes
     /// ([`GpuRuntime::allocated_bytes_for`]): a bf16 copy of each f32 operand
     /// under [`Self::Bf16`] (a bf16 `B`, such as a bf16-stored weight, is
-    /// used as it is), nothing under [`Self::ExactF32`]. Like every
-    /// temporary, they stay allocated until the next waited commit.
+    /// used as it is), nothing under [`Self::ExactF32`] or
+    /// [`Self::RelaxedF32`]. Like every temporary, they stay allocated until
+    /// the next waited commit.
     #[allow(dead_code)]
     pub(crate) fn nn_scratch_bytes(self, m: usize, n: usize, k: usize, b: DType) -> u64 {
         match self {
-            Self::ExactF32 => 0,
+            Self::ExactF32 | Self::RelaxedF32 => 0,
             Self::Bf16 => bf16_copies(m.saturating_mul(k), narrowed(k.saturating_mul(n), b)),
         }
     }
@@ -1589,6 +1625,7 @@ impl GemmOperands {
                 };
                 bf16_copies(k.saturating_mul(m), k.saturating_mul(n)).saturating_add(split)
             }
+            Self::RelaxedF32 => 0,
             Self::ExactF32 if !(USE_TN_NT_DESCRIPTORS && has_tensorops) => f32_temp(m.saturating_mul(k)),
             Self::ExactF32 => tn_par_k_tile(m, n, k).map_or(0, |k_tile| {
                 // Each partition's slice is padded to 16 bytes.
@@ -1605,6 +1642,7 @@ impl GemmOperands {
     pub(crate) fn nt_scratch_bytes(self, has_tensorops: bool, m: usize, n: usize, k: usize, b: DType) -> u64 {
         match self {
             Self::Bf16 => bf16_copies(m.saturating_mul(k), narrowed(n.saturating_mul(k), b)),
+            Self::RelaxedF32 => 0,
             Self::ExactF32 if !(USE_TN_NT_DESCRIPTORS && has_tensorops) => f32_temp(k.saturating_mul(n)),
             Self::ExactF32 => 0,
         }
@@ -1636,6 +1674,66 @@ fn narrowed(n: usize, dtype: DType) -> usize {
 #[allow(dead_code)]
 fn f32_temp(n: usize) -> u64 {
     GpuRuntime::allocated_bytes_for(n.saturating_mul(4), BufferKind::Cold)
+}
+
+/// The relaxed-f32 lane's precondition: TensorOps.
+fn check_relaxed_f32_lane(rt: &GpuRuntime, what: &str) -> Result<(), String> {
+    if !rt.has_tensorops() {
+        return Err(format!(
+            "{what}: relaxed f32 GEMM needs TensorOps, which this device lacks"
+        ));
+    }
+    Ok(())
+}
+
+/// `C[M,N] = A[M,K] @ B[K,N]` with relaxed-precision f32 products (`RELAXED=true`)
+/// on the 4-simdgroup cooperative TensorOps kernels, selected per call without
+/// toggling [`GpuRuntime::set_relaxed_precision`].
+pub fn gemm_f32_relaxed(a: &Tensor, b: &Tensor, c: &Tensor) -> Result<(), String> {
+    const ENTRY: &str = "gemm_f32_relaxed";
+    let (m, n, k) = validate_gemm(a, b, c, Layout::NN, false, ENTRY)?;
+    let rt = a.runtime();
+    check_relaxed_f32_lane(rt, ENTRY)?;
+    let (kernel, geom) = nn_coop_kernel(m, n, k, CoopElem::RelaxedF32);
+    let pipeline = rt.pipeline(kernel)?;
+    dispatch_tensorops_nn_coop(rt, &pipeline, a, b, c, m, n, k, geom)
+}
+
+/// `C[M,N] = A[K,M]^T @ B[K,N]` (TN) with relaxed-precision f32 products
+/// (`RELAXED=true`) on the 4-simdgroup cooperative TensorOps kernel.
+pub fn gemm_tn_f32_relaxed(a_km: &Tensor, b_kn: &Tensor, c: &Tensor) -> Result<(), String> {
+    const ENTRY: &str = "gemm_tn_f32_relaxed";
+    let (m, n, k) = validate_gemm(a_km, b_kn, c, Layout::TN, false, ENTRY)?;
+    let rt = a_km.runtime();
+    check_relaxed_f32_lane(rt, ENTRY)?;
+    let pipeline = rt.pipeline("matmul2d_tensorops_tn_f32_relaxed")?;
+    dispatch_tensorops_nn_coop(rt, &pipeline, a_km, b_kn, c, m, n, k, TILE_COOP_TN_NT)
+}
+
+/// `C[M,N] = A[M,K] @ B[N,K]^T` (NT) with relaxed-precision f32 products
+/// (`RELAXED=true`) on the 4-simdgroup cooperative TensorOps kernel.
+pub fn gemm_nt_f32_relaxed(a_mk: &Tensor, b_nk: &Tensor, c: &Tensor) -> Result<(), String> {
+    const ENTRY: &str = "gemm_nt_f32_relaxed";
+    let (m, n, k) = validate_gemm(a_mk, b_nk, c, Layout::NT, false, ENTRY)?;
+    let rt = a_mk.runtime();
+    check_relaxed_f32_lane(rt, ENTRY)?;
+    let pipeline = rt.pipeline("matmul2d_tensorops_nt_f32_relaxed")?;
+    dispatch_tensorops_nn_coop(rt, &pipeline, a_mk, b_nk, c, m, n, k, TILE_COOP_TN_NT)
+}
+
+/// `C += A[M,K] @ B[K,N]` for [`GemmOperands::RelaxedF32`] via the cooperative
+/// relaxed-f32 epilogue kernel (`beta = 1`), without toggling global
+/// `relaxed_precision`.
+fn nn_accum_relaxed_f32(a: &Tensor, b: &Tensor, c: &Tensor, (m, n, k): (usize, usize, usize)) -> Result<(), String> {
+    let rt = a.runtime();
+    let chosen = epi_tile_auto(m, n, CoopElem::RelaxedF32);
+    let (kernel, tile) = epi_kernel(CoopElem::RelaxedF32, chosen)?;
+    let pipeline = rt.pipeline(kernel)?;
+    let epi = Epilogue {
+        beta: 1.0,
+        ..Epilogue::default()
+    };
+    dispatch_tensorops_epi(rt, &pipeline, a, b, c, m, n, k, tile, epi)
 }
 
 /// The bf16 lane's preconditions: TensorOps, and an f32 destination.
@@ -2542,15 +2640,63 @@ pub fn gemm_nt_f16_bias(a_mk: &Tensor, b_nk: &Tensor, c: &Tensor, bias: &Tensor)
     let b_h = ensure_f16(b_nk)?;
     let pipeline = rt.pipeline("matmul2d_tensorops_nt_f16_f32_bias")?;
     let tile = TILE_COOP_TN_NT;
+    dispatch_nt_bias(rt, &pipeline, &a_h, &b_h, c, bias, m, n, k, false, tile)
+}
+
+/// Validate a per-column f32 `bias` for an NT-bias GEMM (`bias[N]`, 16-byte
+/// aligned, same runtime as `rt`, disjoint from `c`).
+fn validate_nt_bias(
+    rt: &std::sync::Arc<GpuRuntime>,
+    c: &Tensor,
+    bias: &Tensor,
+    n: usize,
+    entry: &str,
+) -> Result<(), String> {
+    bias.validate()?;
+    if bias.dtype != DType::F32 {
+        return Err(format!("{entry}: bias must be f32, got {:?}", bias.dtype));
+    }
+    if !std::sync::Arc::ptr_eq(rt, bias.runtime()) {
+        return Err(format!("{entry}: bias belongs to a different runtime"));
+    }
+    if bias.numel() != n {
+        return Err(format!(
+            "{entry}: bias is per-column and must hold exactly N = {n} elements, got {}",
+            bias.numel()
+        ));
+    }
+    require_view_alignment(bias, entry, "bias")?;
+    if bias.overlaps(c) {
+        return Err(format!("{entry}: bias must not overlap the output"));
+    }
+    Ok(())
+}
+
+/// Encode one cooperative NT-bias GEMM dispatch (`NT_COOP_EPI_KERNEL` /
+/// `NT_COOP_RELAXED_EPI_KERNEL`).
+#[allow(clippy::too_many_arguments)]
+fn dispatch_nt_bias(
+    rt: &GpuRuntime,
+    pipeline: &ProtocolObject<dyn MTLComputePipelineState>,
+    a: &Tensor,
+    b: &Tensor,
+    c: &Tensor,
+    bias: &Tensor,
+    m: usize,
+    n: usize,
+    k: usize,
+    round_bf16: bool,
+    tile: TileGeom,
+) -> Result<(), String> {
     let tiles_n = n.div_ceil(tile.sn);
     let tiles_m = m.div_ceil(tile.sm);
     let tg = morton_tg_count(tiles_n, tiles_m);
-    let tpt = threads_per_tg(&pipeline, tile);
-    crate::dispatch::check_threadgroup_limit(rt, &pipeline, tpt)?;
+    let tpt = threads_per_tg(pipeline, tile);
+    crate::dispatch::check_threadgroup_limit(rt, pipeline, tpt)?;
     rt.with_binder(|bnd| {
-        bnd.set_pipeline(&pipeline);
-        bnd.bind_tensor(&a_h, 0);
-        bnd.bind_tensor(&b_h, 1);
+        bnd.set_pipeline(pipeline);
+        bnd.bind_tensor(a, 0);
+        bnd.bind_tensor(b, 1);
         bnd.bind_tensor(c, 2);
         bnd.bind_u32(m as u32, 3);
         bnd.bind_u32(n as u32, 4);
@@ -2558,7 +2704,7 @@ pub fn gemm_nt_f16_bias(a_mk: &Tensor, b_nk: &Tensor, c: &Tensor, bias: &Tensor)
         bnd.bind_u32(tiles_n as u32, 6);
         bnd.bind_u32(tiles_m as u32, 7);
         bnd.bind_tensor(bias, 8);
-        bnd.bind_u32(0u32, 9);
+        bnd.bind_u32(u32::from(round_bf16), 9);
         bnd.dispatch(mtl_size(tg, 1, 1), mtl_size(tpt, 1, 1));
         Ok(())
     })
@@ -2584,45 +2730,27 @@ pub fn gemm_nt_f32_bias(a_mk: &Tensor, b_nk: &Tensor, c: &Tensor, bias: &Tensor)
             "{ENTRY}: exact-f32 NT bias needs TensorOps, which this device lacks"
         ));
     }
-    bias.validate()?;
-    if bias.dtype != DType::F32 {
-        return Err(format!("{ENTRY}: bias must be f32, got {:?}", bias.dtype));
-    }
-    if !std::sync::Arc::ptr_eq(rt, bias.runtime()) {
-        return Err(format!("{ENTRY}: bias belongs to a different runtime"));
-    }
-    if bias.numel() != n {
-        return Err(format!(
-            "{ENTRY}: bias is per-column and must hold exactly N = {n} elements, got {}",
-            bias.numel()
-        ));
-    }
-    require_view_alignment(bias, ENTRY, "bias")?;
-    if bias.overlaps(c) {
-        return Err(format!("{ENTRY}: bias must not overlap the output"));
-    }
+    validate_nt_bias(rt, c, bias, n, ENTRY)?;
     let (kernel, tile) = exact_f32_nt_bias_kernel(exact_f32_coop_narrow(n));
     let pipeline = rt.pipeline(kernel)?;
-    let tiles_n = n.div_ceil(tile.sn);
-    let tiles_m = m.div_ceil(tile.sm);
-    let tg = morton_tg_count(tiles_n, tiles_m);
-    let tpt = threads_per_tg(&pipeline, tile);
-    crate::dispatch::check_threadgroup_limit(rt, &pipeline, tpt)?;
-    rt.with_binder(|bnd| {
-        bnd.set_pipeline(&pipeline);
-        bnd.bind_tensor(a_mk, 0);
-        bnd.bind_tensor(b_nk, 1);
-        bnd.bind_tensor(c, 2);
-        bnd.bind_u32(m as u32, 3);
-        bnd.bind_u32(n as u32, 4);
-        bnd.bind_u32(k as u32, 5);
-        bnd.bind_u32(tiles_n as u32, 6);
-        bnd.bind_u32(tiles_m as u32, 7);
-        bnd.bind_tensor(bias, 8);
-        bnd.bind_u32(0u32, 9);
-        bnd.dispatch(mtl_size(tg, 1, 1), mtl_size(tpt, 1, 1));
-        Ok(())
-    })
+    dispatch_nt_bias(rt, &pipeline, a_mk, b_nk, c, bias, m, n, k, false, tile)
+}
+
+/// `C[M,N] = A[M,K] @ B[N,K]^T + bias[N]` in one dispatch with relaxed-precision
+/// f32 products (`RELAXED=true`) and strict f32 bias addition (`STRICT=true`)
+/// in the cooperative register epilogue (`matmul2d_tensorops_nt_f32_relaxed_bias`).
+///
+/// Selected per call without toggling [`GpuRuntime::set_relaxed_precision`].
+/// `bias` is f32 with exactly N elements, 16-byte aligned, on the same runtime,
+/// and disjoint from `c`. Requires TensorOps.
+pub fn gemm_nt_f32_relaxed_bias(a_mk: &Tensor, b_nk: &Tensor, c: &Tensor, bias: &Tensor) -> Result<(), String> {
+    const ENTRY: &str = "gemm_nt_f32_relaxed_bias";
+    let (m, n, k) = validate_gemm(a_mk, b_nk, c, Layout::NT, false, ENTRY)?;
+    let rt = a_mk.runtime();
+    check_relaxed_f32_lane(rt, ENTRY)?;
+    validate_nt_bias(rt, c, bias, n, ENTRY)?;
+    let pipeline = rt.pipeline("matmul2d_tensorops_nt_f32_relaxed_bias")?;
+    dispatch_nt_bias(rt, &pipeline, a_mk, b_nk, c, bias, m, n, k, false, TILE_COOP_TN_NT)
 }
 
 /// `C += A[K,M]^T @ B[K,N]` on the accumulate kernels, C not zeroed: bf16

@@ -527,7 +527,7 @@ fn a_mixed_call_gives_each_item_its_own_embedding() {
             let mut failures = Vec::new();
             match operands {
                 GemmOperands::ExactF32 => check_embeddings("mixed call", &names, &out.embeddings, dim, &mut failures),
-                GemmOperands::Bf16 => {
+                GemmOperands::RelaxedF32 | GemmOperands::Bf16 => {
                     for (k, name) in names.iter().enumerate() {
                         let want = npy_f32(&format!("{name}emb_f32.npy"));
                         let cos = cosine(&out.embeddings[k * dim..(k + 1) * dim], &want);

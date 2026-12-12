@@ -1141,6 +1141,15 @@ impl EmbedGemma2VisionModel {
     ) -> Result<Self, String> {
         let proj = match operands {
             GemmOperands::ExactF32 => Precision::F32,
+            GemmOperands::RelaxedF32 => {
+                if !rt.has_tensorops() {
+                    return Err(
+                        "EmbedGemma2VisionModel::load_with: relaxed-f32 operands need TensorOps, which this device lacks"
+                            .into(),
+                    );
+                }
+                Precision::F32
+            }
             GemmOperands::Bf16 => {
                 if !rt.has_tensorops() {
                     return Err(
@@ -1518,7 +1527,7 @@ impl EmbedGemma2VisionModel {
         }
         let pooled_rows = offsets.len() - 1;
         let pix = match self.operands {
-            GemmOperands::ExactF32 => {
+            GemmOperands::ExactF32 | GemmOperands::RelaxedF32 => {
                 Tensor::from_buffer(rt, rt.alloc_buffer_from_u32(&pix)?, &[rows, pd], DType::F32, 0)?
             }
             // The patch GEMM's operand is bf16: round the scaled pixels as the

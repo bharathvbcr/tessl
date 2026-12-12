@@ -63,7 +63,7 @@ use std::sync::Arc;
 
 use objc2_metal::{MTLResource, MTLStorageMode};
 
-use crate::dispatch::{dispatch_1d, set_gpu_buf, set_u32};
+use crate::dispatch::{dispatch_1d, set_gpu_buf, set_gpu_buf_offset, set_u32};
 use crate::nn::{require, require_disjoint_writes, QuantShape};
 use crate::runtime::GpuRuntime;
 use crate::tensor::GpuBuffer;
@@ -147,6 +147,7 @@ fn plan(
     bank: &DequantAffineBank<'_>,
     out: &GpuBuffer,
     fault: &GpuBuffer,
+    fault_byte_offset: usize,
     shape: &QuantShape,
 ) -> Result<Plan, String> {
     let entry = bits.entry();
@@ -178,6 +179,20 @@ fn plan(
     require::<u16>(rt, bank.biases, groups, format_args!("{entry} biases"))?;
     require::<u16>(rt, out, elems, format_args!("{entry} out"))?;
     require::<u32>(rt, fault, 1, format_args!("{entry} fault"))?;
+    if !fault_byte_offset.is_multiple_of(4) {
+        return Err(format!(
+            "{entry} fault: byte offset {fault_byte_offset} is not 4-byte aligned for a u32 fault word"
+        ));
+    }
+    let fault_end = fault_byte_offset
+        .checked_add(4)
+        .ok_or_else(|| format!("{entry} fault: byte offset {fault_byte_offset} overflows usize"))?;
+    if fault_end > fault.nbytes() {
+        return Err(format!(
+            "{entry} fault: word at byte range {fault_byte_offset}..{fault_end} exceeds buffer length {}",
+            fault.nbytes()
+        ));
+    }
     // `check_dequant_affine_fault` reads this word on the host, so storage the CPU
     // cannot map is refused here, not after the dispatch has been encoded.
     let mode = fault.metal().storageMode();
@@ -210,7 +225,20 @@ pub fn validate_dequant_affine_bf16(
     fault: &GpuBuffer,
     shape: QuantShape,
 ) -> Result<(), String> {
-    plan(rt, bits, &bank, out, fault, &shape).map(|_| ())
+    validate_dequant_affine_bf16_at_offset(rt, bits, bank, out, fault, 0, shape)
+}
+
+/// Check everything [`dequant_affine_bf16_at_offset`] checks, without encoding.
+pub fn validate_dequant_affine_bf16_at_offset(
+    rt: &GpuRuntime,
+    bits: AffineBits,
+    bank: DequantAffineBank<'_>,
+    out: &GpuBuffer,
+    fault: &GpuBuffer,
+    fault_byte_offset: usize,
+    shape: QuantShape,
+) -> Result<(), String> {
+    plan(rt, bits, &bank, out, fault, fault_byte_offset, &shape).map(|_| ())
 }
 
 /// Dequantise `bank` (`shape`, `bits`-bit codes) into the bf16 matrix `out`,
@@ -245,7 +273,27 @@ pub fn dequant_affine_bf16(
     fault: &GpuBuffer,
     shape: QuantShape,
 ) -> Result<(), String> {
-    let p = plan(rt, bits, &bank, out, fault, &shape)?;
+    dequant_affine_bf16_at_offset(rt, bits, bank, out, fault, 0, shape)
+}
+
+/// [`dequant_affine_bf16`] binding the `u32` fault word at `fault_byte_offset`
+/// within `fault`.
+///
+/// `fault_byte_offset` must be 4-byte aligned and `fault_byte_offset + 4` must
+/// not exceed `fault.nbytes()`. Callers that pack many status slots into a
+/// single slab buffer pass the slab and each op's slot byte offset here, and
+/// read the word back with [`check_dequant_affine_fault_at_offset`] (or their
+/// own slab scan after [`GpuRuntime::synchronize`]).
+pub fn dequant_affine_bf16_at_offset(
+    rt: &Arc<GpuRuntime>,
+    bits: AffineBits,
+    bank: DequantAffineBank<'_>,
+    out: &GpuBuffer,
+    fault: &GpuBuffer,
+    fault_byte_offset: usize,
+    shape: QuantShape,
+) -> Result<(), String> {
+    let p = plan(rt, bits, &bank, out, fault, fault_byte_offset, &shape)?;
     if p.words == 0 {
         return Ok(());
     }
@@ -255,7 +303,7 @@ pub fn dequant_affine_bf16(
         set_gpu_buf(bnd, bank.scales, 1);
         set_gpu_buf(bnd, bank.biases, 2);
         set_gpu_buf(bnd, out, 3);
-        set_gpu_buf(bnd, fault, 4);
+        set_gpu_buf_offset(bnd, fault, fault_byte_offset, 4);
         set_u32(bnd, p.words as u32, 5);
         set_u32(bnd, p.group_shift, 6);
     })
@@ -315,15 +363,42 @@ impl std::error::Error for DequantAffineFault {}
 /// work. Call it at a point where the caller has already called
 /// [`GpuRuntime::synchronize`] (see the protocol on [`dequant_affine_bf16`]).
 pub fn check_dequant_affine_fault(fault: &GpuBuffer) -> Result<(), DequantAffineFault> {
-    if fault.nbytes() < 4 {
+    check_dequant_affine_fault_at_offset(fault, 0)
+}
+
+/// [`check_dequant_affine_fault`] for a fault word at `fault_byte_offset`
+/// within `fault` (the offset passed to [`dequant_affine_bf16_at_offset`]).
+pub fn check_dequant_affine_fault_at_offset(
+    fault: &GpuBuffer,
+    fault_byte_offset: usize,
+) -> Result<(), DequantAffineFault> {
+    if !fault_byte_offset.is_multiple_of(4) {
         return Err(DequantAffineFault::Unread {
-            why: format!("the fault buffer is {} bytes, a u32 needs 4", fault.nbytes()),
+            why: format!("the fault byte offset {fault_byte_offset} is not 4-byte aligned"),
+        });
+    }
+    let end = fault_byte_offset
+        .checked_add(4)
+        .ok_or_else(|| DequantAffineFault::Unread {
+            why: format!("the fault byte offset {fault_byte_offset} overflows usize"),
+        })?;
+    if end > fault.nbytes() {
+        return Err(DequantAffineFault::Unread {
+            why: format!(
+                "the fault word at {fault_byte_offset}..{end} exceeds the buffer length of {} bytes",
+                fault.nbytes()
+            ),
         });
     }
     let mapping = fault
         .try_contents_u8()
         .map_err(|why| DequantAffineFault::Unread { why })?;
-    let word = u32::from_ne_bytes([mapping[0], mapping[1], mapping[2], mapping[3]]);
+    let word = u32::from_ne_bytes([
+        mapping[fault_byte_offset],
+        mapping[fault_byte_offset + 1],
+        mapping[fault_byte_offset + 2],
+        mapping[fault_byte_offset + 3],
+    ]);
     if word == 0 {
         Ok(())
     } else {

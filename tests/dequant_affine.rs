@@ -33,8 +33,10 @@ use common::{with_gpu, with_two_gpus};
 use std::path::Path;
 use std::sync::Arc;
 use tessl::dequant::{
-    check_dequant_affine_fault, dequant_affine_bf16, dequant_affine_q4_bf16, dequant_affine_q8_bf16,
-    validate_dequant_affine_bf16, AffineBits, DequantAffineBank, DequantAffineFault, DEQUANT_AFFINE_GROUP_SIZES,
+    check_dequant_affine_fault, check_dequant_affine_fault_at_offset, dequant_affine_bf16,
+    dequant_affine_bf16_at_offset, dequant_affine_q4_bf16, dequant_affine_q8_bf16, validate_dequant_affine_bf16,
+    validate_dequant_affine_bf16_at_offset, AffineBits, DequantAffineBank, DequantAffineFault,
+    DEQUANT_AFFINE_GROUP_SIZES,
 };
 use tessl::nn::QuantShape;
 use tessl::tensor::{bf16_bits_to_f32, f32_to_bf16_bits, f32_to_bf16_bits_gpu, GpuBuffer};
@@ -1427,6 +1429,93 @@ fn check_reads_every_byte_of_the_word_at_every_buffer_length() {
                 Err(DequantAffineFault::Raised { word: 1 }),
                 "len {n}: faulting run"
             );
+        }
+    });
+}
+
+#[test]
+fn fault_word_at_offset_isolates_slots_and_refuses_bad_offsets() {
+    with_gpu(|rt| {
+        let mut rng = Rng(0x0ff5e7);
+        let slab = rt.alloc_buffer(256).expect("slab");
+        slab.try_zero().expect("zero slab");
+
+        let clean = Case::random(&mut rng, 8, 3, 64, 64);
+        let bad = overflowing(&mut rng, 8);
+        let clean_bufs = Buffers::upload(rt, &clean);
+        let bad_bufs = Buffers::upload(rt, &bad);
+        let out_clean = rt.alloc_buffer(clean.rows * clean.cols * 2).expect("out clean");
+        let out_bad = rt.alloc_buffer(bad.rows * bad.cols * 2).expect("out bad");
+
+        // Unaligned and out-of-bounds offsets are refused before encoding.
+        assert!(validate_dequant_affine_bf16_at_offset(
+            rt,
+            AffineBits::Q8,
+            clean_bufs.bank(),
+            &out_clean,
+            &slab,
+            2,
+            clean.shape(),
+        )
+        .is_err());
+        assert!(validate_dequant_affine_bf16_at_offset(
+            rt,
+            AffineBits::Q8,
+            clean_bufs.bank(),
+            &out_clean,
+            &slab,
+            256,
+            clean.shape(),
+        )
+        .is_err());
+        assert!(matches!(
+            check_dequant_affine_fault_at_offset(&slab, 2),
+            Err(DequantAffineFault::Unread { .. })
+        ));
+        assert!(matches!(
+            check_dequant_affine_fault_at_offset(&slab, 256),
+            Err(DequantAffineFault::Unread { .. })
+        ));
+
+        // Slot 0 (offset 4) clean, slot 1 (offset 36) faulting, slot 2 (offset 68) clean.
+        dequant_affine_bf16_at_offset(
+            rt,
+            AffineBits::Q8,
+            clean_bufs.bank(),
+            &out_clean,
+            &slab,
+            4,
+            clean.shape(),
+        )
+        .expect("slot 0");
+        dequant_affine_bf16_at_offset(rt, AffineBits::Q8, bad_bufs.bank(), &out_bad, &slab, 36, bad.shape())
+            .expect("slot 1");
+        dequant_affine_bf16_at_offset(
+            rt,
+            AffineBits::Q8,
+            clean_bufs.bank(),
+            &out_clean,
+            &slab,
+            68,
+            clean.shape(),
+        )
+        .expect("slot 2");
+        rt.synchronize().expect("sync");
+
+        assert_eq!(check_dequant_affine_fault_at_offset(&slab, 4), Ok(()));
+        assert_eq!(
+            check_dequant_affine_fault_at_offset(&slab, 36),
+            Err(DequantAffineFault::Raised { word: 1 })
+        );
+        assert_eq!(check_dequant_affine_fault_at_offset(&slab, 68), Ok(()));
+        // Neighboring words inside the same slab are untouched.
+        let words = slab.read_u32();
+        for (idx, &w) in words.iter().enumerate() {
+            if idx == 9 {
+                assert_eq!(w, 1, "word 9 (byte offset 36) should be raised");
+            } else {
+                assert_eq!(w, 0, "word {idx} should stay zero");
+            }
         }
     });
 }

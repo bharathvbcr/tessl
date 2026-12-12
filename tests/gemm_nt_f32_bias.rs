@@ -21,6 +21,10 @@ fn read(rt: &Arc<GpuRuntime>, t: &Tensor) -> Vec<f32> {
 
 fn check(shape: (usize, usize, usize)) {
     with_gpu(|rt| {
+        // The cooperative exact-f32 kernels are TensorOps-only.
+        if !rt.has_tensorops() {
+            return;
+        }
         rt.set_relaxed_precision(false);
         let (m, n, k) = shape;
         let mut a_h = random_f32(m * k, 0xd11 ^ (m * 31 + k) as u64);
@@ -102,6 +106,11 @@ fn exact_f32_nt_bias_matches_separate_passes_bit_for_bit() {
 #[test]
 fn refuses_invalid_operands_and_bias() {
     with_gpu(|rt| {
+        // Without TensorOps every call is refused for that reason first, so the
+        // bias and operand messages below cannot be reached.
+        if !rt.has_tensorops() {
+            return;
+        }
         let (m, n, k) = (64, 64, 64);
         let a = tensor_f32(rt, &[m, k], &random_f32(m * k, 1));
         let b = tensor_f32(rt, &[n, k], &random_f32(n * k, 2));

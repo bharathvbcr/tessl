@@ -338,6 +338,16 @@ fn allow_fast_math(src: &Path) -> bool {
         "qwen35_mlp.metal",
         "mlp_silu.metal",
         "mlp_gelu_tanh.metal",
+        // Bit-parity partners, not throughput entries. The shared-prefix
+        // attention in `qwen35_attn.metal` must equal the fast
+        // `flash_attn_rows`/`flash_attn_decode` bit for bit
+        // (tests/qwen35_kernels.rs attn_prefix_*), and `qwen35_rms_norm_bwd_f32`
+        // in `qwen35_bwd.metal` must rebuild the forward rstd of
+        // `rms_norm_f32` (tests/qwen35_rstd_parity.rs). Under safe math its
+        // `precise::rsqrt` stops matching; `rms_norm.metal` itself stays safe
+        // because the fused EmbeddingGemma2 norms are held to it bit for bit.
+        "qwen35_attn.metal",
+        "qwen35_bwd.metal",
     ];
     src.file_name()
         .and_then(|name| name.to_str())
@@ -568,7 +578,14 @@ fn metal_args(sdk: &str, src: &Path, metal_std: &str, werror: bool) -> Vec<Strin
     .iter()
     .map(|s| s.to_string())
     .collect();
-    args.push(format!("-fmetal-math-mode={}", metal_math_mode(src)));
+    args.push(
+        if allow_fast_math(src) {
+            "-fmetal-math-mode=fast"
+        } else {
+            "-fmetal-math-mode=safe"
+        }
+        .into(),
+    );
     if disable_fp_contract(src) {
         args.push("-ffp-contract=off".into());
     }

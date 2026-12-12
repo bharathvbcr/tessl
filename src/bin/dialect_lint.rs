@@ -45,7 +45,11 @@ const NEW: [&str; 4] = ["qwen35_gdn", "qwen35_attn", "qwen35_mlp", "qwen35_score
 
 /// Constructs the Qwen3.5 kernels introduce, each checked against the Metal
 /// Shading Language specification when it was added.
-const REVIEWED: [(&str, &str); 2] = [
+const REVIEWED: [(&str, &str); 3] = [
+    (
+        "cast (device ushort *)",
+        "MSL device pointer cast to store bf16 quiet-NaN bits without fast-math folding",
+    ),
     ("log", "MSL math function (fast variant under the default fast math)"),
     (
         "mem_flags::mem_device",

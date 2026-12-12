@@ -1241,6 +1241,14 @@ GDN_SIMD_KERNEL(qwen35_gdn_recurrent_simd_pre_l8_vec, 8u, true, true)
 ///
 /// Launch whole simdgroups; the host dispatches `ceil(rows*H / per_tg)` groups.
 
+static inline void gated_rms_store_qnan(device float *orow, uint d) {
+    ((device uint *)orow)[d] = 0x7fc00000u;
+}
+
+static inline void gated_rms_store_qnan(device bfloat *orow, uint d) {
+    ((device ushort *)orow)[d] = 0x7fc0u;
+}
+
 /// Shared body of the two gated-norm kernels; `OutT` is the store type only.
 template <typename OutT>
 inline void gated_rms_norm_row(
@@ -1256,9 +1264,17 @@ inline void gated_rms_norm_row(
     for (uint d = lane; d < D; d += 32u) {
         ss += xr[d] * xr[d];
     }
+    const float denom = simd_sum(ss) / (float)D + eps;
+    if (!isfinite(denom)) {
+        // NaN as integer bits so Metal fast-math cannot fold the store away.
+        for (uint d = lane; d < D; d += 32u) {
+            gated_rms_store_qnan(orow, d);
+        }
+        return;
+    }
     // `precise::`: `qwen35_gated_rms_norm_bwd_f32` rebuilds this `rstd` with
     // `precise::rsqrt`, and training needs both to be the same bits.
-    const float inv = precise::rsqrt(simd_sum(ss) / (float)D + eps);
+    const float inv = precise::rsqrt(denom);
     for (uint d = lane; d < D; d += 32u) {
         orow[d] = (OutT)(w[d] * (xr[d] * inv) * tessl_silu(zr[d]));
     }

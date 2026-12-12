@@ -57,10 +57,16 @@ static inline float bert_log1p(float x) {
 /// A macro rather than a function so the three kernels can each say what an
 /// element is (a gather sum, a fused residual, a plain read) without a
 /// function-pointer or a temporary row.
-#define BERT_ROW_STATS(VALUE, D, EPS, MEAN, INV)                              \
+///
+/// `BAD` is set when `mean`, `var`, or `var + eps` is non-finite (e.g. finite
+/// inputs above ~1.85e19 whose squared deviations overflow f32), so callers
+/// write quiet NaN bits (`0x7fc00000u`) instead of letting `rsqrt(+inf) == 0`
+/// silently collapse the row to `bias`.
+#define BERT_ROW_STATS(VALUE, D, EPS, MEAN, INV, BAD)                         \
     threadgroup float scratch[2u * REDUCE_MAX_SIMDGROUPS];                    \
     float MEAN;                                                               \
     float INV;                                                                \
+    bool BAD;                                                                 \
     {                                                                         \
         float s = 0.0f;                                                       \
         for (ulong d = lid; d < (ulong)(D); d += tptg) { s += (VALUE(d)); }   \
@@ -74,7 +80,9 @@ static inline float bert_log1p(float x) {
         const float var = precise::divide(                                    \
             reduce_row_add(q, scratch + REDUCE_MAX_SIMDGROUPS, sgid, lane, tptg), \
             (float)(D));                                                      \
-        INV = precise::rsqrt(var + (EPS));                                    \
+        const float var_eps = var + (EPS);                                    \
+        BAD = !isfinite(MEAN) || !isfinite(var) || !isfinite(var_eps);        \
+        INV = BAD ? 0.0f : precise::rsqrt(var_eps);                           \
     }
 
 /// out[r] = LayerNorm(word[ids[r]] + pos[r % seq] + type_row) * w + b.
@@ -109,13 +117,14 @@ kernel void bert_embed_layer_norm_f32(
     device const float *pr = pos + (ulong)(row % seq) * dim;
     device float *o = out + (ulong)row * dim;
 #define BERT_EMBED_VALUE(d) (wr[(d)] + pr[(d)] + type_row[(d)])
-    BERT_ROW_STATS(BERT_EMBED_VALUE, dim, eps, mean, inv)
+    BERT_ROW_STATS(BERT_EMBED_VALUE, dim, eps, mean, inv, stats_bad)
     // NaN as bits, not a float: fast math may assume no value is NaN and fold
     // a NaN literal away (qwen35_score.metal stores its NaN the same way).
+    const bool row_bad = bad || stats_bad;
     device uint *ob = (device uint *)o;
     for (ulong d = lid; d < (ulong)dim; d += tptg) {
         const float v = (BERT_EMBED_VALUE(d) - mean) * inv * w[d] + b[d];
-        ob[d] = bad ? 0x7fc00000u : as_type<uint>(v);
+        ob[d] = row_bad ? 0x7fc00000u : as_type<uint>(v);
     }
 #undef BERT_EMBED_VALUE
 }
@@ -143,9 +152,11 @@ kernel void bert_bias_residual_layer_norm_f32(
     device const float *yr = y + (ulong)row * dim;
     device float *rr = resid + (ulong)row * dim;
 #define BERT_RESID_VALUE(d) (yr[(d)] + bias[(d)] + rr[(d)])
-    BERT_ROW_STATS(BERT_RESID_VALUE, dim, eps, mean, inv)
+    BERT_ROW_STATS(BERT_RESID_VALUE, dim, eps, mean, inv, stats_bad)
+    device uint *rb = (device uint *)rr;
     for (ulong d = lid; d < (ulong)dim; d += tptg) {
-        rr[d] = (BERT_RESID_VALUE(d) - mean) * inv * w[d] + b[d];
+        const float v = (BERT_RESID_VALUE(d) - mean) * inv * w[d] + b[d];
+        rb[d] = stats_bad ? 0x7fc00000u : as_type<uint>(v);
     }
 #undef BERT_RESID_VALUE
 }
@@ -169,9 +180,11 @@ kernel void bert_layer_norm_f32(
     device const float *xr = x + (ulong)row * dim;
     device float *o = out + (ulong)row * dim;
 #define BERT_PLAIN_VALUE(d) (xr[(d)])
-    BERT_ROW_STATS(BERT_PLAIN_VALUE, dim, eps, mean, inv)
+    BERT_ROW_STATS(BERT_PLAIN_VALUE, dim, eps, mean, inv, stats_bad)
+    device uint *ob = (device uint *)o;
     for (ulong d = lid; d < (ulong)dim; d += tptg) {
-        o[d] = (BERT_PLAIN_VALUE(d) - mean) * inv * w[d] + b[d];
+        const float v = (BERT_PLAIN_VALUE(d) - mean) * inv * w[d] + b[d];
+        ob[d] = stats_bad ? 0x7fc00000u : as_type<uint>(v);
     }
 #undef BERT_PLAIN_VALUE
 }

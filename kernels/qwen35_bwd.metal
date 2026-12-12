@@ -167,6 +167,7 @@ kernel void qwen35_gated_rms_norm_bwd_f32(
     uint lane [[thread_index_in_simdgroup]])
 {
     threadgroup float sg_acc[GATED_BWD_SG * BWD_MAX_COLS * 32];
+    threadgroup uint sg_bad_flags[GATED_BWD_SG];
     const uint nsg = GATED_BWD_SG;
     const ulong units = (ulong)rows * H;
     const ulong u0 = (ulong)blk * units_per_block;
@@ -176,6 +177,7 @@ kernel void qwen35_gated_rms_norm_bwd_f32(
     for (uint k = 0; k < BWD_MAX_COLS; ++k) {
         acc[k] = 0.0f;
     }
+    bool sg_bad = false;
     for (ulong u = u0 + sg; u < u1; u += nsg) {
         const ulong r = u / H, h = u % H;
         device const float *xr = x + r * ld_x + x_off + h * D;
@@ -187,7 +189,18 @@ kernel void qwen35_gated_rms_norm_bwd_f32(
         for (uint d = lane; d < D; d += 32u) {
             ss += xr[d] * xr[d];
         }
-        const float rstd = precise::rsqrt(simd_sum(ss) / (float)D + eps);
+        const float denom = simd_sum(ss) / (float)D + eps;
+        if (!isfinite(denom)) {
+            device uint *xob = (device uint *)xo;
+            device uint *zob = (device uint *)zo;
+            for (uint d = lane; d < D; d += 32u) {
+                xob[d] = 0x7fc00000u;
+                zob[d] = 0x7fc00000u;
+            }
+            sg_bad = true;
+            continue;
+        }
+        const float rstd = precise::rsqrt(denom);
         float dot = 0.0f;
         for (uint d = lane; d < D; d += 32u) {
             const float xn = xr[d] * rstd;
@@ -210,8 +223,16 @@ kernel void qwen35_gated_rms_norm_bwd_f32(
     for (uint k = 0; k < per; ++k) {
         sg_acc[(sg * per + k) * 32 + lane] = acc[k];
     }
+    if (lane == 0u) {
+        sg_bad_flags[sg] = sg_bad ? 1u : 0u;
+    }
     threadgroup_barrier(mem_flags::mem_threadgroup);
     if (sg == 0) {
+        bool any_bad = false;
+        for (uint g = 0; g < nsg; ++g) {
+            any_bad = any_bad || (sg_bad_flags[g] != 0u);
+        }
+        device uint *dw_part_b = (device uint *)dw_part;
         for (uint k = 0; k < per; ++k) {
             const uint d = lane + 32u * k;
             if (d >= D) continue;
@@ -219,7 +240,7 @@ kernel void qwen35_gated_rms_norm_bwd_f32(
             for (uint g = 0; g < nsg; ++g) {
                 s += sg_acc[(g * per + k) * 32 + lane];
             }
-            dw_part[(ulong)blk * D + d] = s;
+            dw_part_b[(ulong)blk * D + d] = any_bad ? 0x7fc00000u : as_type<uint>(s);
         }
     }
 }

@@ -48,7 +48,9 @@ fn adamw_f32_ref(
         };
         let vi = v[i] * beta2 + (one_minus_beta2 * gi) * gi;
         let denom = vi.sqrt() / bc2_sqrt + eps;
-        w += (-step_size) * (mi / denom);
+        // ojas's CPU AdamW order (ojas-cpu optim.rs): `(-step_size) * m / denom`,
+        // the product before the divide, as the Metal step forms `delta`.
+        w += ((-step_size) * mi) / denom;
         p[i] = w;
         m[i] = mi;
         v[i] = vi;

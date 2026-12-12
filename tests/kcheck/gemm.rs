@@ -555,6 +555,7 @@ fn nt_bias_side(
     (m, n, k): (usize, usize, usize),
     kernel: &str,
     call: impl FnOnce(&Tensor, &Tensor, &Tensor, &Tensor),
+    operand_u: f64,
 ) {
     let case = mats(rt, Layout::Nt, m, n, k, 0xa1, dtype);
     let bias_h = random_f32(n, 0xa2);
@@ -569,7 +570,7 @@ fn nt_bias_side(
     ledger.credit(rt, kernel, &[kernel], || {
         call(&case.a, &case.b, &case.c, &bias);
         sync(rt);
-        check_bound(kernel, &read_c(&case.c), &expect, k, 0.0);
+        check_bound(kernel, &read_c(&case.c), &expect, k, operand_u);
     });
 }
 
@@ -982,6 +983,7 @@ pub fn run(rt: &Arc<GpuRuntime>, ledger: &mut Ledger) {
         |a, b, c, bias| {
             gemm_nt_bf16_bias(a, b, c, bias, false).unwrap();
         },
+        0.0,
     );
 
     // IEEE f16 NT lane: f16-rounded operands make every product exact in f32, so
@@ -1011,16 +1013,7 @@ pub fn run(rt: &Arc<GpuRuntime>, ledger: &mut Ledger) {
             |a, b, c, bias| {
                 gemm_nt_f16_bias(a, b, c, bias).unwrap();
             },
-        );
-        nt_bias_side(
-            rt,
-            ledger,
-            DType::F32,
-            (m, n, k),
-            "matmul2d_tensorops_nt_f32_exact_bias",
-            |a, b, c, bias| {
-                gemm_nt_f32_bias(a, b, c, bias).unwrap();
-            },
+            0.0,
         );
     }
 
@@ -1074,10 +1067,88 @@ pub fn run(rt: &Arc<GpuRuntime>, ledger: &mut Ledger) {
             0.0,
         );
         let nt_bias_name = format!("matmul2d_tensorops_nt_f32_exact_bias{suffix}");
-        nt_bias_side(rt, ledger, DType::F32, (64, n, 32), &nt_bias_name, |a, b, c, bias| {
-            gemm_nt_f32_bias(a, b, c, bias).unwrap();
-        });
+        nt_bias_side(
+            rt,
+            ledger,
+            DType::F32,
+            (64, n, 32),
+            &nt_bias_name,
+            |a, b, c, bias| {
+                gemm_nt_f32_bias(a, b, c, bias).unwrap();
+            },
+            0.0,
+        );
     }
+
+    // Relaxed-f32 TN, NT, accumulate, and NT-bias: per-call selection, no
+    // global relaxed toggle. The products round to bf16-like precision.
+    side(
+        rt,
+        ledger,
+        Layout::Tn,
+        DType::F32,
+        64,
+        64,
+        32,
+        "matmul2d_tensorops_tn_f32_relaxed",
+        |a, b, c| {
+            GemmOperands::RelaxedF32.tn(a, b, c).unwrap();
+        },
+        U_BF16,
+    );
+    side(
+        rt,
+        ledger,
+        Layout::Nt,
+        DType::F32,
+        64,
+        64,
+        32,
+        "matmul2d_tensorops_nt_f32_relaxed",
+        |a, b, c| {
+            GemmOperands::RelaxedF32.nt(a, b, c).unwrap();
+        },
+        U_BF16,
+    );
+    accum_side(
+        rt,
+        ledger,
+        Layout::Tn,
+        DType::F32,
+        64,
+        64,
+        32,
+        "matmul2d_tensorops_tn_accum_f32_relaxed",
+        |a, b, c| {
+            GemmOperands::RelaxedF32.tn_acc(a, b, c).unwrap();
+        },
+        U_BF16,
+    );
+    accum_side(
+        rt,
+        ledger,
+        Layout::Nt,
+        DType::F32,
+        64,
+        64,
+        32,
+        "matmul2d_tensorops_nt_accum_f32_relaxed",
+        |a, b, c| {
+            GemmOperands::RelaxedF32.nt_acc(a, b, c).unwrap();
+        },
+        U_BF16,
+    );
+    nt_bias_side(
+        rt,
+        ledger,
+        DType::F32,
+        (64, 64, 32),
+        "matmul2d_tensorops_nt_f32_relaxed_bias",
+        |a, b, c, bias| {
+            GemmOperands::RelaxedF32.nt_bias(a, b, c, bias).unwrap();
+        },
+        U_BF16,
+    );
 
     rt.set_precision(PrecisionMode::F32);
     rt.set_relaxed_precision(false);

@@ -1,12 +1,26 @@
+[workspace]
+resolver = "2"
+members = [
+    ".",
+    "ojas-metal",
+    "ojas-cluster-metal",
+    "ojas-qwen35-metal",
+]
+exclude = [
+    "numcheck",
+    "ojas-test-support",
+    "go/engine",
+]
+
 [package]
 name = "tessl"
 version = "0.2.0"
 edition = "2021"
 # The floor is 1.100 (owner override, 2026-11-12: both this repository and ojas
 # were raised together; gusset's floor moved to 1.100 as well). It must not sit
-# below ojas's: `ojas-core` and `ojas-io` below are mandatory path dependencies,
-# both inherit `rust-version.workspace = true` from ojas/Cargo.toml, and Cargo
-# refuses to compile a dependency whose rust-version exceeds the toolchain.
+# below ojas's: `ojas-core` and `ojas-io` below are mandatory versioned
+# dependencies declaring rust-version = "1.100", and Cargo refuses to compile a
+# dependency whose rust-version exceeds the toolchain.
 #
 # History: this said 1.82 until 2026-11-01, which was unreachable from the moment
 # the ojas dependency landed (ojas-core alone, compiled standalone at 1.82, gives
@@ -41,9 +55,13 @@ exclude = [
     # The Go binding (go/) is its own module and its own Rust crate (go/engine); a
     # consumer of this crate gets neither from crates.io.
     "go/**",
-    # numcheck is its own unpublished crate. Tests path-depend on it; it is not
-    # part of the tessl package.
+    # numcheck and ojas-test-support are internal unpublished dev crates.
     "numcheck/**",
+    "ojas-test-support/**",
+    # Workspace adapter crates packaged separately.
+    "ojas-metal/**",
+    "ojas-cluster-metal/**",
+    "ojas-qwen35-metal/**",
     # Repo-local Cargo config (the dependency cooldown); not part of the package.
     ".cargo/**",
 ]
@@ -125,8 +143,8 @@ dispatch2 = "0.3"
 # Already the block crate objc2-metal uses for MTL4CommitFeedbackHandler.
 block2 = "0.6"
 libc = "0.2"
-ojas-core = { version = "0.1.0", path = "../ojas/ojas-core" }
-ojas-io = { version = "0.1.0", path = "../ojas/ojas-io" }
+ojas-core = "0.1.0"
+ojas-io = "0.1.0"
 
 [dev-dependencies]
 # Card ft-29323ca4. One std-only home. reduction_bound delegates to it.

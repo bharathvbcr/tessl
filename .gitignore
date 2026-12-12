@@ -171,3 +171,6 @@ gitpulse-tasks/
 !.claude/
 .claude/*
 !.claude/settings.json
+
+# Local co-development Cargo [patch.crates-io] overrides (copy from .cargo/config.local.toml.example).
+.cargo/config.local.toml

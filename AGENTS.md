@@ -6,19 +6,18 @@ Guidance for coding agents (and people) changing `tessl`.
 
 `tessl` is the **dedicated Apple Silicon / Metal 4 acceleration extension of [ojas](https://github.com/bharathvbcr/ojas)** and the high-throughput **Mac inference engine**.
 
-1. **Metal Extension of ojas:** Provides the Metal 4 runtime, unified memory allocator (`SharedBuf`), and canonical compute kernels (`DEP_TESSL_KERNELS`) that `ojas-metal` drives for training and general ops.
+1. **Metal Extension of ojas:** Provides the Metal 4 runtime, unified memory allocator (`SharedBuf`), canonical compute kernels (`DEP_TESSL_KERNELS`), and the Metal extension crates (`ojas-metal`, `ojas-cluster-metal`, `ojas-qwen35-metal`) that drive `ojas` training, clustering, and Qwen3.5 ops on Apple Silicon.
 2. **Mac Inference Engine:** Hand-tuned Qwen3.5 prefill and decode, decode ICB and ping-pong replay, KV caches, MLX Q4/Q8 quantization, EmbeddingGemma 2 multimodal towers, BERT, and fused kernels.
 
-One sibling checkout is a path dependency and must exist for any build:
-- `../ojas` (github.com/bharathvbcr/ojas): Universal training framework (path dependency for `ojas-core` HAL traits and `ojas-io`). `./scripts/check_siblings.sh` checks it.
+Dependency direction is a strict one-way DAG (`gusset <- ojas <- tessl`):
+- `tessl` depends on versioned `ojas-*` crates from crates.io (`ojas-core`, `ojas-io`, and the crates consumed by `ojas-metal`, `ojas-cluster-metal`, and `ojas-qwen35-metal`). `ojas` never depends on `tessl`.
+- For local co-development against an unreleased sibling `../ojas` checkout, copy `.cargo/config.local.toml.example` to `.cargo/config.local.toml` (gitignored) and pass `--config .cargo/config.local.toml`.
 
 gusset (github.com/bharathvbcr/gusset) is not a path dependency of tessl. The Go
 binding's engine crate takes it as a git dependency pinned to a commit
 (`go/engine/Cargo.toml:25`, `rev = "984209b…"`), and `go/go.mod` requires
 `github.com/bharathvbcr/gusset v0.0.3` from the Go module proxy (no `replace`), so
-neither needs a local checkout. A gusset checkout at `../../devtools/gusset`
-is needed only to build ojas itself. ojas's README "Quick start" has the full layout
-and a copy-paste agent set-up prompt.
+neither needs a local checkout.
 
 ## Invariants a change must keep
 

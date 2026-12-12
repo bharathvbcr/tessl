@@ -1,0 +1,24 @@
+[package]
+name = "ojas-cluster-metal"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+rust-version = "1.100"
+repository = "https://github.com/bharathvbcr/tessl"
+description = "Apple Silicon Metal 4 clustering adapter for ojas-cluster over tessl."
+
+[features]
+default = ["metal"]
+# GPU execution via tessl on macOS. Without this feature, or off macOS,
+# requesting Metal refuses cleanly with `OjasError::Unsupported`.
+metal = ["dep:tessl"]
+
+[dependencies]
+ojas-core = "0.1.0"
+ojas-cluster = "0.1.0"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+tessl = { version = "0.2.0", path = "..", optional = true }
+
+[dev-dependencies]
+ojas-test-support = { path = "../ojas-test-support" }

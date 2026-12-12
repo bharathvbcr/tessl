@@ -1224,6 +1224,36 @@ fn epi_exact_f32_kernel(tile: EpiTile) -> (&'static str, TileGeom) {
     }
 }
 
+/// Whether the cooperative exact-f32 kernels take 64×64 rather than 128×64.
+/// Matches [`coop_narrow`] for f32 (`N <= 512`), which [`epi_exact_f32_kernel`]
+/// also uses.
+fn exact_f32_coop_narrow(n: usize) -> bool {
+    n <= 512
+}
+
+/// Exact-f32 cooperative kernel (`RELAXED=false`, 4 simdgroups) for NN, TN or NT.
+fn exact_f32_coop_kernel(layout: Layout, narrow: bool) -> (&'static str, TileGeom) {
+    match (layout, narrow) {
+        (Layout::NN, true) => ("matmul2d_tensorops_f32_exact_64x64_sg4", TILE_COOP_NARROW),
+        (Layout::NN, false) => ("matmul2d_tensorops_f32_exact", TILE_COOP_DEFAULT),
+        (Layout::TN, true) => ("matmul2d_tensorops_tn_f32_exact_64x64_sg4", TILE_COOP_NARROW),
+        (Layout::TN, false) => ("matmul2d_tensorops_tn_f32_exact", TILE_COOP_DEFAULT),
+        (Layout::NT, true) => ("matmul2d_tensorops_nt_f32_exact_64x64_sg4", TILE_COOP_NARROW),
+        (Layout::NT, false) => ("matmul2d_tensorops_nt_f32_exact", TILE_COOP_DEFAULT),
+    }
+}
+
+/// Exact-f32 cooperative NT bias kernel (`RELAXED=false`, `STRICT=true`, 4
+/// simdgroups). Uses the same tile rule as [`exact_f32_coop_kernel`] for NT so
+/// fused bias matches `ExactF32.nt` + separate bias add bit-for-bit at every shape.
+fn exact_f32_nt_bias_kernel(narrow: bool) -> (&'static str, TileGeom) {
+    if narrow {
+        ("matmul2d_tensorops_nt_f32_exact_bias_64x64_sg4", TILE_COOP_NARROW)
+    } else {
+        ("matmul2d_tensorops_nt_f32_exact_bias", TILE_COOP_DEFAULT)
+    }
+}
+
 /// Fewer 128×64 tiles than this leave the M5 Pro's GPU underfilled, and the
 /// 64×64 tile, four times as many threadgroups, wins (bf16, below).
 const COOP_GRID_FILL_TILES: usize = 64;
@@ -1423,10 +1453,20 @@ impl GemmOperands {
     pub fn nn(self, a: &Tensor, b: &Tensor, c: &Tensor) -> Result<(), String> {
         match self {
             Self::ExactF32 => {
-                Self::exact(a.runtime(), "GemmOperands::nn")?;
+                const WHAT: &str = "GemmOperands::nn";
+                let rt = a.runtime();
+                Self::exact(rt, WHAT)?;
                 // `gemm` takes bf16 and f16 too; the exact lane must not.
-                validate_gemm(a, b, c, Layout::NN, false, "GemmOperands::nn")?;
-                gemm(a, b, c, GemmBackend::TensorOps)
+                let (m, n, k) = validate_gemm(a, b, c, Layout::NN, false, WHAT)?;
+                if !rt.has_tensorops() {
+                    return Err(format!("{WHAT}: TensorOps is unavailable on this device"));
+                }
+                if let Some(k_tile) = nn_splitk_k_tile(m, n, k) {
+                    return gemm_nn_splitk_f32(a, b, c, (m, n, k), k_tile);
+                }
+                let (kernel, tile) = exact_f32_coop_kernel(Layout::NN, exact_f32_coop_narrow(n));
+                let pipeline = rt.pipeline(kernel)?;
+                dispatch_tensorops_nn_coop(rt, &pipeline, a, b, c, m, n, k, tile)
             }
             Self::Bf16 => gemm_bf16(a, b, c),
         }
@@ -1436,8 +1476,19 @@ impl GemmOperands {
     pub fn tn(self, a_km: &Tensor, b_kn: &Tensor, c: &Tensor) -> Result<(), String> {
         match self {
             Self::ExactF32 => {
-                Self::exact(a_km.runtime(), "GemmOperands::tn")?;
-                gemm_tn_f32(a_km, b_kn, c, GemmBackend::TensorOps)
+                const WHAT: &str = "GemmOperands::tn";
+                let rt = a_km.runtime();
+                Self::exact(rt, WHAT)?;
+                let (m, n, k) = validate_gemm(a_km, b_kn, c, Layout::TN, false, WHAT)?;
+                if !rt.has_tensorops() {
+                    return Err(format!("{WHAT}: TensorOps is unavailable on this device"));
+                }
+                if let Some(k_tile) = tn_par_k_tile(m, n, k) {
+                    return gemm_tn_splitk_par_f32(a_km, b_kn, c, k_tile);
+                }
+                let (kernel, tile) = exact_f32_coop_kernel(Layout::TN, exact_f32_coop_narrow(n));
+                let pipeline = rt.pipeline(kernel)?;
+                dispatch_tensorops_nn_coop(rt, &pipeline, a_km, b_kn, c, m, n, k, tile)
             }
             Self::Bf16 => gemm_tn_bf16(a_km, b_kn, c),
         }
@@ -1447,8 +1498,16 @@ impl GemmOperands {
     pub fn nt(self, a_mk: &Tensor, b_nk: &Tensor, c: &Tensor) -> Result<(), String> {
         match self {
             Self::ExactF32 => {
-                Self::exact(a_mk.runtime(), "GemmOperands::nt")?;
-                gemm_nt_f32(a_mk, b_nk, c, GemmBackend::TensorOps)
+                const WHAT: &str = "GemmOperands::nt";
+                let rt = a_mk.runtime();
+                Self::exact(rt, WHAT)?;
+                let (m, n, k) = validate_gemm(a_mk, b_nk, c, Layout::NT, false, WHAT)?;
+                if !rt.has_tensorops() {
+                    return Err(format!("{WHAT}: TensorOps is unavailable on this device"));
+                }
+                let (kernel, tile) = exact_f32_coop_kernel(Layout::NT, exact_f32_coop_narrow(n));
+                let pipeline = rt.pipeline(kernel)?;
+                dispatch_tensorops_nn_coop(rt, &pipeline, a_mk, b_nk, c, m, n, k, tile)
             }
             Self::Bf16 => gemm_nt_bf16(a_mk, b_nk, c),
         }
@@ -2505,20 +2564,24 @@ pub fn gemm_nt_f16_bias(a_mk: &Tensor, b_nk: &Tensor, c: &Tensor, bias: &Tensor)
     })
 }
 
-/// `C[M,N] = A[M,K] @ B[N,K]^T + bias[N]` in one dispatch with exact f32
-/// products, f32 register accumulation, and strict f32 bias addition in the
-/// cooperative epilogue (`matmul2d_tensorops_nt_f32_exact_bias`).
+/// `C[M,N] = f32(A[M,K] @ B[N,K]^T) + bias[N]` in one dispatch with exact f32
+/// operands (`RELAXED=false`), f32 register accumulation, and strict f32 bias
+/// addition (`STRICT=true`) in the cooperative epilogue.
 ///
-/// Refuses when TensorOps is unavailable, when any operand or `bias` is not
-/// f32, or when `bias` does not hold exactly `N` 16-byte-aligned elements
-/// disjoint from `c`.
+/// Uses the same tile geometry (`128×64` or `64×64` sg4) as
+/// [`GemmOperands::ExactF32`]'s `nt`, so the fused output is bit-identical to
+/// `GemmOperands::ExactF32.nt` followed by a separate f32 bias-add pass.
+///
+/// `bias` is f32 with exactly `N` elements, 16-byte aligned, on the same
+/// runtime, and disjoint from `c`. Requires TensorOps; non-TensorOps devices
+/// are refused.
 pub fn gemm_nt_f32_bias(a_mk: &Tensor, b_nk: &Tensor, c: &Tensor, bias: &Tensor) -> Result<(), String> {
     const ENTRY: &str = "gemm_nt_f32_bias";
     let (m, n, k) = validate_gemm(a_mk, b_nk, c, Layout::NT, false, ENTRY)?;
     let rt = a_mk.runtime();
     if !rt.has_tensorops() {
         return Err(format!(
-            "{ENTRY}: fused exact-f32 bias needs TensorOps, which this device lacks"
+            "{ENTRY}: exact-f32 NT bias needs TensorOps, which this device lacks"
         ));
     }
     bias.validate()?;
@@ -2535,12 +2598,11 @@ pub fn gemm_nt_f32_bias(a_mk: &Tensor, b_nk: &Tensor, c: &Tensor, bias: &Tensor)
         ));
     }
     require_view_alignment(bias, ENTRY, "bias")?;
-    // The bias is read while C is stored, by threadgroups that run apart.
     if bias.overlaps(c) {
         return Err(format!("{ENTRY}: bias must not overlap the output"));
     }
-    let pipeline = rt.pipeline("matmul2d_tensorops_nt_f32_exact_bias")?;
-    let tile = TILE_COOP_TN_NT;
+    let (kernel, tile) = exact_f32_nt_bias_kernel(exact_f32_coop_narrow(n));
+    let pipeline = rt.pipeline(kernel)?;
     let tiles_n = n.div_ceil(tile.sn);
     let tiles_m = m.div_ceil(tile.sm);
     let tg = morton_tg_count(tiles_n, tiles_m);
@@ -4535,6 +4597,47 @@ mod coop_tile_select {
                 assert_eq!(epi_tile_auto(m, n, elem), EpiTile::Wide, "{elem:?} M={m}");
             }
         }
+    }
+
+    /// Exact-f32 cooperative NN, TN, NT and NT-bias share the N <= 512 narrow rule.
+    #[test]
+    fn exact_f32_coop_selects_64x64_for_narrow_n_and_128x64_otherwise() {
+        assert!(exact_f32_coop_narrow(1));
+        assert!(exact_f32_coop_narrow(512));
+        assert!(!exact_f32_coop_narrow(513));
+        assert!(!exact_f32_coop_narrow(4096));
+
+        for (layout, narrow_name, wide_name) in [
+            (
+                Layout::NN,
+                "matmul2d_tensorops_f32_exact_64x64_sg4",
+                "matmul2d_tensorops_f32_exact",
+            ),
+            (
+                Layout::TN,
+                "matmul2d_tensorops_tn_f32_exact_64x64_sg4",
+                "matmul2d_tensorops_tn_f32_exact",
+            ),
+            (
+                Layout::NT,
+                "matmul2d_tensorops_nt_f32_exact_64x64_sg4",
+                "matmul2d_tensorops_nt_f32_exact",
+            ),
+        ] {
+            let (kn, gn) = exact_f32_coop_kernel(layout, true);
+            assert_eq!(kn, narrow_name);
+            assert_eq!((gn.sm, gn.sn, gn.simdgroups), (64, 64, 4));
+            let (kw, gw) = exact_f32_coop_kernel(layout, false);
+            assert_eq!(kw, wide_name);
+            assert_eq!((gw.sm, gw.sn, gw.simdgroups), (128, 64, 4));
+        }
+
+        let (bn, bgn) = exact_f32_nt_bias_kernel(true);
+        assert_eq!(bn, "matmul2d_tensorops_nt_f32_exact_bias_64x64_sg4");
+        assert_eq!((bgn.sm, bgn.sn, bgn.simdgroups), (64, 64, 4));
+        let (bw, bgw) = exact_f32_nt_bias_kernel(false);
+        assert_eq!(bw, "matmul2d_tensorops_nt_f32_exact_bias");
+        assert_eq!((bgw.sm, bgw.sn, bgw.simdgroups), (128, 64, 4));
     }
 }
 

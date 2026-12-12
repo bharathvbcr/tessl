@@ -168,7 +168,7 @@ fn relaxed_f32_operands_dispatch_per_call_without_toggling_global_flag() {
             return;
         }
         rt.set_relaxed_precision(false);
-        assert!(!rt.f32_gemm_runs_relaxed());
+        assert!(!rt.relaxed_precision());
 
         for &(m, n, k) in &[(1, 1, 1), (37, 53, 29), (130, 70, 64)] {
             let a_nn_h = random_f32(m * k, 0x11 ^ (m * 7 + k) as u64);
@@ -214,7 +214,7 @@ fn relaxed_f32_operands_dispatch_per_call_without_toggling_global_flag() {
             let err = rel_l2(&read(rt, &c_ntb), &want_ntb);
             assert!(err < 1e-2, "relaxed nt bias ({m},{n},{k}) rel_l2 {err:.3e}");
 
-            assert!(!rt.f32_gemm_runs_relaxed(), "global relaxed_precision must stay off");
+            assert!(!rt.relaxed_precision(), "global relaxed_precision must stay off");
         }
     });
 }

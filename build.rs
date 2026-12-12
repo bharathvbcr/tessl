@@ -344,6 +344,15 @@ fn allow_fast_math(src: &Path) -> bool {
         .is_some_and(|name| FAST_MATH_ALLOWLIST.contains(&name))
 }
 
+/// The `-fmetal-math-mode` value for `src`: `fast` only for allowlisted kernels.
+fn metal_math_mode(src: &Path) -> &'static str {
+    if allow_fast_math(src) {
+        "fast"
+    } else {
+        "safe"
+    }
+}
+
 /// Delete `default-*.metallib` left in `out_dir` by previous builds.
 fn sweep_previous_metallibs(out_dir: &Path) {
     let Ok(entries) = fs::read_dir(out_dir) else {
@@ -480,6 +489,10 @@ impl AirCache {
     }
 
     fn key(&self, src: &Path) -> u64 {
+        self.key_for(src, disable_fp_contract(src), metal_math_mode(src))
+    }
+
+    fn key_for(&self, src: &Path, fp_contract_off: bool, math_mode: &str) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         self.shared.hash(&mut h);
@@ -487,8 +500,8 @@ impl AirCache {
         fs::read(src)
             .unwrap_or_else(|e| panic!("read {}: {e}", src.display()))
             .hash(&mut h);
-        allow_fast_math(src).hash(&mut h);
-        disable_fp_contract(src).hash(&mut h);
+        fp_contract_off.hash(&mut h);
+        math_mode.hash(&mut h);
         h.finish()
     }
 
@@ -555,14 +568,7 @@ fn metal_args(sdk: &str, src: &Path, metal_std: &str, werror: bool) -> Vec<Strin
     .iter()
     .map(|s| s.to_string())
     .collect();
-    args.push(
-        if allow_fast_math(src) {
-            "-fmetal-math-mode=fast"
-        } else {
-            "-fmetal-math-mode=safe"
-        }
-        .into(),
-    );
+    args.push(format!("-fmetal-math-mode={}", metal_math_mode(src)));
     if disable_fp_contract(src) {
         args.push("-ffp-contract=off".into());
     }
@@ -763,5 +769,59 @@ fn track_kernel_sources(dir: &Path) {
             // in the metallib while `cargo test` reported a pass.
             println!("cargo:rerun-if-changed={}", p.display());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn metal_args_uses_safe_math_for_exact_and_non_contracted_shaders() {
+        let exact = Path::new("kernels/matmul_fixed_order.metal");
+        let args = metal_args("/sdk", exact, "metal4.0", false);
+        assert!(
+            args.iter().any(|a| a == "-fmetal-math-mode=safe"),
+            "expected -fmetal-math-mode=safe for matmul_fixed_order.metal, got {args:?}"
+        );
+        assert!(
+            !args.iter().any(|a| a == "-fmetal-math-mode=fast"),
+            "unexpected -fmetal-math-mode=fast for matmul_fixed_order.metal: {args:?}"
+        );
+        assert!(
+            args.iter().any(|a| a == "-ffp-contract=off"),
+            "expected -ffp-contract=off for matmul_fixed_order.metal, got {args:?}"
+        );
+
+        let fast = Path::new("kernels/embed_pool.metal");
+        let fast_args = metal_args("/sdk", fast, "metal4.0", false);
+        assert!(
+            fast_args.iter().any(|a| a == "-fmetal-math-mode=fast"),
+            "expected -fmetal-math-mode=fast for non-exact shader, got {fast_args:?}"
+        );
+        assert!(
+            !fast_args.iter().any(|a| a == "-fmetal-math-mode=safe"),
+            "unexpected -fmetal-math-mode=safe for non-exact shader: {fast_args:?}"
+        );
+    }
+
+    #[test]
+    fn air_cache_key_invalidates_when_math_mode_changes() {
+        let dir = env::temp_dir().join(format!("tessl_air_cache_test_{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let src = dir.join("sample.metal");
+        fs::write(&src, "kernel void k() {}\n").expect("write temp shader");
+
+        let cache = AirCache { shared: 0x1234_5678 };
+        let fast_key = cache.key_for(&src, false, "fast");
+        let safe_key = cache.key_for(&src, false, "safe");
+        assert_ne!(fast_key, safe_key, "AirCache::key must change when math mode changes");
+        assert_eq!(
+            cache.key(&src),
+            fast_key,
+            "non-exact shader key should match fast math mode"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -234,7 +234,7 @@ kernel void qwen35_gdn_chunk_prep(
     const ulong tp = (ulong)nc * GDN_C;
     const uint hk = hv / max(Hv / Hk, 1u);
     const uint t0 = chunk * GDN_C;
-    const float q_scale = rsqrt((float)GDN_DK);
+    const float q_scale = precise::rsqrt((float)GDN_DK);
 
     threadgroup float *blk = tgm;                    // [C][BLK_LD]
     threadgroup float *G = tgm + GDN_C * GDN_BLK_LD; // [C]
@@ -264,8 +264,8 @@ kernel void qwen35_gdn_chunk_prep(
         if (lane == 0u) {
             if (t < Tb) {
                 device const float *gr = ab + ((ulong)b * T + t) * (ulong)ld_ab;
-                rq[i] = rsqrt(ssq + GDN_L2_EPS) * q_scale;
-                rk[i] = rsqrt(ssk + GDN_L2_EPS);
+                rq[i] = precise::rsqrt(ssq + GDN_L2_EPS) * q_scale;
+                rk[i] = precise::rsqrt(ssk + GDN_L2_EPS);
                 G[i] = qwen35_log_decay(gr[a_off + hv], a_log[hv], dt_bias[hv]);
                 beta[i] = tessl_sigmoid(gr[b_off + hv]);
             } else {
@@ -810,7 +810,7 @@ inline void gdn_recurrent_body(
     const uint kb = tid / BV;
     const uint v = vs * BV + col;
     const uint k0 = kb * 32u;
-    const float q_scale = rsqrt((float)GDN_DK);
+    const float q_scale = precise::rsqrt((float)GDN_DK);
     threadgroup float *red_kv = tgm;                         // [4][BV]
     threadgroup float *red_y = tgm + GDN_REC_TG_FLOATS / 2u; // [4][BV]
 
@@ -838,8 +838,8 @@ inline void gdn_recurrent_body(
             ssq += qp[d] * qp[d];
             ssk += kp[d] * kp[d];
         }
-        const float rq = rsqrt(simd_sum(ssq) + GDN_L2_EPS) * q_scale;
-        const float rk = rsqrt(simd_sum(ssk) + GDN_L2_EPS);
+        const float rq = precise::rsqrt(simd_sum(ssq) + GDN_L2_EPS) * q_scale;
+        const float rk = precise::rsqrt(simd_sum(ssk) + GDN_L2_EPS);
         const float decay = exp(qwen35_log_decay(gr[a_off + hv], a_log[hv], dt_bias[hv]));
         const float beta = tessl_sigmoid(gr[b_off + hv]);
 
@@ -992,8 +992,8 @@ inline float4 gdn_simd_scalars(
         ssq += q[i] * q[i];
         ssk += k[i] * k[i];
     }
-    const float rq = rsqrt(gdn_simd_group_sum<LANES>(ssq) + GDN_L2_EPS) * rsqrt((float)GDN_DK);
-    const float rk = rsqrt(gdn_simd_group_sum<LANES>(ssk) + GDN_L2_EPS);
+    const float rq = precise::rsqrt(gdn_simd_group_sum<LANES>(ssq) + GDN_L2_EPS) * precise::rsqrt((float)GDN_DK);
+    const float rk = precise::rsqrt(gdn_simd_group_sum<LANES>(ssk) + GDN_L2_EPS);
     const float decay = exp(qwen35_log_decay(a, a_log, dt_bias));
     const float beta = tessl_sigmoid(b);
     return float4(decay, beta, rq, rk);

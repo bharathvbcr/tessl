@@ -8,9 +8,9 @@ use crate::common::{
 use tessl::dispatch::{dispatch_1d, set_gpu_buf, set_u32};
 use tessl::gemm::{
     gemm, gemm_epilogue_tiled, gemm_f32, gemm_f32_cpu, gemm_fixed_order_nn, gemm_fixed_order_nt, gemm_fixed_order_tn,
-    gemm_nn_splitk_par_f32, gemm_nt_bf16, gemm_nt_bf16_bias, gemm_nt_f16, gemm_nt_f16_bias, gemm_nt_f32, gemm_tiled,
-    gemm_tn_bf16, gemm_tn_f32, gemm_tn_splitk_par_bf16, gemm_tn_splitk_par_f32, transpose_f32_into, Activation,
-    BatchStrides, BatchedGemm, EpiTile, Epilogue, GemmBackend, GemmOperands,
+    gemm_nn_splitk_par_f32, gemm_nt_bf16, gemm_nt_bf16_bias, gemm_nt_f16, gemm_nt_f16_bias, gemm_nt_f32,
+    gemm_nt_f32_bias, gemm_tiled, gemm_tn_bf16, gemm_tn_f32, gemm_tn_splitk_par_bf16, gemm_tn_splitk_par_f32,
+    transpose_f32_into, Activation, BatchStrides, BatchedGemm, EpiTile, Epilogue, GemmBackend, GemmOperands,
 };
 use tessl::tensor::{bf16_bits_to_f32, f16_bits_to_f32, f32_slice_to_f16, f32_to_bf16_bits_gpu};
 use tessl::{DType, GpuRuntime, PrecisionMode, Tensor};
@@ -1010,6 +1010,16 @@ pub fn run(rt: &Arc<GpuRuntime>, ledger: &mut Ledger) {
             "matmul2d_tensorops_nt_f16_f32_bias",
             |a, b, c, bias| {
                 gemm_nt_f16_bias(a, b, c, bias).unwrap();
+            },
+        );
+        nt_bias_side(
+            rt,
+            ledger,
+            DType::F32,
+            (m, n, k),
+            "matmul2d_tensorops_nt_f32_exact_bias",
+            |a, b, c, bias| {
+                gemm_nt_f32_bias(a, b, c, bias).unwrap();
             },
         );
     }

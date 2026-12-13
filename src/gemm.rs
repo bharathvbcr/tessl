@@ -17,7 +17,7 @@
 use objc2::runtime::ProtocolObject;
 use objc2_metal::MTLComputePipelineState;
 
-use crate::runtime::{mtl_size, BufferKind, GpuRuntime, PrecisionMode};
+use crate::runtime::{mtl_size, GpuRuntime, PrecisionMode};
 use crate::tensor::{DType, Tensor};
 
 #[derive(Clone, Copy)]
@@ -1592,88 +1592,6 @@ impl GemmOperands {
             Self::Bf16 => check_bf16_lane(rt, c, what),
         }
     }
-
-    /// Device bytes [`Self::nn`] allocates for itself on an f32 `A [m, k]`
-    /// and a `B [k, n]` of dtype `b`, at allocated sizes
-    /// ([`GpuRuntime::allocated_bytes_for`]): a bf16 copy of each f32 operand
-    /// under [`Self::Bf16`] (a bf16 `B`, such as a bf16-stored weight, is
-    /// used as it is), nothing under [`Self::ExactF32`] or
-    /// [`Self::RelaxedF32`]. Like every temporary, they stay allocated until
-    /// the next waited commit.
-    #[allow(dead_code)]
-    pub(crate) fn nn_scratch_bytes(self, m: usize, n: usize, k: usize, b: DType) -> u64 {
-        match self {
-            Self::ExactF32 | Self::RelaxedF32 => 0,
-            Self::Bf16 => bf16_copies(m.saturating_mul(k), narrowed(k.saturating_mul(n), b)),
-        }
-    }
-
-    /// As [`Self::nn_scratch_bytes`], for [`Self::tn`] (`C [m, n]`, shared
-    /// dimension `k`): the parallel split-K's partition scratch
-    /// ([`tn_par_k_tile`] under [`Self::ExactF32`], [`tn_par_bf16_k_tile`]
-    /// under [`Self::Bf16`]), or the transposed `A` a device without
-    /// TensorOps takes.
-    #[allow(dead_code)]
-    pub(crate) fn tn_scratch_bytes(self, has_tensorops: bool, m: usize, n: usize, k: usize) -> u64 {
-        match self {
-            Self::Bf16 => {
-                let split = if prefer_tn_splitk(m, n, k) {
-                    let slice = m.saturating_mul(n).div_ceil(4).saturating_mul(4);
-                    f32_temp(slice.saturating_mul(k.div_ceil(tn_par_bf16_k_tile(m, n, k))))
-                } else {
-                    0
-                };
-                bf16_copies(k.saturating_mul(m), k.saturating_mul(n)).saturating_add(split)
-            }
-            Self::RelaxedF32 => 0,
-            Self::ExactF32 if !(USE_TN_NT_DESCRIPTORS && has_tensorops) => f32_temp(m.saturating_mul(k)),
-            Self::ExactF32 => tn_par_k_tile(m, n, k).map_or(0, |k_tile| {
-                // Each partition's slice is padded to 16 bytes.
-                let slice = m.saturating_mul(n).div_ceil(4).saturating_mul(4);
-                f32_temp(slice.saturating_mul(k.div_ceil(k_tile)))
-            }),
-        }
-    }
-
-    /// As [`Self::nn_scratch_bytes`], for [`Self::nt`] (`C [m, n]`, shared
-    /// dimension `k`, `B` of dtype `b`): under [`Self::ExactF32`], the
-    /// transposed `B` a device without TensorOps takes.
-    #[allow(dead_code)]
-    pub(crate) fn nt_scratch_bytes(self, has_tensorops: bool, m: usize, n: usize, k: usize, b: DType) -> u64 {
-        match self {
-            Self::Bf16 => bf16_copies(m.saturating_mul(k), narrowed(n.saturating_mul(k), b)),
-            Self::RelaxedF32 => 0,
-            Self::ExactF32 if !(USE_TN_NT_DESCRIPTORS && has_tensorops) => f32_temp(k.saturating_mul(n)),
-            Self::ExactF32 => 0,
-        }
-    }
-}
-
-/// Allocated bytes of the bf16 operand copies [`ensure_bf16`] makes, of
-/// `a` and `b` elements (0: the operand is already bf16, no copy).
-#[allow(dead_code)]
-fn bf16_copies(a: usize, b: usize) -> u64 {
-    [a, b]
-        .iter()
-        .filter(|&&n| n > 0)
-        .map(|&n| GpuRuntime::allocated_bytes_for(n.saturating_mul(2), BufferKind::Cold))
-        .fold(0, u64::saturating_add)
-}
-
-/// Elements [`ensure_bf16`] copies for an operand of `n` elements of `dtype`.
-#[allow(dead_code)]
-fn narrowed(n: usize, dtype: DType) -> usize {
-    if dtype == DType::BF16 {
-        0
-    } else {
-        n
-    }
-}
-
-/// Allocated bytes of one f32 temporary (`alloc_temp_f32`, from the pool).
-#[allow(dead_code)]
-fn f32_temp(n: usize) -> u64 {
-    GpuRuntime::allocated_bytes_for(n.saturating_mul(4), BufferKind::Cold)
 }
 
 /// The relaxed-f32 lane's precondition: TensorOps.

@@ -245,6 +245,7 @@ pub mod attn_prefill_bf16;
 pub mod attn_train;
 pub mod bert;
 mod bounded_file;
+mod bpe_core;
 pub mod capi;
 pub mod capi_embedgemma2;
 pub mod cb_replay;

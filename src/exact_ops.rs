@@ -28,7 +28,7 @@ pub fn rms_norm_fwd_f32(
     dim: u32,
     eps: f32,
 ) -> Result<(), String> {
-    let pipe = rt.get_pipeline("exact_rms_norm_fwd_f32")?;
+    let pipe = rt.pipeline("exact_rms_norm_fwd_f32")?;
     dispatch_1d(rt, &pipe, rows as usize, |bnd| {
         set_gpu_buf_offset(bnd, x, x_off, 0);
         set_gpu_buf_offset(bnd, w, w_off, 1);
@@ -56,7 +56,7 @@ pub fn rms_norm_bwd_dx_f32(
     dim: u32,
     eps: f32,
 ) -> Result<(), String> {
-    let pipe = rt.get_pipeline("exact_rms_norm_bwd_dx_f32")?;
+    let pipe = rt.pipeline("exact_rms_norm_bwd_dx_f32")?;
     dispatch_1d(rt, &pipe, rows as usize, |bnd| {
         set_gpu_buf_offset(bnd, x, x_off, 0);
         set_gpu_buf_offset(bnd, w, w_off, 1);
@@ -83,7 +83,7 @@ pub fn rms_norm_bwd_dw_f32(
     rows: u32,
     dim: u32,
 ) -> Result<(), String> {
-    let pipe = rt.get_pipeline("exact_rms_norm_bwd_dw_f32")?;
+    let pipe = rt.pipeline("exact_rms_norm_bwd_dw_f32")?;
     dispatch_1d(rt, &pipe, dim as usize, |bnd| {
         set_gpu_buf_offset(bnd, x, x_off, 0);
         set_gpu_buf_offset(bnd, rstd, 0, 1);
@@ -104,7 +104,7 @@ pub fn softmax_fwd_f32(
     rows: u32,
     dim: u32,
 ) -> Result<(), String> {
-    let pipe = rt.get_pipeline("exact_softmax_fwd_f32")?;
+    let pipe = rt.pipeline("exact_softmax_fwd_f32")?;
     dispatch_1d(rt, &pipe, rows as usize, |bnd| {
         set_gpu_buf_offset(bnd, x, x_off, 0);
         set_gpu_buf_offset(bnd, y, y_off, 1);
@@ -126,7 +126,7 @@ pub fn softmax_bwd_f32(
     rows: u32,
     dim: u32,
 ) -> Result<(), String> {
-    let pipe = rt.get_pipeline("exact_softmax_bwd_f32")?;
+    let pipe = rt.pipeline("exact_softmax_bwd_f32")?;
     dispatch_1d(rt, &pipe, rows as usize, |bnd| {
         set_gpu_buf_offset(bnd, y, y_off, 0);
         set_gpu_buf_offset(bnd, gy, gy_off, 1);
@@ -164,7 +164,7 @@ pub fn causal_sdpa_fwd_f32(
     lse_off: usize,
     params: ExactSdpaParams,
 ) -> Result<(), String> {
-    let pipe = rt.get_pipeline("exact_causal_sdpa_fwd_f32")?;
+    let pipe = rt.pipeline("exact_causal_sdpa_fwd_f32")?;
     let total_rows = (params.total_heads as usize)
         .checked_mul(params.time as usize)
         .ok_or_else(|| "exact_causal_sdpa_fwd_f32: row count overflow".to_string())?;
@@ -217,7 +217,7 @@ pub fn ce_fwd_rows_f32(
     row_loss: &GpuBuffer,
     params: ExactCeParams,
 ) -> Result<(), String> {
-    let pipe = rt.get_pipeline("exact_ce_fwd_rows_f32")?;
+    let pipe = rt.pipeline("exact_ce_fwd_rows_f32")?;
     let bytes = ce_param_bytes(params);
     dispatch_1d(rt, &pipe, params.rows as usize, |bnd| {
         set_gpu_buf_offset(bnd, logits, logits_off, 0);
@@ -236,7 +236,7 @@ pub fn ce_fwd_mean_f32(
     rows: u32,
     denom: f32,
 ) -> Result<(), String> {
-    let pipe = rt.get_pipeline("exact_ce_fwd_mean_f32")?;
+    let pipe = rt.pipeline("exact_ce_fwd_mean_f32")?;
     dispatch_1d(rt, &pipe, 1, |bnd| {
         set_gpu_buf_offset(bnd, row_loss, 0, 0);
         set_gpu_buf_offset(bnd, out_mean, out_off, 1);
@@ -257,7 +257,7 @@ pub fn ce_bwd_f32(
     grad_off: usize,
     params: ExactCeParams,
 ) -> Result<(), String> {
-    let pipe = rt.get_pipeline("exact_ce_bwd_f32")?;
+    let pipe = rt.pipeline("exact_ce_bwd_f32")?;
     let bytes = ce_param_bytes(params);
     dispatch_1d(rt, &pipe, params.rows as usize, |bnd| {
         set_gpu_buf_offset(bnd, logits, logits_off, 0);
@@ -278,7 +278,7 @@ pub fn unary_f32(
     y_off: usize,
     n: u32,
 ) -> Result<(), String> {
-    let pipe = rt.get_pipeline(kernel_name)?;
+    let pipe = rt.pipeline(kernel_name)?;
     dispatch_1d(rt, &pipe, n as usize, |bnd| {
         set_gpu_buf_offset(bnd, x, x_off, 0);
         set_gpu_buf_offset(bnd, y, y_off, 1);
@@ -301,7 +301,7 @@ pub fn binary_f32(
     y_off: usize,
     n: u32,
 ) -> Result<(), String> {
-    let pipe = rt.get_pipeline(kernel_name)?;
+    let pipe = rt.pipeline(kernel_name)?;
     dispatch_1d(rt, &pipe, n as usize, |bnd| {
         set_gpu_buf_offset(bnd, a, a_off, 0);
         set_gpu_buf_offset(bnd, b, b_off, 1);
@@ -321,7 +321,7 @@ pub fn scale_fwd_f32(
     n: u32,
     scale: f32,
 ) -> Result<(), String> {
-    let pipe = rt.get_pipeline("exact_scale_fwd_f32")?;
+    let pipe = rt.pipeline("exact_scale_fwd_f32")?;
     dispatch_1d(rt, &pipe, n as usize, |bnd| {
         set_gpu_buf_offset(bnd, x, x_off, 0);
         set_gpu_buf_offset(bnd, y, y_off, 1);
@@ -357,7 +357,7 @@ pub fn adamw_step_f32(
         bytes[8 + idx * 8..8 + idx * 8 + 4].copy_from_slice(&hi.to_ne_bytes());
         bytes[8 + idx * 8 + 4..8 + idx * 8 + 8].copy_from_slice(&lo.to_ne_bytes());
     }
-    let check_pipe = rt.get_pipeline("exact_adamw_check_f32")?;
+    let check_pipe = rt.pipeline("exact_adamw_check_f32")?;
     dispatch_1d(rt, &check_pipe, n as usize, |bnd| {
         set_gpu_buf_offset(bnd, param, param_off, 0);
         set_gpu_buf_offset(bnd, grad, grad_off, 1);
@@ -366,7 +366,7 @@ pub fn adamw_step_f32(
         set_gpu_buf_offset(bnd, bad_flag, 0, 4);
         bnd.bind_bytes(&bytes, 5);
     })?;
-    let apply_pipe = rt.get_pipeline("exact_adamw_apply_f32")?;
+    let apply_pipe = rt.pipeline("exact_adamw_apply_f32")?;
     dispatch_1d(rt, &apply_pipe, n as usize, |bnd| {
         set_gpu_buf_offset(bnd, param, param_off, 0);
         set_gpu_buf_offset(bnd, grad, grad_off, 1);

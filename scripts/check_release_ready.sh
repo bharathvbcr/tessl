@@ -19,11 +19,25 @@ esac
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
+release_mode=0
+if [[ "${1:-}" == "--release" || "${GITHUB_REF_TYPE:-}" == "tag" || "${TESSL_RELEASE_TAG:-0}" == "1" ]]; then
+  release_mode=1
+fi
+
 crate="$(sed -n 's/^name = "\(.*\)"/\1/p' Cargo.toml | head -1)"
 version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
 if [[ -z "$crate" || -z "$version" ]]; then
   echo "error: could not parse name/version from Cargo.toml" >&2
   exit 1
+fi
+
+is_dev=0
+if [[ "$version" == *-dev ]]; then
+  is_dev=1
+  if [[ "$release_mode" -eq 1 ]]; then
+    echo "error: release tag cannot use pre-release version '$version'" >&2
+    exit 1
+  fi
 fi
 
 # git's own exit status is read apart from its output: a git that cannot run
@@ -146,21 +160,31 @@ fail_log() {
 # dependencies nor the Metal toolchain, and it runs before either is built.
 rustc --edition 2021 -O -o "$RUN_DIR/release_check" src/bin/release_check.rs
 
-"$RUN_DIR/release_check" readme README.md "$version"
-"$RUN_DIR/release_check" changelog CHANGELOG.md "$version"
+rc_flags=()
+if [[ "$release_mode" -eq 1 ]]; then
+  rc_flags+=(--release)
+fi
+
+"$RUN_DIR/release_check" "${rc_flags[@]}" readme README.md "$version"
+"$RUN_DIR/release_check" "${rc_flags[@]}" changelog CHANGELOG.md "$version"
+
+footer_ver="$version"
+if [[ "$is_dev" -eq 1 ]]; then
+  footer_ver="$("$RUN_DIR/release_check" changelog-version CHANGELOG.md)"
+fi
 
 # grep: rc 0 = match, 1 = no match, 2 or more = it could not read the file. Only
 # 1 means "no match"; anything else is an error and must not pass as one.
 grep_rc=0
-grep -q "^\[${version}\]:" CHANGELOG.md || grep_rc=$?
+grep -q "^\[${footer_ver}\]:" CHANGELOG.md || grep_rc=$?
 case "$grep_rc" in
   0) ;;
   1)
-    echo "error: CHANGELOG.md missing footer link [$version]:" >&2
+    echo "error: CHANGELOG.md missing footer link [$footer_ver]:" >&2
     exit 1
     ;;
   *)
-    echo "error: grep failed (rc $grep_rc) reading CHANGELOG.md for the footer link [$version]:" >&2
+    echo "error: grep failed (rc $grep_rc) reading CHANGELOG.md for the footer link [$footer_ver]:" >&2
     exit 1
     ;;
 esac

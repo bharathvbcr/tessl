@@ -79,7 +79,7 @@ All notable changes to `tessl` are recorded here. The format follows
   and `src/plain.rs` (145 lines). `src/lib.rs` now re-exports `pub use ojas_io::{npy, safetensors};`
   directly, `src/config_json.rs` parses model configs via `ojas_io::json::{JsonValue, JsonLimits}`,
   and `src/qwen35_adamw.rs` delegates AdamW step scalar formation to `ojas_core::AdamWScalars::new`.
-- **DO-NOT-MERGE-BEFORE-AB: the Qwen3.5 training step, its host AdamW and the 13 training C-ABI
+- **The Qwen3.5 training step, its host AdamW and the 13 training C-ABI
   symbols (ABI 13 -> 14).** Owner decision D5: ojas owns Metal training (the Tape over
   `ojas-metal`); tessl keeps the kernels and their per-op launchers. Removed: `qwen35_train`
   (`Qwen35Model::train_step*`, `train_forward`, `train_backward_into`, `Qwen35Grads`,

@@ -21,8 +21,7 @@ mod common;
 
 use common::{bits, down, host, metal, ok, rand, up};
 use ojas_core::{
-    bf16_to_f32, f32_to_bf16, Autocast, AutocastMode, BackendCore, BackendFloat, BackendModule,
-    OjasError, Tensor,
+    bf16_to_f32, f32_to_bf16, Autocast, AutocastMode, BackendCore, BackendFloat, BackendModule, OjasError, Tensor,
 };
 use ojas_metal::MetalBackend;
 
@@ -40,11 +39,7 @@ fn counted<T>(m: &MetalBackend, op: impl FnOnce() -> Result<T, OjasError>) -> (T
     let (all, rounds) = (m.dispatches(), m.kernel_dispatches(ROUND));
     let out = ok("counted op", op());
     ok("sync", m.sync());
-    (
-        out,
-        m.dispatches() - all,
-        m.kernel_dispatches(ROUND) - rounds,
-    )
+    (out, m.dispatches() - all, m.kernel_dispatches(ROUND) - rounds)
 }
 
 /// Operand casts tessl adds on the bf16 lane: one per f32 operand, on a
@@ -106,11 +101,7 @@ fn a_precast_weight_gives_the_untagged_weights_bits_with_one_round_fewer() {
     // The bias op is the same route.
     let (yb_plain, nb_plain, rb_plain) = counted(&m, || ac.linear_bias_forward(&x, &w, &b));
     let (yb_pre, nb_pre, rb_pre) = counted(&m, || ac.linear_bias_forward(&x, &w_pre, &b));
-    assert_eq!(
-        bits(&down(&yb_pre)),
-        bits(&down(&yb_plain)),
-        "linear_bias_forward"
-    );
+    assert_eq!(bits(&down(&yb_pre)), bits(&down(&yb_plain)), "linear_bias_forward");
     assert_eq!((rb_plain, rb_pre), (3, 2), "bias op rounds");
     assert_eq!(nb_plain, nb_pre + 1, "bias op: one dispatch fewer");
 }

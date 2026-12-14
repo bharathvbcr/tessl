@@ -37,9 +37,7 @@ struct Case {
 
 impl Case {
     fn new(rows: usize, heads: usize) -> Self {
-        let gy = (0..rows * heads)
-            .map(|i| dy(i / heads, i % heads))
-            .collect();
+        let gy = (0..rows * heads).map(|i| dy(i / heads, i % heads)).collect();
         Self { rows, heads, gy }
     }
 

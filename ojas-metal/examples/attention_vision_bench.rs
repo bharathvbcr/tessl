@@ -58,9 +58,7 @@ mod bench {
     use ojas_cpu::CpuBackend;
     use ojas_metal::MetalBackend;
     use tessl::dispatch::{dispatch_1d, set_gpu_buf, set_u32, Binder};
-    use tessl::embedgemma2::{
-        encoder_attn, encoder_attn_kernel, EncoderAttnDims, EncoderAttnKernel,
-    };
+    use tessl::embedgemma2::{encoder_attn, encoder_attn_kernel, EncoderAttnDims, EncoderAttnKernel};
     use tessl::infer_trace;
     use tessl::runtime::GpuRuntime;
     use tessl::tensor::GpuBuffer;
@@ -193,30 +191,19 @@ mod bench {
         fn permute(&self, x: &GpuBuffer, shape: [usize; 4]) -> R<GpuBuffer> {
             let n = shape.iter().product::<usize>();
             let y = self.rt.alloc_buffer(4 * n)?;
-            let strides = [
-                shape[1] * shape[2] * shape[3],
-                shape[2] * shape[3],
-                shape[3],
-                1,
-            ];
+            let strides = [shape[1] * shape[2] * shape[3], shape[2] * shape[3], shape[3], 1];
             let oshape = [shape[0], shape[2], shape[1], shape[3]].map(|v| v as u32);
             let istride = [strides[0], strides[2], strides[1], strides[3]].map(|v| v as u32);
-            let bytes =
-                |v: [u32; 4]| -> Vec<u8> { v.iter().flat_map(|w| w.to_ne_bytes()).collect() };
+            let bytes = |v: [u32; 4]| -> Vec<u8> { v.iter().flat_map(|w| w.to_ne_bytes()).collect() };
             let (shape_bytes, stride_bytes) = (bytes(oshape), bytes(istride));
             let n32 = u32::try_from(n).map_err(|_| "element count over u32".to_string())?;
             let check = self.rt.pipeline("ojas_check_finite")?;
-            dispatch_1d(
-                &self.rt,
-                &check,
-                n.div_ceil(CHECK_PER_THREAD),
-                |b: &mut Binder<'_>| {
-                    set_gpu_buf(b, x, 0);
-                    set_gpu_buf(b, &self.status, 1);
-                    set_u32(b, n32, 2);
-                    set_u32(b, 0, 3);
-                },
-            )?;
+            dispatch_1d(&self.rt, &check, n.div_ceil(CHECK_PER_THREAD), |b: &mut Binder<'_>| {
+                set_gpu_buf(b, x, 0);
+                set_gpu_buf(b, &self.status, 1);
+                set_u32(b, n32, 2);
+                set_u32(b, 0, 3);
+            })?;
             let perm = self.rt.pipeline("ojas_permute")?;
             dispatch_1d(&self.rt, &perm, n, |b: &mut Binder<'_>| {
                 set_gpu_buf(b, x, 0);
@@ -486,11 +473,7 @@ mod bench {
                     )
                     .map_err(e("cpu attention_forward"))?;
                 let want = want.to_f32_vec().map_err(e("cpu output"))?;
-                cmp(
-                    &format!("ojas vs CPU Exact, plane {p}"),
-                    &ojas[at.clone()],
-                    &want,
-                );
+                cmp(&format!("ojas vs CPU Exact, plane {p}"), &ojas[at.clone()], &want);
                 cmp(&format!("tessl vs CPU Exact, plane {p}"), &tessl[at], &want);
             }
         }
@@ -498,10 +481,7 @@ mod bench {
     }
 
     pub fn main() -> R<()> {
-        let reps: usize = std::env::args()
-            .nth(1)
-            .and_then(|a| a.parse().ok())
-            .unwrap_or(25);
+        let reps: usize = std::env::args().nth(1).and_then(|a| a.parse().ok()).unwrap_or(25);
         if reps < 15 {
             return Err(format!("reps {reps} is under the 15 the method requires"));
         }
@@ -510,19 +490,9 @@ mod bench {
         // The pool cap `Worker::open` gives a backend opened with 8 GiB.
         rt.set_pool_cache_cap_bytes(GIB as usize);
         rt.set_async_encode(true)?;
-        rt.add_metallib_bytes(include_bytes!(concat!(
-            env!("OUT_DIR"),
-            "/ojas_per_head_gate.metallib"
-        )))?;
-        println!(
-            "device: {}, tensorops {}",
-            m.device_name(),
-            rt.has_tensorops()
-        );
-        println!(
-            "tessl kernel picked at D=64: {:?}",
-            encoder_attn_kernel(&rt, 64)
-        );
+        rt.add_metallib_bytes(include_bytes!(concat!(env!("OUT_DIR"), "/ojas_per_head_gate.metallib")))?;
+        println!("device: {}, tensorops {}", m.device_name(), rt.has_tensorops());
+        println!("tessl kernel picked at D=64: {:?}", encoder_attn_kernel(&rt, 64));
         if encoder_attn_kernel(&rt, 64) != EncoderAttnKernel::Tiled {
             return Err("tessl would not run the tiled kernel here; the verdict would be about another kernel".into());
         }
@@ -531,14 +501,9 @@ mod bench {
 
         let mut verdict = None;
         for s in SHAPES {
-            println!(
-                "\n## {} [B={}, H={}, T={}, D={}]",
-                s.name, s.b, s.h, s.t, s.d
-            );
+            println!("\n## {} [B={}, H={}, T={}, D={}]", s.name, s.b, s.h, s.t, s.d);
             let h = Host::new(&s);
-            let dev = |data: &[f32]| -> R<Tensor> {
-                m.upload(&host(data, &s.dims())?).map_err(e("upload"))
-            };
+            let dev = |data: &[f32]| -> R<Tensor> { m.upload(&host(data, &s.dims())?).map_err(e("upload")) };
             let direct = Direct {
                 m: &m,
                 q: dev(&h.q)?,
@@ -547,10 +512,7 @@ mod bench {
             };
             let routed = Routed::new(&rt, s, &h)?;
             if !check(&m, &s, &h, &direct, &routed)? {
-                return Err(format!(
-                    "{}: the arms disagree beyond the bound; no timings",
-                    s.name
-                ));
+                return Err(format!("{}: the arms disagree beyond the bound; no timings", s.name));
             }
             for _ in 0..WARMUPS {
                 timed(|| direct.run())?;

@@ -44,10 +44,7 @@ fn operands(c: &Case, seed: u64, mean: f32) -> [Tensor; 3] {
 }
 
 fn check(m: &MetalBackend, c: &Case, eps: f32, seed: u64) {
-    let tag = format!(
-        "[{},{},{},{}] groups {} eps {eps:e}",
-        c.n, c.c, c.h, c.w, c.groups
-    );
+    let tag = format!("[{},{},{},{}] groups {} eps {eps:e}", c.n, c.c, c.h, c.w, c.groups);
     let [x, w, b] = operands(c, seed, 0.5);
     let want = ok("cpu", cpu().group_norm_forward(&x, &w, &b, c.groups, eps));
     let (dx, dw, db) = (up(m, &x), up(m, &w), up(m, &b));
@@ -80,18 +77,7 @@ fn odd_shapes_and_every_group_count_match_cpu() {
     .into_iter()
     .enumerate()
     {
-        check(
-            &m,
-            &Case {
-                n,
-                c,
-                h,
-                w,
-                groups: g,
-            },
-            EPS,
-            10 + 3 * i as u64,
-        );
+        check(&m, &Case { n, c, h, w, groups: g }, EPS, 10 + 3 * i as u64);
     }
     check(
         &m,
@@ -181,50 +167,15 @@ fn a_malformed_call_is_refused_as_the_validator_refuses_it() {
     let w = rand(&[6], 91, 1.0);
     let b = rand(&[6], 92, 1.0);
     let cases: Vec<(&str, Tensor, Tensor, Tensor, usize, f32)> = vec![
-        (
-            "rank 3",
-            rand(&[2, 6, 16], 1, 1.0),
-            w.clone(),
-            b.clone(),
-            3,
-            EPS,
-        ),
+        ("rank 3", rand(&[2, 6, 16], 1, 1.0), w.clone(), b.clone(), 3, EPS),
         ("groups 0", x.clone(), w.clone(), b.clone(), 0, EPS),
-        (
-            "groups not dividing",
-            x.clone(),
-            w.clone(),
-            b.clone(),
-            4,
-            EPS,
-        ),
-        (
-            "weight shape",
-            x.clone(),
-            rand(&[5], 2, 1.0),
-            b.clone(),
-            3,
-            EPS,
-        ),
-        (
-            "bias shape",
-            x.clone(),
-            w.clone(),
-            rand(&[6, 1], 3, 1.0),
-            3,
-            EPS,
-        ),
+        ("groups not dividing", x.clone(), w.clone(), b.clone(), 4, EPS),
+        ("weight shape", x.clone(), rand(&[5], 2, 1.0), b.clone(), 3, EPS),
+        ("bias shape", x.clone(), w.clone(), rand(&[6, 1], 3, 1.0), 3, EPS),
         ("eps 0", x.clone(), w.clone(), b.clone(), 3, 0.0),
         ("eps negative", x.clone(), w.clone(), b.clone(), 3, -1e-5),
         ("eps NaN", x.clone(), w.clone(), b.clone(), 3, f32::NAN),
-        (
-            "eps infinite",
-            x.clone(),
-            w.clone(),
-            b.clone(),
-            3,
-            f32::INFINITY,
-        ),
+        ("eps infinite", x.clone(), w.clone(), b.clone(), 3, f32::INFINITY),
         (
             "u32 input",
             host_u32(&[0; 192], &[2, 6, 4, 4]),
@@ -233,20 +184,11 @@ fn a_malformed_call_is_refused_as_the_validator_refuses_it() {
             3,
             EPS,
         ),
-        (
-            "empty",
-            host(&[], &[2, 6, 0, 4]),
-            w.clone(),
-            b.clone(),
-            3,
-            EPS,
-        ),
+        ("empty", host(&[], &[2, 6, 0, 4]), w.clone(), b.clone(), 3, EPS),
     ];
     for (what, x, w, b, groups, eps) in cases {
         let want = group_norm_forward_dims(&x, &w, &b, groups, eps).expect_err(what);
-        let err = m
-            .group_norm_forward(&x, &w, &b, groups, eps)
-            .expect_err(what);
+        let err = m.group_norm_forward(&x, &w, &b, groups, eps).expect_err(what);
         assert_eq!(format!("{err:?}"), format!("{want:?}"), "{what} (host)");
         let device_ok = x.dtype() == ojas_core::DType::F32 && !x.shape().contains(&0);
         if device_ok && w.shape().iter().all(|&d| d > 0) {
@@ -322,8 +264,8 @@ fn the_partial_sums_are_charged_to_the_budget() {
         (inputs + output + partials - 4, false),
         (inputs + output + partials, true),
     ] {
-        let tight = MetalBackend::new(Budget::new(room as u64))
-            .unwrap_or_else(|e| panic!("Metal device unavailable: {e:?}"));
+        let tight =
+            MetalBackend::new(Budget::new(room as u64)).unwrap_or_else(|e| panic!("Metal device unavailable: {e:?}"));
         let (dx, dw, db) = (up(&tight, &x), up(&tight, &w), up(&tight, &b));
         let baseline = ok("live", tight.budget().live_bytes());
         let r = tight.group_norm_forward(&dx, &dw, &db, 8, EPS);
@@ -384,11 +326,7 @@ fn group_norm_is_three_kernels() {
 #[test]
 fn a_row_with_a_large_mean_and_a_small_spread_matches_cpu_at_sam_size() {
     let (m, c) = (metal(), cpu());
-    for (mean, scale, seed) in [
-        (1000.0f32, 0.0173f32, 120u64),
-        (1000.0, 1.7, 121),
-        (50.0, 0.01, 122),
-    ] {
+    for (mean, scale, seed) in [(1000.0f32, 0.0173f32, 120u64), (1000.0, 1.7, 121), (50.0, 0.01, 122)] {
         let x: Vec<f32> = values(256 * 288 * 288, seed, scale)
             .into_iter()
             .map(|v| v + mean)
@@ -402,13 +340,7 @@ fn a_row_with_a_large_mean_and_a_small_spread_matches_cpu_at_sam_size() {
             m.group_norm_forward(&up(&m, &x), &up(&m, &w), &up(&m, &b), 8, EPS),
         );
         ok("sync", m.sync());
-        same_tensor(
-            &format!("mean {mean} spread {scale}"),
-            &got,
-            &want,
-            ATOL,
-            RTOL,
-        );
+        same_tensor(&format!("mean {mean} spread {scale}"), &got, &want, ATOL, RTOL);
     }
 }
 
@@ -420,9 +352,7 @@ fn a_row_with_a_large_mean_and_a_small_spread_matches_cpu_at_sam_size() {
 fn a_variance_that_overflows_f32_is_a_fault_not_the_bias() {
     let m = metal();
     let n = 2 * 4 * 4;
-    let x: Vec<f32> = (0..n)
-        .map(|i| if i % 2 == 0 { 3.0e19 } else { -3.0e19 })
-        .collect();
+    let x: Vec<f32> = (0..n).map(|i| if i % 2 == 0 { 3.0e19 } else { -3.0e19 }).collect();
     let x = up(&m, &host(&x, &[1, 2, 4, 4]));
     let w = up(&m, &host(&[1.0, 1.0], &[2]));
     let b = up(&m, &host(&[0.5, -0.5], &[2]));
@@ -455,13 +385,7 @@ fn a_mean_near_1e20_with_a_small_spread_matches_cpu_at_sam_size() {
             m.group_norm_forward(&up(&m, &x), &up(&m, &w), &up(&m, &b), 8, EPS),
         );
         ok("sync", m.sync());
-        same_tensor(
-            &format!("mean {mean:e} spread {spread:e}"),
-            &got,
-            &want,
-            ATOL,
-            RTOL,
-        );
+        same_tensor(&format!("mean {mean:e} spread {spread:e}"), &got, &want, ATOL, RTOL);
     }
 }
 

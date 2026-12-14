@@ -71,9 +71,7 @@ fn reference(x: &[f32], cols: usize) -> Vec<Vec<u32>> {
             let mut order: Vec<u32> = (0..cols as u32).collect();
             // IEEE order: `+0.0 == -0.0`, `-inf` below every finite value.
             order.sort_by(|&a, &b| {
-                let by_value = row[b as usize]
-                    .partial_cmp(&row[a as usize])
-                    .expect("no NaN");
+                let by_value = row[b as usize].partial_cmp(&row[a as usize]).expect("no NaN");
                 by_value.then(a.cmp(&b))
             });
             order
@@ -107,11 +105,7 @@ fn check(m: &MetalBackend, x: &[f32], cols: usize, ks: &[usize]) -> Vec<(Tensor,
             let want_i = &order[..k];
             let want_v: Vec<f32> = want_i.iter().map(|&c| x[r * cols + c as usize]).collect();
             assert_eq!(&got_i[r * k..(r + 1) * k], want_i, "k={k} row {r} ids");
-            assert_eq!(
-                bits(&got_v[r * k..(r + 1) * k]),
-                bits(&want_v),
-                "k={k} row {r} values"
-            );
+            assert_eq!(bits(&got_v[r * k..(r + 1) * k]), bits(&want_v), "k={k} row {r} values");
         }
         out.push((values, ids));
     }
@@ -134,16 +128,7 @@ fn topk_rows_matches_a_full_sort_at_qwen_vocab() {
     assert_eq!(ids[50..58], [5, 6, 99, 100, 7_000, 7_001, 200_000, 248_000]);
     assert_eq!(
         bits(&values[50..58]),
-        [
-            0x8000_0000u32,
-            0,
-            0,
-            0x8000_0000,
-            0x8000_0000,
-            0,
-            0,
-            0x8000_0000
-        ]
+        [0x8000_0000u32, 0, 0, 0x8000_0000, 0x8000_0000, 0, 0, 0x8000_0000]
     );
     assert_eq!(ids[100..107], [10, 300, COLS as u32 - 1, 0, 1, 2, 3]);
     assert_eq!(values[100..103], [2.5, 2.5, -7.0]);
@@ -157,24 +142,11 @@ fn topk_rows_matches_a_full_sort_at_qwen_vocab() {
 #[test]
 fn topk_rows_small_shapes() {
     let m = metal();
-    let x = [
-        3.0,
-        -0.0,
-        f32::NEG_INFINITY,
-        0.0,
-        3.0,
-        -2.0,
-        -2.0,
-        1.0,
-        0.0,
-        -0.0,
-    ];
+    let x = [3.0, -0.0, f32::NEG_INFINITY, 0.0, 3.0, -2.0, -2.0, 1.0, 0.0, -0.0];
     check(&m, &x, 5, &[1, 3, 5]);
     check(&m, &[f32::NEG_INFINITY, -1.0], 1, &[1]);
     let mut s = 3u64;
-    let many: Vec<f32> = (0..300 * 9)
-        .map(|_| ((next(&mut s) >> 40) % 4) as f32 - 1.5)
-        .collect();
+    let many: Vec<f32> = (0..300 * 9).map(|_| ((next(&mut s) >> 40) % 4) as f32 - 1.5).collect();
     check(&m, &many, 9, &[1, 4, 9]);
 }
 
@@ -237,31 +209,13 @@ fn topk_rows_refusals() {
     for k in [0, 4, usize::MAX] {
         let err = m.topk_rows(&x, k).unwrap_err();
         assert!(
-            matches!(
-                err,
-                OjasError::OutOfRange {
-                    op: "topk_rows",
-                    ..
-                }
-            ),
+            matches!(err, OjasError::OutOfRange { op: "topk_rows", .. }),
             "k={k}: {err:?}"
         );
     }
-    let wide = up(
-        &m,
-        &host(&vec![1.0; METAL_TOPK_MAX_K + 1], &[1, METAL_TOPK_MAX_K + 1]),
-    );
+    let wide = up(&m, &host(&vec![1.0; METAL_TOPK_MAX_K + 1], &[1, METAL_TOPK_MAX_K + 1]));
     let err = m.topk_rows(&wide, METAL_TOPK_MAX_K + 1).unwrap_err();
-    assert!(
-        matches!(
-            err,
-            OjasError::Unsupported {
-                op: "topk_rows",
-                ..
-            }
-        ),
-        "{err:?}"
-    );
+    assert!(matches!(err, OjasError::Unsupported { op: "topk_rows", .. }), "{err:?}");
     let (values, ids) = ok("topk at the bound", m.topk_rows(&wide, METAL_TOPK_MAX_K));
     let got = m.download(&ids).unwrap();
     let values = m.download(&values).unwrap().to_f32_vec().unwrap();

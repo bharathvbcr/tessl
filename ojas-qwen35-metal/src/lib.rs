@@ -19,9 +19,7 @@ pub fn cross_check_with_tessl(text: &str, cfg: &Qwen35TextConfig) -> Result<()> 
         .layers
         .iter()
         .map(|k| match k {
-            tessl::qwen35_model::LayerKind::LinearAttention => {
-                ojas_qwen35::LayerKind::LinearAttention
-            }
+            tessl::qwen35_model::LayerKind::LinearAttention => ojas_qwen35::LayerKind::LinearAttention,
             tessl::qwen35_model::LayerKind::FullAttention => ojas_qwen35::LayerKind::FullAttention,
         })
         .collect();
@@ -33,11 +31,7 @@ pub fn cross_check_with_tessl(text: &str, cfg: &Qwen35TextConfig) -> Result<()> 
             cfg.intermediate.to_string(),
         ),
         ("vocab_size", t.vocab.to_string(), cfg.vocab.to_string()),
-        (
-            "layer_types",
-            format!("{kinds:?}"),
-            format!("{:?}", cfg.layers),
-        ),
+        ("layer_types", format!("{kinds:?}"), format!("{:?}", cfg.layers)),
         (
             "linear_num_key_heads",
             t.gdn.k_heads().to_string(),
@@ -68,16 +62,8 @@ pub fn cross_check_with_tessl(text: &str, cfg: &Qwen35TextConfig) -> Result<()> 
             t.attn.kv_heads().to_string(),
             cfg.kv_heads.to_string(),
         ),
-        (
-            "head_dim",
-            t.attn.head_dim().to_string(),
-            cfg.head_dim.to_string(),
-        ),
-        (
-            "rotary_dim",
-            t.rotary_dim.to_string(),
-            cfg.rotary_dim.to_string(),
-        ),
+        ("head_dim", t.attn.head_dim().to_string(), cfg.head_dim.to_string()),
+        ("rotary_dim", t.rotary_dim.to_string(), cfg.rotary_dim.to_string()),
         (
             "rope_theta (f32)",
             t.rope_theta.to_string(),

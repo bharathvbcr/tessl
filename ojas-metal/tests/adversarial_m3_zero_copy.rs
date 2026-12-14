@@ -3,8 +3,7 @@
 #![allow(clippy::needless_range_loop)]
 
 use ojas_core::{
-    BackendCore, BackendFloat, BackendId, Budget, DType, DeviceBuffer, MappedBuffer, OjasError,
-    Tensor, Timeline,
+    BackendCore, BackendFloat, BackendId, Budget, DType, DeviceBuffer, MappedBuffer, OjasError, Tensor, Timeline,
 };
 use std::sync::Arc;
 use tessl::shared_buf::SharedAlloc;
@@ -41,16 +40,14 @@ fn upload_mapped_shared_buf_is_strictly_zero_copy_and_matches_bits() {
     }
 
     // 2. Wrap into MappedBuffer
-    let mapped_tensor = Tensor::from_mapped(Arc::new(shared), &[256, 1024], DType::F32, &budget)
-        .expect("Tensor::from_mapped");
+    let mapped_tensor =
+        Tensor::from_mapped(Arc::new(shared), &[256, 1024], DType::F32, &budget).expect("Tensor::from_mapped");
 
     // 3. Measure memory allocated by backend before upload
     let mem_before = backend.memory().unwrap().allocated;
 
     // 4. Upload the mapped tensor to backend
-    let dev_tensor = backend
-        .upload(&mapped_tensor)
-        .expect("upload mapped tensor");
+    let dev_tensor = backend.upload(&mapped_tensor).expect("upload mapped tensor");
     backend.sync().expect("sync");
 
     // 5. Measure memory allocated by backend after upload
@@ -79,9 +76,7 @@ fn upload_mapped_shared_buf_is_strictly_zero_copy_and_matches_bits() {
     }
 
     // 7. Execute a compute op on the adopted tensor (e.g., scale)
-    let scaled = backend
-        .scale_forward(&dev_tensor, 2.0)
-        .expect("scale_forward");
+    let scaled = backend.scale_forward(&dev_tensor, 2.0).expect("scale_forward");
     backend.sync().expect("sync");
     let scaled_dl = backend
         .download(&scaled)
@@ -180,9 +175,7 @@ fn upload_non_metal_mapped_buffer_refuses_fail_closed() {
     let budget = Budget::new(64 << 20);
     let backend = ojas_metal::MetalBackend::new(budget.clone()).expect("Metal device");
 
-    let mock = MockCpuMappedBuffer {
-        data: vec![0u8; 1024],
-    };
+    let mock = MockCpuMappedBuffer { data: vec![0u8; 1024] };
     let tensor = Tensor::from_mapped(Arc::new(mock), &[256], DType::F32, &budget).unwrap();
 
     let res = backend.upload(&tensor);
@@ -221,14 +214,8 @@ fn budget_capacity_exhaustion_is_intercepted_and_recycles_cleanly() {
 
     // Verify backend is still functional after refusal
     let small = Tensor::from_f32(&[42.0f32; 16], &[16], &tight_budget).unwrap();
-    let dev = backend
-        .upload(&small)
-        .expect("subsequent small upload must succeed");
+    let dev = backend.upload(&small).expect("subsequent small upload must succeed");
     backend.sync().expect("sync");
-    let back = backend
-        .download(&dev)
-        .expect("download")
-        .to_f32_vec()
-        .unwrap();
+    let back = backend.download(&dev).expect("download").to_f32_vec().unwrap();
     assert_eq!(back[0], 42.0);
 }

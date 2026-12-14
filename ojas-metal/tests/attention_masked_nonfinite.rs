@@ -42,11 +42,7 @@ const W: usize = 10;
 const KV_HEAD: usize = 1;
 const POS: usize = 20;
 
-const BAD: [(&str, f32); 3] = [
-    ("NaN", f32::NAN),
-    ("+inf", f32::INFINITY),
-    ("-inf", f32::NEG_INFINITY),
-];
+const BAD: [(&str, f32); 3] = [("NaN", f32::NAN), ("+inf", f32::INFINITY), ("-inf", f32::NEG_INFINITY)];
 
 type Fill = Box<dyn Fn(usize) -> Option<f32>>;
 
@@ -54,10 +50,7 @@ type Fill = Box<dyn Fn(usize) -> Option<f32>>;
 fn fills(bad: f32) -> [(&'static str, Fill); 2] {
     [
         ("row", Box::new(move |_| Some(bad))),
-        (
-            "first element",
-            Box::new(move |j| Some(if j == 0 { bad } else { 0.5 })),
-        ),
+        ("first element", Box::new(move |j| Some(if j == 0 { bad } else { 0.5 }))),
     ]
 }
 
@@ -121,10 +114,7 @@ fn a_non_finite_value_row_is_a_deferred_fault_in_the_backward() {
     // Finite saved statistics from the zeroed forward: the fault below is
     // the poisoned `V` row's own.
     let [q, k, v0, gy] = inputs(&m, |_| Some(0.0));
-    let (y, lse) = ok(
-        "zeroed forward",
-        m.causal_sdpa_forward(&q, &k, &v0, Some(W)),
-    );
+    let (y, lse) = ok("zeroed forward", m.causal_sdpa_forward(&q, &k, &v0, Some(W)));
     ok("sync", m.sync());
     for (name, bad) in BAD {
         for (shape, fill) in fills(bad) {
@@ -158,11 +148,7 @@ fn the_kernel_comment_says_p_is_zeroed_and_v_is_not() {
         !source.contains("every block entry\n// outside the window or past T is set to exactly 0"),
         "the false claim is back"
     );
-    for needle in [
-        "what is zeroed, not those operands",
-        "0 * NaN",
-        "NonFinite fault",
-    ] {
+    for needle in ["what is zeroed, not those operands", "0 * NaN", "NonFinite fault"] {
         assert!(source.contains(needle), "kernel comment lost {needle:?}");
     }
 }
@@ -185,8 +171,7 @@ fn the_kernel_comment_says_p_is_zeroed_and_v_is_not() {
 ///   (`qwen35_common`'s `to_host`);
 /// - the fault is not lost: the next `ojas_core::BackendCore::download` reports it, once.
 #[test]
-fn a_non_finite_padding_embedding_row_reaches_the_real_positions_and_faults_at_the_next_sync_point()
-{
+fn a_non_finite_padding_embedding_row_reaches_the_real_positions_and_faults_at_the_next_sync_point() {
     const REAL: usize = 40;
     for (name, bad) in BAD {
         let m = metal();
@@ -207,10 +192,7 @@ fn a_non_finite_padding_embedding_row_reaches_the_real_positions_and_faults_at_t
         // is raised.
         let raw = down(&y);
         let real = &raw[..REAL * D];
-        assert!(
-            real.iter().all(|v| !v.is_finite()),
-            "{name}: real positions"
-        );
+        assert!(real.iter().all(|v| !v.is_finite()), "{name}: real positions");
         // The backend's own read reports the first fault in recording order,
         // and only once.
         match m.download(&y) {

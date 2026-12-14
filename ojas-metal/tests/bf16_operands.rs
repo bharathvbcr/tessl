@@ -8,9 +8,7 @@
 mod common;
 
 use common::{down, host, metal, ok, rand, up, values, GIB};
-use ojas_core::{
-    bf16_to_f32, f32_to_bf16, BackendCore, BackendModule, Budget, DType, OjasError, Tensor,
-};
+use ojas_core::{bf16_to_f32, f32_to_bf16, BackendCore, BackendModule, Budget, DType, OjasError, Tensor};
 use ojas_metal::MetalBackend;
 
 fn bits(t: &Tensor) -> Vec<u32> {
@@ -28,10 +26,7 @@ fn half_bits(t: &Tensor) -> Vec<u16> {
 fn pair(data: &[f32], shape: &[usize]) -> (Tensor, Tensor) {
     let b: Vec<u16> = data.iter().map(|&v| f32_to_bf16(v)).collect();
     let w: Vec<f32> = b.iter().map(|&h| bf16_to_f32(h)).collect();
-    let half = ok(
-        "bf16 host",
-        Tensor::from_bf16_bits(&b, shape, &Budget::new(GIB)),
-    );
+    let half = ok("bf16 host", Tensor::from_bf16_bits(&b, shape, &Budget::new(GIB)));
     (half, host(&w, shape))
 }
 
@@ -71,8 +66,7 @@ fn metal_takes_bf16_operands() {
 /// conversions' bits. The counts are the CPU's.
 #[test]
 fn metal_keeps_the_bf16_operand_contract() {
-    let r = ojas_oracle::bf16_operands::bf16_operand_contract(&metal())
-        .unwrap_or_else(|f| panic!("{f}"));
+    let r = ojas_oracle::bf16_operands::bf16_operand_contract(&metal()).unwrap_or_else(|f| panic!("{f}"));
     eprintln!("metal: {r:?}");
     // The tied table: one Bf16 slot (2 layouts) in embedding_forward,
     // embedding_backward and 8 fused cross-entropy calls (2 chunks, each
@@ -124,21 +118,12 @@ fn device_conversions_match_the_host_bit_for_bit() {
 
     // Refusals: a host tensor is placement, a U32 one dtype.
     let err = m.to_f32(&h).unwrap_err();
-    assert!(
-        matches!(err, OjasError::Placement { op: "to_f32", .. }),
-        "{err:?}"
-    );
+    assert!(matches!(err, OjasError::Placement { op: "to_f32", .. }), "{err:?}");
     let err = m.to_bf16(&host(&[1.0], &[1])).unwrap_err();
-    assert!(
-        matches!(err, OjasError::Placement { op: "to_bf16", .. }),
-        "{err:?}"
-    );
+    assert!(matches!(err, OjasError::Placement { op: "to_bf16", .. }), "{err:?}");
     let ids = up(&m, &common::host_u32(&[1, 2], &[2]));
     let err = m.to_f32(&ids).unwrap_err();
-    assert!(
-        matches!(err, OjasError::Dtype { op: "to_f32", .. }),
-        "{err:?}"
-    );
+    assert!(matches!(err, OjasError::Dtype { op: "to_f32", .. }), "{err:?}");
 }
 
 #[test]
@@ -262,15 +247,7 @@ fn a_bf16_operand_that_rounded_to_infinity_is_a_non_finite_fault() {
     let x = up(&m, &rand(&[3, 4], 32, 1.0));
     let _y = ok("recorded", m.linear_forward(&x, &wb));
     let err = m.sync().unwrap_err();
-    assert!(
-        matches!(
-            err,
-            OjasError::NonFinite {
-                op: "linear_forward"
-            }
-        ),
-        "{err:?}"
-    );
+    assert!(matches!(err, OjasError::NonFinite { op: "linear_forward" }), "{err:?}");
 }
 
 /// The tied table resident as `Bf16`: the gather and the fused head read it
@@ -288,9 +265,7 @@ fn a_bf16_tied_table_is_read_in_place_by_the_gather_and_the_fused_head() {
     let base = live(&m);
     let (th, tf) = (up(&m, &half), up(&m, &full));
     assert_eq!(live(&m) - base, table_f32 + table_f32 / 2, "resident bytes");
-    let ids_host: Vec<u32> = (0..n as u32)
-        .map(|i| (i * 977 + 5) % vocab as u32)
-        .collect();
+    let ids_host: Vec<u32> = (0..n as u32).map(|i| (i * 977 + 5) % vocab as u32).collect();
     let ids = up(&m, &common::host_u32(&ids_host, &[n]));
     let x = up(&m, &rand(&[n, dim], 32, 1.0));
     let g = up(&m, &rand(&[n, dim], 33, 1.0));
@@ -300,14 +275,8 @@ fn a_bf16_tied_table_is_read_in_place_by_the_gather_and_the_fused_head() {
     let embed_bwd = |t: &Tensor| bits(&ok("embed bwd", m.embedding_backward(t, &ids, &g)));
     assert_eq!(embed_bwd(&th), embed_bwd(&tf), "embedding backward");
     for chunk in [
-        ojas_core::CeChunk {
-            rows: 7,
-            cols: 1024,
-        },
-        ojas_core::CeChunk {
-            rows: n,
-            cols: vocab,
-        },
+        ojas_core::CeChunk { rows: 7, cols: 1024 },
+        ojas_core::CeChunk { rows: n, cols: vocab },
     ] {
         let lce = |t: &Tensor| -> Vec<Vec<u32>> {
             let r = ok(
@@ -328,10 +297,7 @@ fn a_bf16_tied_table_is_read_in_place_by_the_gather_and_the_fused_head() {
     // scratch is LceGeom::scratch's: the logit tile, four stats a tile row
     // (max, sum, target logit, target-excluded sum), the loss rows and their
     // reduction, and the two gradient tiles.
-    let chunk = ojas_core::CeChunk {
-        rows: 8,
-        cols: 1024,
-    };
+    let chunk = ojas_core::CeChunk { rows: 8, cols: 1024 };
     let inputs = table_f32 / 2 + (n * 4 + 2 * n * dim * 4) as u64;
     let outputs = 4 + (n * dim * 4) as u64 + table_f32;
     let scratch = 4 * (8 * 1024 + 4 * 8 + n + 2 + 8 * dim + 2 * 1024 * dim) as u64;
@@ -342,10 +308,7 @@ fn a_bf16_tied_table_is_read_in_place_by_the_gather_and_the_fused_head() {
     );
     let small = m.with_budget(Budget::new(room));
     let th = ok("upload small", small.upload(&half));
-    let ids = ok(
-        "ids small",
-        small.upload(&common::host_u32(&ids_host, &[n])),
-    );
+    let ids = ok("ids small", small.upload(&common::host_u32(&ids_host, &[n])));
     let x = ok("x small", small.upload(&rand(&[n, dim], 32, 1.0)));
     let g = ok("g small", small.upload(&rand(&[n, dim], 33, 1.0)));
     let r = ok(
@@ -355,9 +318,6 @@ fn a_bf16_tied_table_is_read_in_place_by_the_gather_and_the_fused_head() {
     ok("sync", small.sync());
     drop(r);
     drop(ok("embed small", small.embedding_forward(&th, &ids)));
-    drop(ok(
-        "embed bwd small",
-        small.embedding_backward(&th, &ids, &g),
-    ));
+    drop(ok("embed bwd small", small.embedding_backward(&th, &ids, &g)));
     ok("sync", small.sync());
 }

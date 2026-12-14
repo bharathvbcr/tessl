@@ -33,11 +33,7 @@ fn host(v: &[f32], shape: &[usize]) -> Tensor {
 
 fn upload(w: &mut Worker, src: Tensor, n: usize) -> Arg {
     match w.run(Cmd::Upload { src }) {
-        Ok(Reply::Bufs(b)) if b.len() == 1 => Arg {
-            id: b[0].id,
-            off: 0,
-            n,
-        },
+        Ok(Reply::Bufs(b)) if b.len() == 1 => Arg { id: b[0].id, off: 0, n },
         other => panic!("upload: {other:?}"),
     }
 }
@@ -47,17 +43,8 @@ fn up_f32(w: &mut Worker, v: &[f32]) -> Arg {
 }
 
 fn read(w: &mut Worker, id: u64, n: usize) -> Vec<f32> {
-    match w.run(Cmd::Read {
-        id,
-        off: 0,
-        len: n * 4,
-    }) {
-        Ok(Reply::Bytes(b)) => b
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|c| f32::from_ne_bytes(*c))
-            .collect(),
+    match w.run(Cmd::Read { id, off: 0, len: n * 4 }) {
+        Ok(Reply::Bytes(b)) => b.as_chunks::<4>().0.iter().map(|c| f32::from_ne_bytes(*c)).collect(),
         other => panic!("read: {other:?}"),
     }
 }
@@ -70,10 +57,7 @@ fn close(what: &str, got: &[f32], want: &[f32], t: usize) {
     let atol = 2e-5 * (t as f32).sqrt();
     assert_eq!(got.len(), want.len(), "{what}: length");
     for (i, (g, e)) in got.iter().zip(want).enumerate() {
-        assert!(
-            (g - e).abs() <= atol + 1e-3 * e.abs(),
-            "{what}[{i}]: got {g} want {e}"
-        );
+        assert!((g - e).abs() <= atol + 1e-3 * e.abs(), "{what}[{i}]: got {g} want {e}");
     }
 }
 
@@ -131,8 +115,7 @@ struct Device {
 impl Device {
     fn new() -> Self {
         Device {
-            w: Worker::open(Arc::new(Waits::default()), ojas_core::Budget::new(8 << 30))
-                .expect("Metal device"),
+            w: Worker::open(Arc::new(Waits::default()), ojas_core::Budget::new(8 << 30)).expect("Metal device"),
         }
     }
 
@@ -145,11 +128,7 @@ impl Device {
         [tq, tk]: [usize; 2],
         tweak: impl FnOnce(&mut AttnBwdGeom),
     ) -> Res<Vec<Vec<f32>>> {
-        let (qa, ka, va) = (
-            up_f32(&mut self.w, q),
-            up_f32(&mut self.w, k),
-            up_f32(&mut self.w, v),
-        );
+        let (qa, ka, va) = (up_f32(&mut self.w, q), up_f32(&mut self.w, k), up_f32(&mut self.w, v));
         let (oa, la, ga) = (
             up_f32(&mut self.w, o),
             up_f32(&mut self.w, lse),
@@ -221,13 +200,9 @@ fn the_score_scale_is_the_calls() {
     // Scale 1: the CPU's scores are (q * ratio) . k * D^-0.5 = q . k.
     let want = reference([&qs, &k, &v, &gy], None, None, [tq, tk]);
     let got = dev
-        .backward(
-            [&q, &k, &v, &want.out, &want.lse, &gy],
-            None,
-            None,
-            [tq, tk],
-            |g| g.scale = 1.0,
-        )
+        .backward([&q, &k, &v, &want.out, &want.lse, &gy], None, None, [tq, tk], |g| {
+            g.scale = 1.0
+        })
         .unwrap();
     let t = tq.max(tk);
     // dQ of the unscaled Q is the CPU's (with respect to the scaled one) times
@@ -261,12 +236,7 @@ fn a_radius_keeps_the_keys_within_it() {
                 }
             }
         }
-        let want = reference(
-            [&q, &k, &v, &gy],
-            Some((&total, [B, 1, t, t])),
-            None,
-            [t, t],
-        );
+        let want = reference([&q, &k, &v, &gy], Some((&total, [B, 1, t, t])), None, [t, t]);
         let got = dev
             .backward(
                 [&q, &k, &v, &want.out, &want.lse, &gy],
@@ -279,12 +249,7 @@ fn a_radius_keeps_the_keys_within_it() {
         close(&format!("R{radius} dq"), &got[0], &want.dq, t);
         close(&format!("R{radius} dk"), &got[1], &want.dk, t);
         close(&format!("R{radius} dv"), &got[2], &want.dv, t);
-        close(
-            &format!("R{radius} dbias"),
-            &got[3],
-            want.dbias.as_deref().unwrap(),
-            t,
-        );
+        close(&format!("R{radius} dbias"), &got[3], want.dbias.as_deref().unwrap(), t);
     }
 }
 
@@ -320,13 +285,9 @@ fn query_rows_past_the_key_length_have_no_gradient() {
         }
     }
     let got = dev
-        .backward(
-            [&q, &k, &v, &out, &lse, &gy],
-            None,
-            Some(&lens),
-            [t, t],
-            |g| g.dead_rows = true,
-        )
+        .backward([&q, &k, &v, &out, &lse, &gy], None, Some(&lens), [t, t], |g| {
+            g.dead_rows = true
+        })
         .unwrap();
     close("dq", &got[0], &want.dq, t);
     close("dk", &got[1], &want.dk, t);
@@ -345,13 +306,7 @@ fn a_radius_or_dead_rows_outside_their_contract_are_refused() {
     let lse = vec![0.0; B * H * tq];
     let mut call = |lens: Option<&[u32]>, shape: [usize; 2], tweak: fn(&mut AttnBwdGeom)| {
         let (q, kv) = (&q[..B * H * shape[0] * D], &kv[..B * HKV * shape[1] * D]);
-        dev.backward(
-            [q, kv, kv, q, &lse[..B * H * shape[0]], q],
-            None,
-            lens,
-            shape,
-            tweak,
-        )
+        dev.backward([q, kv, kv, q, &lse[..B * H * shape[0]], q], None, lens, shape, tweak)
     };
     // Tq != Tk.
     assert!(call(None, [tq, tk], |g| g.radius = 2).is_err());

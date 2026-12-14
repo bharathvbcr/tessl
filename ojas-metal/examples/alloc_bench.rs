@@ -32,9 +32,7 @@ mod bench {
     use std::process::Command;
     use std::time::Instant;
 
-    use ojas_core::{
-        BackendCore, BackendModule, Budget, Conv2dParams, ConvTranspose2dParams, Tensor,
-    };
+    use ojas_core::{BackendCore, BackendModule, Budget, Conv2dParams, ConvTranspose2dParams, Tensor};
     use ojas_metal::{MetalBackend, WaitCounts};
 
     const MAX_LOAD: f64 = 6.0;
@@ -116,10 +114,7 @@ mod bench {
             .output()
             .expect("sysctl vm.loadavg");
         let text = String::from_utf8_lossy(&out.stdout).into_owned();
-        let v: Vec<f64> = text
-            .split_whitespace()
-            .filter_map(|t| t.parse().ok())
-            .collect();
+        let v: Vec<f64> = text.split_whitespace().filter_map(|t| t.parse().ok()).collect();
         assert!(v.len() >= 3, "unparsable vm.loadavg: {text:?}");
         [v[0], v[1], v[2]]
     }
@@ -131,13 +126,7 @@ mod bench {
         let field = |name: &str| -> u64 {
             text.lines()
                 .find_map(|l| l.trim().strip_prefix(name))
-                .and_then(|r| {
-                    r.trim_start_matches(':')
-                        .trim()
-                        .trim_end_matches('.')
-                        .parse()
-                        .ok()
-                })
+                .and_then(|r| r.trim_start_matches(':').trim().trim_end_matches('.').parse().ok())
                 .unwrap_or_else(|| panic!("vm_stat has no {name}: {text:?}"))
         };
         let swap = Command::new("sysctl")
@@ -147,9 +136,7 @@ mod bench {
         (
             field("Pageouts"),
             field("Swapins"),
-            String::from_utf8_lossy(&swap.stdout)
-                .trim()
-                .replace('\t', " "),
+            String::from_utf8_lossy(&swap.stdout).trim().replace('\t', " "),
         )
     }
 
@@ -261,10 +248,7 @@ mod bench {
 
     /// Upload `hosts` all at once, then drop them all.
     fn churn(mb: &MetalBackend, hosts: &[Tensor]) {
-        let live: Vec<Tensor> = hosts
-            .iter()
-            .map(|h| mb.upload(h).expect("churn upload"))
-            .collect();
+        let live: Vec<Tensor> = hosts.iter().map(|h| mb.upload(h).expect("churn upload")).collect();
         drop(live);
     }
 
@@ -273,14 +257,7 @@ mod bench {
         s / n.max(1) as f64
     }
 
-    fn attempt(
-        label: &str,
-        attempt: usize,
-        arms: &[Arm<'_>],
-        control: &Arm<'_>,
-        warmups: usize,
-        runs: usize,
-    ) -> bool {
+    fn attempt(label: &str, attempt: usize, arms: &[Arm<'_>], control: &Arm<'_>, warmups: usize, runs: usize) -> bool {
         let all: Vec<&Arm<'_>> = arms.iter().chain(std::iter::once(control)).collect();
         let count = all.len();
         let load_start = load();
@@ -289,11 +266,7 @@ mod bench {
         for round in 0..warmups + runs {
             for pass in 0..2 {
                 for step in 0..count {
-                    let i = if round % 2 == 0 {
-                        step
-                    } else {
-                        count - 1 - step
-                    };
+                    let i = if round % 2 == 0 { step } else { count - 1 - step };
                     // Untimed pass of the same arm: the pool holds its own state.
                     let _ = sample(all[i]);
                     let s = sample(all[i]);
@@ -377,11 +350,7 @@ mod bench {
             .collect();
         let ctl_med = stat(ctl_all).med;
         let quiet: Vec<bool> = (0..runs)
-            .map(|r| {
-                (0..2).all(|p| {
-                    (samples[p * count + count - 1][r].ms / ctl_med - 1.0).abs() <= CONTROL_TOL
-                })
-            })
+            .map(|r| (0..2).all(|p| (samples[p * count + count - 1][r].ms / ctl_med - 1.0).abs() <= CONTROL_TOL))
             .collect();
         let n_quiet = quiet.iter().filter(|&&q| q).count();
         for (i, arm) in all.iter().enumerate() {
@@ -434,12 +403,7 @@ mod bench {
                 let mut p = Conv2dParams::new();
                 p.stride = [1, 1];
                 p.padding = [1, 1];
-                Box::new(move || {
-                    drop(
-                        mb.conv2d_forward(&t[0], &t[1], Some(&t[2]), p)
-                            .expect("conv2d"),
-                    )
-                })
+                Box::new(move || drop(mb.conv2d_forward(&t[0], &t[1], Some(&t[2]), p).expect("conv2d")))
             }
             Kind::ConvT => {
                 let mut p = ConvTranspose2dParams::new();
@@ -457,12 +421,9 @@ mod bench {
                         .expect("interpolate"),
                 )
             }),
-            Kind::LinearBias => Box::new(move || {
-                drop(
-                    mb.linear_bias_forward(&t[0], &t[1], &t[2])
-                        .expect("linear_bias"),
-                )
-            }),
+            Kind::LinearBias => {
+                Box::new(move || drop(mb.linear_bias_forward(&t[0], &t[1], &t[2]).expect("linear_bias")))
+            }
         }
     }
 
@@ -472,8 +433,7 @@ mod bench {
                 let mut p = Conv2dParams::new();
                 p.stride = [1, 1];
                 p.padding = [1, 1];
-                mb.conv2d_forward(&t[0], &t[1], Some(&t[2]), p)
-                    .expect("conv2d")
+                mb.conv2d_forward(&t[0], &t[1], Some(&t[2]), p).expect("conv2d")
             }
             Kind::ConvT => {
                 let mut p = ConvTranspose2dParams::new();
@@ -484,9 +444,7 @@ mod bench {
             Kind::Interp => mb
                 .interpolate_bilinear_forward(&t[0], [1152, 1152], false)
                 .expect("interpolate"),
-            Kind::LinearBias => mb
-                .linear_bias_forward(&t[0], &t[1], &t[2])
-                .expect("linear_bias"),
+            Kind::LinearBias => mb.linear_bias_forward(&t[0], &t[1], &t[2]).expect("linear_bias"),
         };
         4 * numel(out.shape()) as u64
     }
@@ -509,9 +467,7 @@ mod bench {
                 mem.recommended_working_set, mem.pool_cache_cap, mem.allocated
             );
         }
-        let host = |data: &[f32], shape: &[usize]| {
-            Tensor::from_f32(data, shape, &budget24).expect("host tensor")
-        };
+        let host = |data: &[f32], shape: &[usize]| Tensor::from_f32(data, shape, &budget24).expect("host tensor");
         let dev = |m: &MetalBackend, shape: &[usize], seed: u64, scale: f32| {
             m.upload(&host(&values(numel(shape), seed, scale), shape))
                 .expect("upload")
@@ -531,10 +487,7 @@ mod bench {
             post: Box::new(|| {}),
             gates: true,
         };
-        let big: Vec<Tensor> = BIG_CHURN
-            .iter()
-            .map(|&n| host(&vec![0.0f32; n], &[n]))
-            .collect();
+        let big: Vec<Tensor> = BIG_CHURN.iter().map(|&n| host(&vec![0.0f32; n], &[n])).collect();
         let s = load();
         println!("# load_start {:.2} {:.2} {:.2}", s[0], s[1], s[2]);
         println!("# columns: row\tattempt\tarm\tbytes\tmin_ms\tp10_ms\tmedian_ms\tp90_ms\tgap_ms\tspread_ms\tpair\twaits_mean\twaits_max\tdispatches_mean\ttriggers (mean per call, nonzero)");

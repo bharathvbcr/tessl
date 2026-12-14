@@ -18,9 +18,7 @@
 mod common;
 
 use common::*;
-use ojas_core::{
-    AttentionGrad, AttentionOpts, BackendCore, BackendId, BackendModule, Budget, OjasError, Tensor,
-};
+use ojas_core::{AttentionGrad, AttentionOpts, BackendCore, BackendId, BackendModule, Budget, OjasError, Tensor};
 use ojas_metal::MetalBackend;
 use ojas_test_support::refusal::refuses_and_leaves_live_unchanged;
 
@@ -90,9 +88,7 @@ impl Operands {
             k: rand(&[c.b, c.hkv, c.tk, c.d], seed + 1, 1.0),
             v: rand(&[c.b, c.hkv, c.tk, c.d], seed + 2, 1.0),
             gy: rand(&[c.b, c.h, c.tq, c.d], seed + 4, 1.0),
-            bias: c
-                .bias
-                .map(|[b, h, q]| rand(&[b, h, q, c.tk], seed + 3, 2.0)),
+            bias: c.bias.map(|[b, h, q]| rand(&[b, h, q, c.tk], seed + 3, 2.0)),
             lens: c.lens.as_ref().map(|l| host_u32(l, &[l.len()])),
         }
     }
@@ -165,31 +161,13 @@ fn check(m: &MetalBackend, c: &Case, seed: u64) {
     );
     let want = ok(
         &tag,
-        cpu.attention_backward(
-            &host.q,
-            &host.k,
-            &host.v,
-            &y,
-            &lse,
-            &host.gy,
-            host.opts(c),
-            c.bias_grad,
-        ),
+        cpu.attention_backward(&host.q, &host.k, &host.v, &y, &lse, &host.gy, host.opts(c), c.bias_grad),
     );
     let dev = host.up(m);
     let (dy, dlse) = (up(m, &y), up(m, &lse));
     let names = ["dq", "dkv", "dbias"].map(|n| format!("ojas_attn_gen_bwd_{n}_d{}", width(c.d)));
     let before = names.each_ref().map(|n| m.kernel_dispatches(n));
-    let got = m.attention_backward(
-        &dev.q,
-        &dev.k,
-        &dev.v,
-        &dy,
-        &dlse,
-        &dev.gy,
-        dev.opts(c),
-        c.bias_grad,
-    );
+    let got = m.attention_backward(&dev.q, &dev.k, &dev.v, &dy, &dlse, &dev.gy, dev.opts(c), c.bias_grad);
     if !m.has_tensorops() {
         assert_refused_without_tensorops(&tag, &got);
         return;
@@ -197,18 +175,8 @@ fn check(m: &MetalBackend, c: &Case, seed: u64) {
     let got = ok(&tag, got);
     ok("sync", m.sync());
     let ran = names.each_ref().map(|n| m.kernel_dispatches(n));
-    assert_eq!(
-        ran[0] - before[0],
-        1,
-        "{tag}: {} did not run once",
-        names[0]
-    );
-    assert_eq!(
-        ran[1] - before[1],
-        1,
-        "{tag}: {} did not run once",
-        names[1]
-    );
+    assert_eq!(ran[0] - before[0], 1, "{tag}: {} did not run once", names[0]);
+    assert_eq!(ran[1] - before[1], 1, "{tag}: {} did not run once", names[1]);
     assert_eq!(
         ran[2] - before[2],
         u64::from(c.bias_grad),
@@ -221,22 +189,10 @@ fn check(m: &MetalBackend, c: &Case, seed: u64) {
 
     // Metal's own forward feeds the backward too: its output and lse agree
     // with the CPU's to rounding.
-    let (my, mlse) = ok(
-        &tag,
-        m.attention_forward_saving(&dev.q, &dev.k, &dev.v, dev.opts(c)),
-    );
+    let (my, mlse) = ok(&tag, m.attention_forward_saving(&dev.q, &dev.k, &dev.v, dev.opts(c)));
     let own = ok(
         &tag,
-        m.attention_backward(
-            &dev.q,
-            &dev.k,
-            &dev.v,
-            &my,
-            &mlse,
-            &dev.gy,
-            dev.opts(c),
-            c.bias_grad,
-        ),
+        m.attention_backward(&dev.q, &dev.k, &dev.v, &my, &mlse, &dev.gy, dev.opts(c), c.bias_grad),
     );
     compare(&format!("{tag} (own forward)"), c, &own, &want);
 }
@@ -260,11 +216,7 @@ fn bidirectional_and_cross_attention_match_cpu() {
             (1, 97),
             (97, 1),
         ] {
-            check(
-                &m,
-                &Case::new(2, 3, 3, tq, tk, d),
-                (d * 1000 + tq * 7 + tk) as u64,
-            );
+            check(&m, &Case::new(2, 3, 3, tq, tk, d), (d * 1000 + tq * 7 + tk) as u64);
             n += 1;
         }
     }
@@ -281,11 +233,7 @@ fn grouped_query_heads_sum_onto_their_kv_head() {
     let m = metal();
     for &(h, hkv) in &[(4usize, 2usize), (4, 1), (6, 2), (8, 1)] {
         for &(tq, tk, d) in &[(33usize, 33usize, 32usize), (7, 70, 64), (70, 7, 16)] {
-            check(
-                &m,
-                &Case::new(2, h, hkv, tq, tk, d),
-                (h * 100 + tq + d) as u64,
-            );
+            check(&m, &Case::new(2, h, hkv, tq, tk, d), (h * 100 + tq + d) as u64);
         }
     }
 }
@@ -341,20 +289,8 @@ fn key_lengths_match_cpu() {
         }
     }
     // With a bias and its gradient.
-    check(
-        &m,
-        &Case::new(2, 4, 2, 40, 70, 32)
-            .lens(&[20, 70])
-            .bias([1, 4, 40]),
-        7,
-    );
-    check(
-        &m,
-        &Case::new(2, 4, 2, 40, 70, 64)
-            .lens(&[0, 33])
-            .bias([2, 1, 1]),
-        8,
-    );
+    check(&m, &Case::new(2, 4, 2, 40, 70, 32).lens(&[20, 70]).bias([1, 4, 40]), 7);
+    check(&m, &Case::new(2, 4, 2, 40, 70, 64).lens(&[0, 33]).bias([2, 1, 1]), 8);
 }
 
 #[test]
@@ -387,11 +323,7 @@ fn causal_and_window_masks_match_cpu() {
             .bias([2, 1, 40]),
         5,
     );
-    check(
-        &m,
-        &Case::new(1, 2, 2, 33, 70, 64).causal(None).bias([1, 2, 1]),
-        6,
-    );
+    check(&m, &Case::new(1, 2, 2, 33, 70, 64).causal(None).bias([1, 2, 1]), 6);
 }
 
 /// The shapes of `ojas-cpu/tests/attention_general.rs`, which hold the CPU
@@ -424,16 +356,10 @@ fn the_cpu_general_attention_cases_match_on_metal() {
             .bias([2, 2, 6])
             .lens(&[10, 6]),
         Case::new(3, 2, 2, 4, 9, 8).bias([1, 1, 4]).lens(&[2, 0, 9]),
-        Case::new(2, 4, 2, 140, 180, 32)
-            .bias([1, 4, 140])
-            .lens(&[180, 41]),
-        Case::new(1, 3, 3, 128, 128, 64)
-            .causal(Some(20))
-            .bias([1, 1, 128]),
+        Case::new(2, 4, 2, 140, 180, 32).bias([1, 4, 140]).lens(&[180, 41]),
+        Case::new(1, 3, 3, 128, 128, 64).causal(Some(20)).bias([1, 1, 128]),
         Case::new(2, 2, 2, 66, 300, 16).bias([2, 2, 66]),
-        Case::new(1, 2, 2, 300, 300, 32)
-            .causal(None)
-            .bias([1, 2, 300]),
+        Case::new(1, 2, 2, 300, 300, 32).causal(None).bias([1, 2, 300]),
         Case::new(1, 2, 2, 260, 340, 32).lens(&[200]),
     ];
     for (n, c) in cases.iter().enumerate() {
@@ -447,16 +373,8 @@ fn the_cpu_general_attention_cases_match_on_metal() {
 fn padded_head_dims_match_cpu() {
     let m = metal();
     for &d in &[1usize, 5, 20, 33, 63, 80, 100, 128, 129, 200, 256] {
-        check(
-            &m,
-            &Case::new(1, 2, 1, 37, 41, d).bias([1, 2, 37]),
-            d as u64,
-        );
-        check(
-            &m,
-            &Case::new(1, 2, 2, 40, 40, d).causal(Some(7)),
-            d as u64 + 1,
-        );
+        check(&m, &Case::new(1, 2, 1, 37, 41, d).bias([1, 2, 37]), d as u64);
+        check(&m, &Case::new(1, 2, 2, 40, 40, d).causal(Some(7)), d as u64 + 1);
     }
 }
 
@@ -473,11 +391,7 @@ fn sam_windowed_attention_matches_cpu() {
 #[test]
 fn sam_detector_cross_attention_with_bias_matches_cpu() {
     let m = metal();
-    check(
-        &m,
-        &Case::new(1, 8, 8, 201, 5184, 32).bias([1, 8, 201]),
-        5184,
-    );
+    check(&m, &Case::new(1, 8, 8, 201, 5184, 32).bias([1, 8, 201]), 5184);
 }
 
 /// No atomics, a fixed order: the same call repeats bit for bit, with grouped
@@ -487,12 +401,8 @@ fn the_backward_is_deterministic() {
     let m = metal();
     for c in [
         Case::new(2, 4, 2, 70, 97, 32).bias([1, 1, 1]),
-        Case::new(2, 4, 1, 97, 70, 64)
-            .bias([1, 1, 97])
-            .lens(&[50, 70]),
-        Case::new(3, 4, 2, 65, 65, 16)
-            .causal(Some(20))
-            .bias([3, 4, 65]),
+        Case::new(2, 4, 1, 97, 70, 64).bias([1, 1, 97]).lens(&[50, 70]),
+        Case::new(3, 4, 2, 65, 65, 16).causal(Some(20)).bias([3, 4, 65]),
     ] {
         let cpu = cpu();
         let host = Operands::host(&c, 31);
@@ -505,16 +415,7 @@ fn the_backward_is_deterministic() {
         let run = || {
             let g = ok(
                 "backward",
-                m.attention_backward(
-                    &dev.q,
-                    &dev.k,
-                    &dev.v,
-                    &dy,
-                    &dlse,
-                    &dev.gy,
-                    dev.opts(&c),
-                    true,
-                ),
+                m.attention_backward(&dev.q, &dev.k, &dev.v, &dy, &dlse, &dev.gy, dev.opts(&c), true),
             );
             let mut all = vec![down(&g.q), down(&g.k), down(&g.v)];
             all.extend(g.bias.as_ref().map(down));
@@ -532,11 +433,7 @@ fn the_backward_is_deterministic() {
 #[test]
 fn causal_attention_backward_equals_causal_sdpa_backward() {
     let m = metal();
-    for &(t, d, window) in &[
-        (70usize, 32usize, None),
-        (33, 64, Some(9usize)),
-        (65, 16, None),
-    ] {
+    for &(t, d, window) in &[(70usize, 32usize, None), (33, 64, Some(9usize)), (65, 16, None)] {
         let shape = [2, 4, t, d];
         let kv_shape = [2, 2, t, d];
         let (q, k, v, gy) = (
@@ -546,19 +443,13 @@ fn causal_attention_backward_equals_causal_sdpa_backward() {
             up(&m, &rand(&shape, 4, 1.0)),
         );
         let (y, lse) = ok("fwd", m.causal_sdpa_forward(&q, &k, &v, window));
-        let (wq, wk, wv) = ok(
-            "causal",
-            m.causal_sdpa_backward(&q, &k, &v, &y, &lse, &gy, window),
-        );
+        let (wq, wk, wv) = ok("causal", m.causal_sdpa_backward(&q, &k, &v, &y, &lse, &gy, window));
         let opts = AttentionOpts {
             causal: true,
             window,
             ..Default::default()
         };
-        let got = ok(
-            "general",
-            m.attention_backward(&q, &k, &v, &y, &lse, &gy, opts, false),
-        );
+        let got = ok("general", m.attention_backward(&q, &k, &v, &y, &lse, &gy, opts, false));
         let tag = format!("t{t} d{d} {window:?}");
         let down_host = |t: &Tensor| host(&down(t), t.shape());
         same_bits(&format!("{tag} dq"), &got.q, &down_host(&wq));
@@ -581,28 +472,10 @@ fn refusals_match_the_validator_and_the_device_limits() {
 
     // A bias gradient without a bias is the CPU's refusal, word for word.
     let cpu_err = cpu()
-        .attention_backward(
-            &host.q,
-            &host.k,
-            &host.v,
-            &y,
-            &lse,
-            &host.gy,
-            host.opts(&c),
-            true,
-        )
+        .attention_backward(&host.q, &host.k, &host.v, &y, &lse, &host.gy, host.opts(&c), true)
         .expect_err("cpu refuses");
     let err = m
-        .attention_backward(
-            &dev.q,
-            &dev.k,
-            &dev.v,
-            &dy,
-            &dlse,
-            &dev.gy,
-            dev.opts(&c),
-            true,
-        )
+        .attention_backward(&dev.q, &dev.k, &dev.v, &dy, &dlse, &dev.gy, dev.opts(&c), true)
         .expect_err("metal refuses");
     assert_eq!(format!("{err:?}"), format!("{cpu_err:?}"));
 
@@ -613,16 +486,7 @@ fn refusals_match_the_validator_and_the_device_limits() {
     let wy = up(&m, &rand(&[1, 1, 3, 257], 5, 1.0));
     let wl = up(&m, &rand(&[1, 1, 3], 6, 1.0));
     let err = m
-        .attention_backward(
-            &dw.q,
-            &dw.k,
-            &dw.v,
-            &wy,
-            &wl,
-            &dw.gy,
-            AttentionOpts::default(),
-            false,
-        )
+        .attention_backward(&dw.q, &dw.k, &dw.v, &wy, &wl, &dw.gy, AttentionOpts::default(), false)
         .expect_err("past the limit");
     assert!(
         matches!(

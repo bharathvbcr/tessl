@@ -22,17 +22,20 @@ echo "==> sibling checkouts (ojas), before anything that would fail confusingly 
 echo "==> fmt (tessl's own packages; see scripts/fmt_check.sh for why not --all)"
 ./scripts/fmt_check.sh
 
-echo "==> build (release, all targets)"
-cargo build --release --all-targets
+echo "==> build (workspace, release, all targets)"
+cargo build --workspace --release --all-targets
 
-echo "==> clippy"
-cargo clippy --release --all-targets -- -D warnings
+echo "==> clippy (workspace)"
+cargo clippy --workspace --release --all-targets -- -D warnings
 
 echo "==> clippy (quant-prep; mtl_tensor is compiled only with the feature)"
-cargo clippy --release --all-targets --features quant-prep -- -D warnings
+cargo clippy --release --all-targets -p tessl --features quant-prep -- -D warnings
 
-echo "==> doc"
-RUSTDOCFLAGS='-D warnings' cargo doc --no-deps
+echo "==> clippy (ojas-test-support)"
+cargo clippy --manifest-path ojas-test-support/Cargo.toml --all-targets -- -D warnings
+
+echo "==> doc (workspace)"
+RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps
 
 echo "==> specs (check-specs; local only, CI runners do not have the devcouncil binary)"
 # Fails loudly when the binary is missing. Runs from $ROOT (cd above); no --project-root.
@@ -109,11 +112,14 @@ else
   SKIPS+=("Go device tests")
 fi
 
-echo "==> test (release, serialized, every binary even after a failure)"
+echo "==> test (workspace, release, serialized, every binary even after a failure)"
 # --no-fail-fast runs every test binary so one red binary does not hide the rest; the
 # script then still ends non-zero (below) if any of them failed.
 TEST_FAILED=0
-cargo test --release --no-fail-fast -- --test-threads=1 || TEST_FAILED=1
+cargo test --release --no-fail-fast --workspace -- --test-threads=1 || TEST_FAILED=1
+
+echo "==> test (ojas-test-support)"
+cargo test --manifest-path ojas-test-support/Cargo.toml || TEST_FAILED=1
 
 echo "==> torch binding GPU tests (python/tests: test_clip_coef, test_cross_entropy, test_gdn, test_qwen35, test_embedgemma2, test_embedgemma2_mm, test_embedgemma2_raw, test_embedgemma2_media)"
 # After the release tests, not before: the tiny EmbeddingGemma 2 snapshots and checkpoints these
@@ -146,7 +152,7 @@ fi
 # [python-stage:end]
 
 echo "==> test mtl_tensor (quant-prep; the default suite does not compile it)"
-mtl_out=$(cargo test --release --features quant-prep --lib mtl_tensor:: -- --test-threads=1 2>&1) || { echo "$mtl_out"; exit 1; }
+mtl_out=$(cargo test --release -p tessl --features quant-prep --lib mtl_tensor:: -- --test-threads=1 2>&1) || { echo "$mtl_out"; exit 1; }
 echo "$mtl_out"
 grep -Eq 'test result: ok\. [1-9][0-9]* passed' <<<"$mtl_out" || { echo "mtl_tensor filter matched no tests"; exit 1; }
 

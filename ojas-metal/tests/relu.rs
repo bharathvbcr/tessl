@@ -86,10 +86,7 @@ fn offset_device_views_give_the_cpu_answer() {
 #[test]
 fn a_malformed_call_is_refused_as_the_validator_refuses_it() {
     let m = metal();
-    let cases: Vec<(&str, Tensor)> = vec![
-        ("empty", host(&[], &[0, 3])),
-        ("u32", host_u32(&[1, 2], &[2])),
-    ];
+    let cases: Vec<(&str, Tensor)> = vec![("empty", host(&[], &[0, 3])), ("u32", host_u32(&[1, 2], &[2]))];
     for (what, x) in cases {
         let want = relu_forward_dims(&x).expect_err(what);
         let err = m.relu_forward(&x).expect_err(what);
@@ -107,10 +104,7 @@ fn a_non_finite_input_is_a_deferred_fault_under_the_op_name() {
         // The CPU refuses it at the call; Metal records the same refusal.
         let r = cpu().relu_forward(&host(&data, &[8, 8]));
         assert!(
-            matches!(
-                r,
-                Err(ojas_core::OjasError::NonFinite { op: "relu_forward" })
-            ),
+            matches!(r, Err(ojas_core::OjasError::NonFinite { op: "relu_forward" })),
             "{bad}: {r:?}"
         );
         let x = up(&m, &host(&data, &[8, 8]));

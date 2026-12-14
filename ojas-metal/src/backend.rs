@@ -97,45 +97,40 @@ use std::fmt;
 use std::sync::{Arc, Weak};
 
 use ojas_core::{
-    accumulate_grad_dims, adamw_step_dims, argmax_rows_dims, attention_forward_dims,
-    attention_forward_saving_dims, attention_scale, broadcast_add_forward_dims,
-    broadcast_mul_forward_dims, cached_attention_dims, causal_conv1d_silu_backward_dims,
-    causal_conv1d_silu_forward_dims, causal_sdpa_backward_dims, causal_sdpa_forward_dims,
-    causal_sdpa_grad_shape, channel_layer_norm_forward_dims, chunked_gdn_backward_dims,
+    accumulate_grad_dims, adamw_step_dims, argmax_rows_dims, attention_forward_dims, attention_forward_saving_dims,
+    attention_scale, broadcast_add_forward_dims, broadcast_mul_forward_dims, cached_attention_dims,
+    causal_conv1d_silu_backward_dims, causal_conv1d_silu_forward_dims, causal_sdpa_backward_dims,
+    causal_sdpa_forward_dims, causal_sdpa_grad_shape, channel_layer_norm_forward_dims, chunked_gdn_backward_dims,
     chunked_gdn_forward_dims, clip_grad_norm_dims, clip_scale, concat_dims, conv2d_forward_dims,
-    conv_transpose2d_forward_dims, cross_entropy_mean_backward_dims,
-    cross_entropy_mean_forward_dims, embedding_backward_dims, embedding_forward_dims, fill_dims,
-    gated_rms_norm_backward_dims, gated_rms_norm_forward_dims, gdn_log_decay_backward_dims,
-    gdn_log_decay_forward_dims, gelu_erf_forward_dims, group_norm_forward_dims,
-    interpolate_bilinear_forward_dims, kv_cache_write_dims, layer_norm_forward_dims,
-    linear_backward_dims, linear_backward_weight_dims, linear_bias_forward_dims, linear_ce_dims,
-    linear_forward_dims, mul_backward_dims, mul_forward_dims, muon_ns5_step_dims,
-    per_head_sigmoid_gate_backward_dims, per_head_sigmoid_gate_forward_dims, permute_dims,
-    refuse_unsupported_metal_gdn, refuse_unsupported_metal_general_head_dim,
-    refuse_unsupported_metal_head_dim, relu_forward_dims, residual_add_backward_dims,
-    residual_add_forward_dims, rms_norm_backward_dims, rms_norm_forward_dims,
-    rms_qk_norm_backward_dims, rms_qk_norm_forward_dims, rms_qkv_norm_forward_dims,
-    rope_half_split_backward_dims, rope_half_split_forward_dims, rope_interleaved_backward_dims,
-    rope_interleaved_forward_dims, rope_partial_backward_dims, rope_partial_forward_dims,
-    scale_forward_dims, sigmoid_backward_dims, sigmoid_forward_dims, silu_backward_dims,
-    silu_forward_dims, slice_dims, softmax_forward_dims, topk_rows_dims,
-    value_residual_blend_backward_dims, value_residual_blend_forward_dims, AdamWConfig,
-    AdamWScalars, AttentionDims, AttentionOpts, BackendCore, BackendFloat, BackendId, BackendInt,
-    BackendModule, BroadcastDims, Budget, BudgetTrimHandler, CeChunk, CeGrads, Conv1dDims,
-    Conv2dDims, Conv2dParams, ConvGrad, ConvTranspose2dDims, ConvTranspose2dParams, DType,
-    DeviceBuffer, GateDims, GatedRmsGrad, GdnDecayGrad, GdnDims, GdnForward, GdnGrad, GdnInputs,
-    InterleavedRopeDims, LinearCe, MuonNs5Config, Ns5Precision, Numerics, OjasError, OptimizerKind,
-    PartialRopeDims, PerHeadGateGrad, Reservation, RmsDims, RopeDims, RopeLayout, SdpaDims, Tensor,
-    ValueResidualGrad, MAX_PERMUTE_RANK, METAL_MAX_GENERAL_HEAD_DIM,
+    conv_transpose2d_forward_dims, cross_entropy_mean_backward_dims, cross_entropy_mean_forward_dims,
+    embedding_backward_dims, embedding_forward_dims, fill_dims, gated_rms_norm_backward_dims,
+    gated_rms_norm_forward_dims, gdn_log_decay_backward_dims, gdn_log_decay_forward_dims, gelu_erf_forward_dims,
+    group_norm_forward_dims, interpolate_bilinear_forward_dims, kv_cache_write_dims, layer_norm_forward_dims,
+    linear_backward_dims, linear_backward_weight_dims, linear_bias_forward_dims, linear_ce_dims, linear_forward_dims,
+    mul_backward_dims, mul_forward_dims, muon_ns5_step_dims, per_head_sigmoid_gate_backward_dims,
+    per_head_sigmoid_gate_forward_dims, permute_dims, refuse_unsupported_metal_gdn,
+    refuse_unsupported_metal_general_head_dim, refuse_unsupported_metal_head_dim, relu_forward_dims,
+    residual_add_backward_dims, residual_add_forward_dims, rms_norm_backward_dims, rms_norm_forward_dims,
+    rms_qk_norm_backward_dims, rms_qk_norm_forward_dims, rms_qkv_norm_forward_dims, rope_half_split_backward_dims,
+    rope_half_split_forward_dims, rope_interleaved_backward_dims, rope_interleaved_forward_dims,
+    rope_partial_backward_dims, rope_partial_forward_dims, scale_forward_dims, sigmoid_backward_dims,
+    sigmoid_forward_dims, silu_backward_dims, silu_forward_dims, slice_dims, softmax_forward_dims, topk_rows_dims,
+    value_residual_blend_backward_dims, value_residual_blend_forward_dims, AdamWConfig, AdamWScalars, AttentionDims,
+    AttentionOpts, BackendCore, BackendFloat, BackendId, BackendInt, BackendModule, BroadcastDims, Budget,
+    BudgetTrimHandler, CeChunk, CeGrads, Conv1dDims, Conv2dDims, Conv2dParams, ConvGrad, ConvTranspose2dDims,
+    ConvTranspose2dParams, DType, DeviceBuffer, GateDims, GatedRmsGrad, GdnDecayGrad, GdnDims, GdnForward, GdnGrad,
+    GdnInputs, InterleavedRopeDims, LinearCe, MuonNs5Config, Ns5Precision, Numerics, OjasError, OptimizerKind,
+    PartialRopeDims, PerHeadGateGrad, Reservation, RmsDims, RopeDims, RopeLayout, SdpaDims, Tensor, ValueResidualGrad,
+    MAX_PERMUTE_RANK, METAL_MAX_GENERAL_HEAD_DIM,
 };
 
 use crate::layout::{CONV1D_BWD_ROWS, CONV1D_WIDTHS, GATED_RMS_BWD_MAX_DIM, GATED_RMS_BWD_ROWS};
 use crate::link::Conv2dTensorOps;
 use crate::link::{
-    cached_attn_origin, cached_attn_part, check_mem_cap, check_overlap_dispatches, copied_at,
-    metal_err, norm_chunks, rms_w_chunks, Arg, AttnExtra, AttnGeom, BilinearGeom, Cmd, Conv1dGeom,
-    ConvGeom, EmbedRows, EncAttnGeom, GdnArgs, GroupNormGeom, Lane, LceGeom, Link, ReadAs, Reply,
-    Res, RmsSide, RopeMode, SdpaGeom, UploadCounts, WaitCounts, Waits, SQ_OUT_WORDS,
+    cached_attn_origin, cached_attn_part, check_mem_cap, check_overlap_dispatches, copied_at, metal_err, norm_chunks,
+    rms_w_chunks, Arg, AttnExtra, AttnGeom, BilinearGeom, Cmd, Conv1dGeom, ConvGeom, EmbedRows, EncAttnGeom, GdnArgs,
+    GroupNormGeom, Lane, LceGeom, Link, ReadAs, Reply, Res, RmsSide, RopeMode, SdpaGeom, UploadCounts, WaitCounts,
+    Waits, SQ_OUT_WORDS,
 };
 use crate::permute;
 
@@ -247,10 +242,7 @@ pub(crate) struct MetalTrimHandler {
 impl fmt::Debug for MetalTrimHandler {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MetalTrimHandler")
-            .field(
-                "device",
-                &self.link.upgrade().map(|l| l.device_name().to_string()),
-            )
+            .field("device", &self.link.upgrade().map(|l| l.device_name().to_string()))
             .finish()
     }
 }
@@ -492,9 +484,7 @@ impl MetalBackend {
         }));
         match self.link.call(Cmd::Run(job))? {
             Reply::Done => Ok(()),
-            other => Err(metal_err(format!(
-                "with_runtime: device returned {other:?}"
-            ))),
+            other => Err(metal_err(format!("with_runtime: device returned {other:?}"))),
         }
     }
 
@@ -721,11 +711,7 @@ impl MetalBackend {
             u32_dim(OP, cols)?;
             plus(
                 OP,
-                plus(
-                    OP,
-                    plus(OP, cols, prod)?,
-                    copied_elems(OP, ReadAs::Matrix, &[w])?,
-                )?,
+                plus(OP, plus(OP, cols, prod)?, copied_elems(OP, ReadAs::Matrix, &[w])?)?,
                 lane_copies(OP, lane, cols, w.n)?,
             )?
         };
@@ -830,12 +816,8 @@ impl MetalBackend {
         const OP: &str = "attention_forward";
         let dims = attention_forward_dims(q, k, v, &opts)?;
         let (q, k, v) = (self.widened(q)?, self.widened(k)?, self.widened(v)?);
-        if !self.bf16_accumulation()
-            && routes_to_encoder_attn_within(&dims, self.link.has_tensorops(), f64::INFINITY)
-        {
-            if let Some(output) =
-                self.encoder_attn_forward(OP, &dims, [&q, &k, &v], (opts.key_lens, opts.scale))?
-            {
+        if !self.bf16_accumulation() && routes_to_encoder_attn_within(&dims, self.link.has_tensorops(), f64::INFINITY) {
+            if let Some(output) = self.encoder_attn_forward(OP, &dims, [&q, &k, &v], (opts.key_lens, opts.scale))? {
                 return Ok(output);
             }
         }
@@ -884,11 +866,7 @@ impl MetalBackend {
     /// `"runs"`, `"transpose"` or `"generic"` (`src/permute.rs`). Validates
     /// as `permute` does and records nothing. Not a stable API.
     #[doc(hidden)]
-    pub fn permute_pattern(
-        &self,
-        input: &Tensor,
-        dims: &[usize],
-    ) -> Result<&'static str, OjasError> {
+    pub fn permute_pattern(&self, input: &Tensor, dims: &[usize]) -> Result<&'static str, OjasError> {
         match self.permute_cmd(input, dims, false)?.1 {
             Cmd::Permute {
                 x,
@@ -931,9 +909,7 @@ impl MetalBackend {
     pub fn set_inline_uploads(&self, on: bool) -> Result<(), OjasError> {
         match self.link.call(Cmd::InlineUploads { on })? {
             Reply::Done => Ok(()),
-            other => Err(metal_err(format!(
-                "set_inline_uploads: device returned {other:?}"
-            ))),
+            other => Err(metal_err(format!("set_inline_uploads: device returned {other:?}"))),
         }
     }
 
@@ -1005,9 +981,7 @@ impl MetalBackend {
         check_overlap_dispatches(dispatches)?;
         match self.link.call(Cmd::SetOverlap { dispatches })? {
             Reply::Done => Ok(()),
-            other => Err(metal_err(format!(
-                "set_overlap_dispatches: device returned {other:?}"
-            ))),
+            other => Err(metal_err(format!("set_overlap_dispatches: device returned {other:?}"))),
         }
     }
 
@@ -1159,13 +1133,7 @@ impl MetalBackend {
     /// (`ignore` is skipped). Returns the count of ids neither ignored nor
     /// out of range. The first out-of-range position is
     /// [`OjasError::OutOfRange`], as the device check reported it.
-    fn ids(
-        &self,
-        op: &'static str,
-        t: &Tensor,
-        limit: u32,
-        ignore: Option<u32>,
-    ) -> Res<(Arg, u32)> {
+    fn ids(&self, op: &'static str, t: &Tensor, limit: u32, ignore: Option<u32>) -> Res<(Arg, u32)> {
         let a = self.arg(op, t, DType::U32)?;
         let known = t
             .device_buffer()
@@ -1178,9 +1146,7 @@ impl MetalBackend {
                 if *bound > limit {
                     return Err(OjasError::OutOfRange {
                         op,
-                        detail: format!(
-                            "device-produced ids are only known to be below {bound}, past {limit}"
-                        ),
+                        detail: format!("device-produced ids are only known to be below {bound}, past {limit}"),
                     });
                 }
                 if ignore.is_some_and(|i| i < *bound) {
@@ -1221,13 +1187,7 @@ impl MetalBackend {
 
     /// Reserve every output, hold `scratch` elements for the call, run `cmd`,
     /// and wrap the outputs in the order given.
-    fn outputs(
-        &self,
-        op: &'static str,
-        shapes: &[&[usize]],
-        scratch: usize,
-        cmd: Cmd,
-    ) -> Res<Vec<Tensor>> {
+    fn outputs(&self, op: &'static str, shapes: &[&[usize]], scratch: usize, cmd: Cmd) -> Res<Vec<Tensor>> {
         self.outputs_with(op, shapes, scratch, cmd, self.bf16_accumulation())
     }
 
@@ -1308,12 +1268,7 @@ impl MetalBackend {
 
     /// The output shape and the [`Cmd::Permute`] of `input` by `dims`, after
     /// `permute_dims` has validated them.
-    fn permute_cmd(
-        &self,
-        input: &Tensor,
-        dims: &[usize],
-        generic: bool,
-    ) -> Result<(Vec<usize>, Cmd), OjasError> {
+    fn permute_cmd(&self, input: &Tensor, dims: &[usize], generic: bool) -> Result<(Vec<usize>, Cmd), OjasError> {
         const OP: &str = "permute";
         let out = permute_dims(input, dims)?;
         let x = self.f32(OP, input)?;
@@ -1335,14 +1290,7 @@ impl MetalBackend {
     }
 
     /// `a + b` or `a * b` over a broadcast whose dims the caller validated.
-    fn broadcast(
-        &self,
-        op: &'static str,
-        mul: bool,
-        a: &Tensor,
-        b: &Tensor,
-        dims: &BroadcastDims,
-    ) -> Res<Tensor> {
+    fn broadcast(&self, op: &'static str, mul: bool, a: &Tensor, b: &Tensor, dims: &BroadcastDims) -> Res<Tensor> {
         let (x, y) = (self.f32(op, a)?, self.f32(op, b)?);
         let mut oshape = [1u32; MAX_PERMUTE_RANK];
         let mut xstride = [0u32; MAX_PERMUTE_RANK];
@@ -1478,17 +1426,13 @@ impl MetalBackend {
         let output = self.reserve(op, n)?;
         let _scratch = match self.reserve(op, scratch) {
             Ok(held) => held,
-            Err(OjasError::CapacityExceeded { .. })
-                if dims.head_dim <= METAL_MAX_GENERAL_HEAD_DIM as usize =>
-            {
+            Err(OjasError::CapacityExceeded { .. }) if dims.head_dim <= METAL_MAX_GENERAL_HEAD_DIM as usize => {
                 return Ok(None)
             }
             Err(e) => return Err(e),
         };
         let mut out = self.call_wrap(op, &[q.shape()], vec![output], cmd)?;
-        out.pop()
-            .map(Some)
-            .ok_or_else(|| metal_err(format!("{op}: no output")))
+        out.pop().map(Some).ok_or_else(|| metal_err(format!("{op}: no output")))
     }
 
     /// General attention forward after its validator: the output and the
@@ -1561,15 +1505,7 @@ impl MetalBackend {
             };
         if flash && self.link.has_tensorops() {
             return self
-                .outputs(
-                    op,
-                    &shapes,
-                    0,
-                    command(AttnGeom {
-                        flash: true,
-                        ..geom
-                    }),
-                )
+                .outputs(op, &shapes, 0, command(AttnGeom { flash: true, ..geom }))
                 .and_then(|outs| {
                     let mut it = outs.into_iter();
                     match (it.next(), it.next()) {
@@ -1611,9 +1547,7 @@ impl MetalBackend {
         let run = |g: AttnGeom, scratch: usize| self.outputs(op, &shapes, scratch, command(g));
         let outputs = match tiled {
             Some((tiled_geom, words)) => match run(tiled_geom, words) {
-                Err(OjasError::CapacityExceeded { .. }) if no_room == NoRoom::Scalar => {
-                    run(geom, 0)
-                }
+                Err(OjasError::CapacityExceeded { .. }) if no_room == NoRoom::Scalar => run(geom, 0),
                 other => other,
             },
             None => run(geom, 0),
@@ -1638,11 +1572,7 @@ impl MetalBackend {
         bf16_accum: bool,
     ) -> Res<(Tensor, Tensor, Tensor)> {
         let [q, k, v, ..] = operands;
-        let mut args = [Arg {
-            id: 0,
-            off: 0,
-            n: 0,
-        }; 6];
+        let mut args = [Arg { id: 0, off: 0, n: 0 }; 6];
         for (slot, t) in args.iter_mut().zip(operands) {
             *slot = self.f32(op, t)?;
         }
@@ -1665,14 +1595,7 @@ impl MetalBackend {
 
     /// One RMSNorm operand set whose shapes `dims` already validated: x, w
     /// and the gradient placed in that order, then the 32-bit caps.
-    fn rms_side(
-        &self,
-        op: &'static str,
-        dims: RmsDims,
-        x: &Tensor,
-        w: &Tensor,
-        gy: Option<&Tensor>,
-    ) -> Res<RmsSide> {
+    fn rms_side(&self, op: &'static str, dims: RmsDims, x: &Tensor, w: &Tensor, gy: Option<&Tensor>) -> Res<RmsSide> {
         let xa = self.f32(op, x)?;
         let wa = self.f32(op, w)?;
         let ga = gy.map(|g| self.f32(op, g)).transpose()?;
@@ -1739,11 +1662,7 @@ impl MetalBackend {
         let Ok(_k_scratch) = self.reserve(op, scratch_of(&k_side)) else {
             return Ok(None);
         };
-        let shapes: Vec<&[usize]> = q_shapes
-            .iter()
-            .chain(&k_shapes)
-            .map(Vec::as_slice)
-            .collect();
+        let shapes: Vec<&[usize]> = q_shapes.iter().chain(&k_shapes).map(Vec::as_slice).collect();
         let cmd = Cmd::Rms {
             sides: vec![q_side, k_side],
             eps,
@@ -1804,10 +1723,7 @@ fn conv1d_geom(op: &'static str, d: &Conv1dDims) -> Res<Conv1dGeom> {
     if !CONV1D_WIDTHS.contains(&d.width) {
         return Err(OjasError::Unsupported {
             op,
-            detail: format!(
-                "Metal's conv1d kernels take widths {CONV1D_WIDTHS:?}, got {}",
-                d.width
-            ),
+            detail: format!("Metal's conv1d kernels take widths {CONV1D_WIDTHS:?}, got {}", d.width),
         });
     }
     u32_dim(op, product(op, &[d.batch, d.time, d.channels])?)?;
@@ -1848,11 +1764,7 @@ fn rope_partial_geom(op: &'static str, d: &PartialRopeDims) -> Res<([u32; 3], Ro
         heads: u32_dim(op, d.heads)?,
     };
     Ok((
-        [
-            u32_dim(op, d.rows)?,
-            u32_dim(op, d.dim)?,
-            u32_dim(op, d.rotary)?,
-        ],
+        [u32_dim(op, d.rows)?, u32_dim(op, d.dim)?, u32_dim(op, d.rotary)?],
         mode,
     ))
 }
@@ -1955,8 +1867,7 @@ fn pointwise_shape(d: &Conv2dDims) -> bool {
 /// The product of `dims`, saturating, wide enough that no `usize` product
 /// wraps.
 fn wide(dims: &[usize]) -> u128 {
-    dims.iter()
-        .fold(1u128, |acc, &d| acc.saturating_mul(d as u128))
+    dims.iter().fold(1u128, |acc, &d| acc.saturating_mul(d as u128))
 }
 
 /// [`require_i32_elems`] for every matrix a one-group convolution of `d`
@@ -1971,21 +1882,13 @@ fn conv2d_fits(op: &'static str, d: &Conv2dDims, route: ConvGemm) -> Res<()> {
             require_i32_elems(op, "an output image", wide(&[d.out_channels]) * px)
         }
         ConvGemm::Tops => {
-            require_i32_elems(
-                op,
-                "the input",
-                wide(&[d.batch, d.in_channels, d.height, d.width]),
-            )?;
+            require_i32_elems(op, "the input", wide(&[d.batch, d.in_channels, d.height, d.width]))?;
             require_i32_elems(
                 op,
                 "the output",
                 wide(&[d.batch, d.out_channels, d.out_height, d.out_width]),
             )?;
-            require_i32_elems(
-                op,
-                "the weight",
-                wide(&[d.out_channels, d.in_channels, kh, kw]),
-            )
+            require_i32_elems(op, "the weight", wide(&[d.out_channels, d.in_channels, kh, kw]))
         }
         ConvGemm::Im2col => {
             let rows = wide(&[d.batch, d.out_height, d.out_width]);
@@ -2225,9 +2128,7 @@ fn routes_to_encoder_attn_within(dims: &AttentionDims, tensorops: bool, max_rati
         .and_then(|bt| bt.checked_mul(dims.heads))
         .and_then(|bth| bth.checked_mul(dims.head_dim))
         .is_some_and(|n| u32::try_from(n).is_ok());
-    let padded_ok = dims.q_len > 0
-        && dims.q_len <= dims.kv_len
-        && dims.kv_len as f64 <= max_ratio * dims.q_len as f64;
+    let padded_ok = dims.q_len > 0 && dims.q_len <= dims.kv_len && dims.kv_len as f64 <= max_ratio * dims.q_len as f64;
     // Key lengths (dead query rows) and a radius are defined for `Tq == Tk`
     // only; a shorter Q would be padded, and a padded row is not a dead one.
     let masks_ok = !(dims.key_lens || dims.radius.is_some()) || dims.q_len == dims.kv_len;
@@ -2261,12 +2162,7 @@ fn attn_extra(op: &'static str, dims: &AttentionDims, scale: Option<f32>) -> Res
 /// when the head counts match, including both zero, so this never divides
 /// by zero. `bh` counts query heads. A window of at least `T` sees every
 /// earlier key and is sent as `0`.
-fn sdpa_launch(
-    op: &'static str,
-    dims: &SdpaDims,
-    window: Option<usize>,
-    backward: bool,
-) -> Res<SdpaGeom> {
+fn sdpa_launch(op: &'static str, dims: &SdpaDims, window: Option<usize>, backward: bool) -> Res<SdpaGeom> {
     let d = u32_dim(op, dims.head_dim)?;
     if backward {
         refuse_unsupported_metal_general_head_dim(BackendId::Metal, d)?;
@@ -2321,13 +2217,7 @@ fn attn_launch(op: &'static str, dims: &AttentionDims) -> Res<AttnGeom> {
         window: dims.window.map_or(Ok(0), |w| u32_dim(op, w))?,
         bias: dims
             .bias
-            .map(|b| {
-                Ok::<_, OjasError>([
-                    u32_dim(op, b.batch)?,
-                    u32_dim(op, b.heads)?,
-                    u32_dim(op, b.queries)?,
-                ])
-            })
+            .map(|b| Ok::<_, OjasError>([u32_dim(op, b.batch)?, u32_dim(op, b.heads)?, u32_dim(op, b.queries)?]))
             .transpose()?,
         has_lens: dims.key_lens,
         splits: 0,
@@ -2479,11 +2369,7 @@ fn gate_params(op: &'static str, g: &GateDims) -> Res<(u32, u32, u32, u32)> {
 
 impl MetalBackend {
     /// The gate forward, with the per-head sigmoid when `save`.
-    fn gate_forward(
-        &self,
-        [input, weight, bias, attn_out]: [&Tensor; 4],
-        save: bool,
-    ) -> Res<(Tensor, Option<Tensor>)> {
+    fn gate_forward(&self, [input, weight, bias, attn_out]: [&Tensor; 4], save: bool) -> Res<(Tensor, Option<Tensor>)> {
         const OP: &str = "per_head_sigmoid_gate_forward";
         let dims = per_head_sigmoid_gate_forward_dims(input, weight, bias, attn_out)?;
         gemm_operands_fit(OP, dims.rows, dims.d_model, dims.heads)?;
@@ -2514,9 +2400,7 @@ impl MetalBackend {
         };
         let scratch = plus(OP, units, copied_elems(OP, ReadAs::Matrix, &[x, w])?)?;
         let mut out = self.outputs(OP, shapes, scratch, cmd)?.into_iter();
-        let y = out
-            .next()
-            .ok_or_else(|| metal_err(format!("{OP}: no output")))?;
+        let y = out.next().ok_or_else(|| metal_err(format!("{OP}: no output")))?;
         Ok((y, out.next()))
     }
 
@@ -2533,12 +2417,7 @@ impl MetalBackend {
             if s.shape() != [dims.rows, dims.heads] {
                 return Err(shape(
                     OP,
-                    format!(
-                        "saved scales {:?}, expected [{}, {}]",
-                        s.shape(),
-                        dims.rows,
-                        dims.heads
-                    ),
+                    format!("saved scales {:?}, expected [{}, {}]", s.shape(), dims.rows, dims.heads),
                 ));
             }
         }
@@ -2559,12 +2438,7 @@ impl MetalBackend {
         let mut out = self
             .outputs(
                 OP,
-                &[
-                    input.shape(),
-                    weight.shape(),
-                    bias.shape(),
-                    attn_out.shape(),
-                ],
+                &[input.shape(), weight.shape(), bias.shape(), attn_out.shape()],
                 scratch,
                 Cmd::GateBwd {
                     x,
@@ -2676,11 +2550,7 @@ impl BackendCore for MetalBackend {
     /// `download`, so the fold sees one route. The fold runs on the device
     /// thread: see `ojas_core::lend` for what it must not do. Its panic is
     /// resumed on this thread and does not poison the backend.
-    fn lend_host(
-        &self,
-        tensors: &[&Tensor],
-        fold: Box<dyn ojas_core::HostFold>,
-    ) -> Result<ojas_core::Lent, OjasError> {
+    fn lend_host(&self, tensors: &[&Tensor], fold: Box<dyn ojas_core::HostFold>) -> Result<ojas_core::Lent, OjasError> {
         let mut args = Vec::new();
         args.try_reserve_exact(tensors.len())
             .map_err(|_| metal_err("lend_host: refused allocation for the window list"))?;
@@ -2701,9 +2571,7 @@ impl BackendCore for MetalBackend {
                 route: ojas_core::LendRoute::InPlace,
             }),
             Reply::Lent(crate::link::LendOutcome::Failed(e)) => Err(e),
-            Reply::Lent(crate::link::LendOutcome::Panicked(payload)) => {
-                std::panic::resume_unwind(payload)
-            }
+            Reply::Lent(crate::link::LendOutcome::Panicked(payload)) => std::panic::resume_unwind(payload),
             other => Err(metal_err(format!("lend: device returned {other:?}"))),
         }
     }
@@ -2734,9 +2602,7 @@ impl BackendCore for MetalBackend {
         })? {
             Reply::Sourced(crate::link::SourceOutcome::Done(nb)) => nb,
             Reply::Sourced(crate::link::SourceOutcome::Failed(e)) => return Err(e),
-            Reply::Sourced(crate::link::SourceOutcome::Panicked(payload)) => {
-                std::panic::resume_unwind(payload)
-            }
+            Reply::Sourced(crate::link::SourceOutcome::Panicked(payload)) => std::panic::resume_unwind(payload),
             other => return Err(metal_err(format!("{OP}: device returned {other:?}"))),
         };
         let buf: Arc<dyn DeviceBuffer> = Arc::new(MetalBuffer {
@@ -2822,9 +2688,7 @@ impl BackendCore for MetalBackend {
             }
             _ => None,
         };
-        let nb = match self.link.call(Cmd::Upload {
-            src: tensor.clone(),
-        })? {
+        let nb = match self.link.call(Cmd::Upload { src: tensor.clone() })? {
             Reply::Bufs(mut v) if v.len() == 1 => v.remove(0),
             other => return Err(metal_err(format!("{OP}: device returned {other:?}"))),
         };
@@ -2908,12 +2772,7 @@ impl BackendCore for MetalBackend {
 
     /// AdamW runs in place with no scratch; Muon reserves
     /// `muon_scratch_elems` f32 values, the figure its step charges.
-    fn optimizer_scratch_bytes(
-        &self,
-        kind: OptimizerKind,
-        rows: usize,
-        cols: usize,
-    ) -> Result<Option<u64>, OjasError> {
+    fn optimizer_scratch_bytes(&self, kind: OptimizerKind, rows: usize, cols: usize) -> Result<Option<u64>, OjasError> {
         const OP: &str = "optimizer_scratch_bytes";
         match kind {
             OptimizerKind::AdamW => Ok(Some(0)),
@@ -2942,10 +2801,7 @@ impl BackendFloat for MetalBackend {
     fn concat(&self, inputs: &[&Tensor], axis: usize) -> Result<Tensor, OjasError> {
         const OP: &str = "concat";
         let dims = concat_dims(inputs, axis)?;
-        let xs = inputs
-            .iter()
-            .map(|t| self.f32(OP, t))
-            .collect::<Res<Vec<Arg>>>()?;
+        let xs = inputs.iter().map(|t| self.f32(OP, t)).collect::<Res<Vec<Arg>>>()?;
         u32_dim(OP, product(OP, &dims.out_shape)?)?;
         let cmd = Cmd::Concat {
             xs,
@@ -2963,13 +2819,7 @@ impl BackendFloat for MetalBackend {
     /// A bit copy of rows `start..start + len` of `axis`; a non-finite element
     /// anywhere in the input is a deferred fault under `slice`, as the CPU
     /// refuses it. The output is the only charge.
-    fn slice(
-        &self,
-        input: &Tensor,
-        axis: usize,
-        start: usize,
-        len: usize,
-    ) -> Result<Tensor, OjasError> {
+    fn slice(&self, input: &Tensor, axis: usize, start: usize, len: usize) -> Result<Tensor, OjasError> {
         const OP: &str = "slice";
         let dims = slice_dims(input, axis, start, len)?;
         let x = self.f32(OP, input)?;
@@ -3066,12 +2916,7 @@ impl BackendFloat for MetalBackend {
         self.vision_reduce(input, axis, false)
     }
 
-    fn reduce_sum_backward(
-        &self,
-        grad_output: &Tensor,
-        in_shape: &[usize],
-        axis: usize,
-    ) -> Result<Tensor, OjasError> {
+    fn reduce_sum_backward(&self, grad_output: &Tensor, in_shape: &[usize], axis: usize) -> Result<Tensor, OjasError> {
         self.vision_reduce_backward(grad_output, in_shape, axis, false)
     }
 
@@ -3079,12 +2924,7 @@ impl BackendFloat for MetalBackend {
         self.vision_reduce(input, axis, true)
     }
 
-    fn reduce_mean_backward(
-        &self,
-        grad_output: &Tensor,
-        in_shape: &[usize],
-        axis: usize,
-    ) -> Result<Tensor, OjasError> {
+    fn reduce_mean_backward(&self, grad_output: &Tensor, in_shape: &[usize], axis: usize) -> Result<Tensor, OjasError> {
         self.vision_reduce_backward(grad_output, in_shape, axis, true)
     }
 
@@ -3125,12 +2965,7 @@ impl BackendFloat for MetalBackend {
         self.one(OP, a.shape(), 0, Cmd::Mul { a: aa, b: ba })
     }
 
-    fn mul_backward(
-        &self,
-        a: &Tensor,
-        b: &Tensor,
-        grad_output: &Tensor,
-    ) -> Result<(Tensor, Tensor), OjasError> {
+    fn mul_backward(&self, a: &Tensor, b: &Tensor, grad_output: &Tensor) -> Result<(Tensor, Tensor), OjasError> {
         const OP: &str = "mul_backward";
         mul_backward_dims(a, b, grad_output)?;
         let (aa, ba) = (self.f32(OP, a)?, self.f32(OP, b)?);
@@ -3183,11 +3018,7 @@ impl BackendFloat for MetalBackend {
 
     /// The derivative of the forward's own bounded evaluation, one element a
     /// thread.
-    fn gelu_tanh_backward(
-        &self,
-        input: &Tensor,
-        grad_output: &Tensor,
-    ) -> Result<Tensor, OjasError> {
+    fn gelu_tanh_backward(&self, input: &Tensor, grad_output: &Tensor) -> Result<Tensor, OjasError> {
         self.gemma_gelu_tanh_backward(input, grad_output)
     }
 
@@ -3251,12 +3082,7 @@ impl BackendFloat for MetalBackend {
 
     /// ojas's own `ojas_seq_mean_bwd`: tessl has no backward for
     /// `segment_mean_rows`.
-    fn seq_mean_backward(
-        &self,
-        x: &Tensor,
-        key_lens: &Tensor,
-        grad_output: &Tensor,
-    ) -> Result<Tensor, OjasError> {
+    fn seq_mean_backward(&self, x: &Tensor, key_lens: &Tensor, grad_output: &Tensor) -> Result<Tensor, OjasError> {
         self.gemma_seq_mean_backward(x, key_lens, grad_output)
     }
 
@@ -3268,31 +3094,21 @@ impl BackendFloat for MetalBackend {
 
     /// ojas's own `ojas_l2_normalize_bwd`, for the forward's `1e-12` only:
     /// tessl has no backward for `l2_normalize_rows`.
-    fn l2_normalize_backward(
-        &self,
-        x: &Tensor,
-        grad_output: &Tensor,
-        eps: f32,
-    ) -> Result<Tensor, OjasError> {
+    fn l2_normalize_backward(&self, x: &Tensor, grad_output: &Tensor, eps: f32) -> Result<Tensor, OjasError> {
         self.gemma_l2_normalize_backward(x, grad_output, eps)
     }
 
     fn clip_grad_norm(&self, grads: &mut [Tensor], max_norm: f32) -> Result<f32, OjasError> {
         const OP: &str = "clip_grad_norm";
         clip_grad_norm_dims(grads)?;
-        let args = grads
-            .iter()
-            .map(|g| self.f32(OP, g))
-            .collect::<Res<Vec<_>>>()?;
+        let args = grads.iter().map(|g| self.f32(OP, g)).collect::<Res<Vec<_>>>()?;
         // tessl's sq_norm scratch, reserved before the worker builds the plan:
         // a 10-word slot per gradient, the parts buffer (two words, sum and
         // shift, per piece: `SqNormPlan::parts_words`, which the worker
         // allocates by), and the six result words.
         let pieces = args.iter().map(|a| norm_chunks(a.n)).sum::<usize>();
         let _stats = self.reserve(OP, 10 * args.len() + 2 * pieces + SQ_OUT_WORDS)?;
-        let norm = match self.link.call(Cmd::ClipNorm {
-            grads: args.clone(),
-        })? {
+        let norm = match self.link.call(Cmd::ClipNorm { grads: args.clone() })? {
             Reply::Norm(n) => n,
             other => return Err(metal_err(format!("{OP}: device returned {other:?}"))),
         };
@@ -3461,11 +3277,8 @@ impl BackendInt for MetalBackend {
                 })
             })
             .collect();
-        let (Some(id_buf), Some(value_buf), true) = (owned.pop(), owned.pop(), owned.is_empty())
-        else {
-            return Err(metal_err(format!(
-                "{OP}: device did not return two outputs"
-            )));
+        let (Some(id_buf), Some(value_buf), true) = (owned.pop(), owned.pop(), owned.is_empty()) else {
+            return Err(metal_err(format!("{OP}: device did not return two outputs")));
         };
         let value_buf: Arc<dyn DeviceBuffer> = value_buf;
         let id_buf: Arc<dyn DeviceBuffer> = id_buf;
@@ -3681,24 +3494,11 @@ impl BackendModule for MetalBackend {
         )
     }
 
-    fn rms_norm_forward(
-        &self,
-        input: &Tensor,
-        weight: &Tensor,
-        eps: f32,
-    ) -> Result<Tensor, OjasError> {
+    fn rms_norm_forward(&self, input: &Tensor, weight: &Tensor, eps: f32) -> Result<Tensor, OjasError> {
         const OP: &str = "rms_norm_forward";
         let dims = rms_norm_forward_dims(input, weight, eps)?;
         let side = self.rms_side(OP, dims, input, weight, None)?;
-        self.one(
-            OP,
-            input.shape(),
-            0,
-            Cmd::Rms {
-                sides: vec![side],
-                eps,
-            },
-        )
+        self.one(OP, input.shape(), 0, Cmd::Rms { sides: vec![side], eps })
     }
 
     fn rms_norm_backward(
@@ -3716,10 +3516,7 @@ impl BackendModule for MetalBackend {
                 OP,
                 &[input.shape(), weight.shape()],
                 rms_bwd_scratch(&side),
-                Cmd::Rms {
-                    sides: vec![side],
-                    eps,
-                },
+                Cmd::Rms { sides: vec![side], eps },
             )?
             .into_iter();
         match (v.next(), v.next()) {
@@ -3728,23 +3525,13 @@ impl BackendModule for MetalBackend {
         }
     }
 
-    fn rope_half_split_forward(
-        &self,
-        x: &Tensor,
-        cos: &Tensor,
-        sin: &Tensor,
-    ) -> Result<Tensor, OjasError> {
+    fn rope_half_split_forward(&self, x: &Tensor, cos: &Tensor, sin: &Tensor) -> Result<Tensor, OjasError> {
         const OP: &str = "rope_half_split_forward";
         let dims = rope_half_split_forward_dims(x, cos, sin)?;
         rope(self, OP, &dims, x, cos, sin, false)
     }
 
-    fn rope_half_split_backward(
-        &self,
-        grad_output: &Tensor,
-        cos: &Tensor,
-        sin: &Tensor,
-    ) -> Result<Tensor, OjasError> {
+    fn rope_half_split_backward(&self, grad_output: &Tensor, cos: &Tensor, sin: &Tensor) -> Result<Tensor, OjasError> {
         const OP: &str = "rope_half_split_backward";
         let dims = rope_half_split_backward_dims(grad_output, cos, sin)?;
         rope(self, OP, &dims, grad_output, cos, sin, true)
@@ -3785,9 +3572,7 @@ impl BackendModule for MetalBackend {
         let grads = Some([grad_q, grad_k]);
         if let Some(out) = self.rms_pair(OP, [q, q_weight], [k, k_weight], grads, eps)? {
             let mut out = out.into_iter();
-            if let (Some(gq), Some(gqw), Some(gk), Some(gkw)) =
-                (out.next(), out.next(), out.next(), out.next())
-            {
+            if let (Some(gq), Some(gqw), Some(gk), Some(gkw)) = (out.next(), out.next(), out.next(), out.next()) {
                 return Ok((gq, gk, gqw, gkw));
             }
             return Err(metal_err(format!("{OP}: missing outputs")));
@@ -3868,8 +3653,7 @@ impl BackendModule for MetalBackend {
         sdpa_launch("causal_sdpa_backward_recompute", &dims, window, true)?;
         // The guard read the flag as off, so the forward runs with it off too.
         let (qw, kw, vw) = (self.widened(q)?, self.widened(k)?, self.widened(v)?);
-        let (output, lse) =
-            self.sdpa_forward("causal_sdpa_forward", &dims, window, [&qw, &kw, &vw], false)?;
+        let (output, lse) = self.sdpa_forward("causal_sdpa_forward", &dims, window, [&qw, &kw, &vw], false)?;
         self.causal_sdpa_backward(q, k, v, &output, &lse, grad_output, window)
     }
 
@@ -3887,17 +3671,10 @@ impl BackendModule for MetalBackend {
         let dims = causal_sdpa_backward_dims(q, k, v, output, lse, grad_output, window)?;
         self.refuse_bf16_attention_backward(OP)?;
         // The log-sum-exp stays F32 (the op's own check refuses a Bf16 one).
-        let [q, k, v, output, grad_output] =
-            [q, k, v, output, grad_output].map(|t| self.widened(t));
+        let [q, k, v, output, grad_output] = [q, k, v, output, grad_output].map(|t| self.widened(t));
         let (q, k, v, output, grad_output) = (q?, k?, v?, output?, grad_output?);
         // The guard read the flag as off; the command carries that, not a re-read.
-        self.sdpa_backward(
-            OP,
-            &dims,
-            window,
-            [&q, &k, &v, &output, lse, &grad_output],
-            false,
-        )
+        self.sdpa_backward(OP, &dims, window, [&q, &k, &v, &output, lse, &grad_output], false)
     }
 
     /// The inference form of [`Self::attention_forward_saving`]: it refuses
@@ -3942,9 +3719,7 @@ impl BackendModule for MetalBackend {
         let dims = attention_forward_dims(q, k, v, &opts)?;
         let (q, k, v) = (self.widened(q)?, self.widened(k)?, self.widened(v)?);
         if !self.bf16_accumulation() && routes_to_encoder_attn(&dims, self.link.has_tensorops()) {
-            if let Some(output) =
-                self.encoder_attn_forward(OP, &dims, [&q, &k, &v], (opts.key_lens, opts.scale))?
-            {
+            if let Some(output) = self.encoder_attn_forward(OP, &dims, [&q, &k, &v], (opts.key_lens, opts.scale))? {
                 return Ok(output);
             }
         }
@@ -4073,16 +3848,10 @@ impl BackendModule for MetalBackend {
         const OP: &str = "chunked_gdn_forward";
         let dims = chunked_gdn_forward_dims(inputs)?;
         let x = self.gdn_args(OP, inputs, &dims)?;
-        let shapes: [&[usize]; 3] = [
-            inputs.v.shape(),
-            &dims.state_shape(),
-            &dims.checkpoint_shape(),
-        ];
+        let shapes: [&[usize]; 3] = [inputs.v.shape(), &dims.state_shape(), &dims.checkpoint_shape()];
         // tessl's chunked forward allocates its prep buffers inside the call.
         let scratch = crate::device::gdn_forward_transient_elems(x.batch, x.seq, x.heads, x.v_dim)?;
-        let mut out = self
-            .outputs(OP, &shapes, scratch, Cmd::Gdn { x })?
-            .into_iter();
+        let mut out = self.outputs(OP, &shapes, scratch, Cmd::Gdn { x })?.into_iter();
         match (out.next(), out.next(), out.next()) {
             (Some(output), Some(final_state), Some(checkpoints)) => Ok(GdnForward {
                 output,
@@ -4114,17 +3883,7 @@ impl BackendModule for MetalBackend {
         }
         let scratch = x.ws_elems;
         let mut out = self
-            .outputs(
-                OP,
-                &shapes,
-                scratch,
-                Cmd::GdnBwd {
-                    x,
-                    ckpt,
-                    d_o,
-                    d_fin,
-                },
-            )?
+            .outputs(OP, &shapes, scratch, Cmd::GdnBwd { x, ckpt, d_o, d_fin })?
             .into_iter();
         match (out.next(), out.next(), out.next(), out.next(), out.next()) {
             (Some(q), Some(k), Some(v), Some(g), Some(beta)) => {
@@ -4145,11 +3904,7 @@ impl BackendModule for MetalBackend {
         }
     }
 
-    fn causal_conv1d_silu_forward(
-        &self,
-        input: &Tensor,
-        weight: &Tensor,
-    ) -> Result<Tensor, OjasError> {
+    fn causal_conv1d_silu_forward(&self, input: &Tensor, weight: &Tensor) -> Result<Tensor, OjasError> {
         const OP: &str = "causal_conv1d_silu_forward";
         let dims = causal_conv1d_silu_forward_dims(input, weight)?;
         let (x, w) = (self.f32(OP, input)?, self.f32(OP, weight)?);
@@ -4172,13 +3927,7 @@ impl BackendModule for MetalBackend {
         let part = conv1d_part_elems(OP, &dims)?;
         let scratch = plus(OP, part, copied_elems(OP, ReadAs::Whole, &[x, w, gy])?)?;
         let shapes = [input.shape(), weight.shape()];
-        let cmd = Cmd::Conv1dBwd {
-            x,
-            w,
-            gy,
-            geom,
-            part,
-        };
+        let cmd = Cmd::Conv1dBwd { x, w, gy, geom, part };
         let mut out = self.outputs(OP, &shapes, scratch, cmd)?.into_iter();
         match (out.next(), out.next()) {
             (Some(dx), Some(dw)) => Ok((dx, dw)),
@@ -4195,11 +3944,7 @@ impl BackendModule for MetalBackend {
     ) -> Result<Tensor, OjasError> {
         const OP: &str = "gated_rms_norm_forward";
         let dims = gated_rms_norm_forward_dims(input, gate, weight, eps)?;
-        let (x, z, w) = (
-            self.f32(OP, input)?,
-            self.f32(OP, gate)?,
-            self.f32(OP, weight)?,
-        );
+        let (x, z, w) = (self.f32(OP, input)?, self.f32(OP, gate)?, self.f32(OP, weight)?);
         let (rows, dim) = gated_rms_geom(OP, &dims)?;
         let copies = copied_elems(OP, ReadAs::Whole, &[x, z, w])?;
         let cmd = Cmd::GatedRms {
@@ -4223,11 +3968,7 @@ impl BackendModule for MetalBackend {
     ) -> Result<GatedRmsGrad, OjasError> {
         const OP: &str = "gated_rms_norm_backward";
         let dims = gated_rms_norm_backward_dims(input, gate, weight, grad_output, eps)?;
-        let (x, z, w) = (
-            self.f32(OP, input)?,
-            self.f32(OP, gate)?,
-            self.f32(OP, weight)?,
-        );
+        let (x, z, w) = (self.f32(OP, input)?, self.f32(OP, gate)?, self.f32(OP, weight)?);
         let gy = self.f32(OP, grad_output)?;
         if dims.dim > GATED_RMS_BWD_MAX_DIM {
             return Err(OjasError::Unsupported {
@@ -4255,54 +3996,30 @@ impl BackendModule for MetalBackend {
         };
         let mut out = self.outputs(OP, &shapes, scratch, cmd)?.into_iter();
         match (out.next(), out.next(), out.next()) {
-            (Some(input), Some(gate), Some(weight)) => Ok(GatedRmsGrad {
-                input,
-                gate,
-                weight,
-            }),
+            (Some(input), Some(gate), Some(weight)) => Ok(GatedRmsGrad { input, gate, weight }),
             _ => Err(metal_err(format!("{OP}: missing outputs"))),
         }
     }
 
-    fn rope_partial_forward(
-        &self,
-        x: &Tensor,
-        cos: &Tensor,
-        sin: &Tensor,
-    ) -> Result<Tensor, OjasError> {
+    fn rope_partial_forward(&self, x: &Tensor, cos: &Tensor, sin: &Tensor) -> Result<Tensor, OjasError> {
         const OP: &str = "rope_partial_forward";
         let dims = rope_partial_forward_dims(x, cos, sin)?;
         rope_partial(self, OP, &dims, [x, cos, sin], false)
     }
 
-    fn rope_partial_backward(
-        &self,
-        grad_output: &Tensor,
-        cos: &Tensor,
-        sin: &Tensor,
-    ) -> Result<Tensor, OjasError> {
+    fn rope_partial_backward(&self, grad_output: &Tensor, cos: &Tensor, sin: &Tensor) -> Result<Tensor, OjasError> {
         const OP: &str = "rope_partial_backward";
         let dims = rope_partial_backward_dims(grad_output, cos, sin)?;
         rope_partial(self, OP, &dims, [grad_output, cos, sin], true)
     }
 
-    fn rope_interleaved_forward(
-        &self,
-        x: &Tensor,
-        cos: &Tensor,
-        sin: &Tensor,
-    ) -> Result<Tensor, OjasError> {
+    fn rope_interleaved_forward(&self, x: &Tensor, cos: &Tensor, sin: &Tensor) -> Result<Tensor, OjasError> {
         const OP: &str = "rope_interleaved_forward";
         let dims = rope_interleaved_forward_dims(x, cos, sin)?;
         rope_interleaved(self, OP, &dims, [x, cos, sin], false)
     }
 
-    fn rope_interleaved_backward(
-        &self,
-        grad_output: &Tensor,
-        cos: &Tensor,
-        sin: &Tensor,
-    ) -> Result<Tensor, OjasError> {
+    fn rope_interleaved_backward(&self, grad_output: &Tensor, cos: &Tensor, sin: &Tensor) -> Result<Tensor, OjasError> {
         const OP: &str = "rope_interleaved_backward";
         let dims = rope_interleaved_backward_dims(grad_output, cos, sin)?;
         rope_interleaved(self, OP, &dims, [grad_output, cos, sin], true)
@@ -4344,8 +4061,7 @@ impl BackendModule for MetalBackend {
         let bias = bias.map(|b| self.widened(b)).transpose()?;
         let (x, w) = (self.f32(OP, &input)?, self.f32(OP, &weight)?);
         let bias_arg = bias.as_ref().map(|b| self.f32(OP, b)).transpose()?;
-        let pair =
-            |v: [usize; 2]| -> Res<[u32; 2]> { Ok([u32_dim(OP, v[0])?, u32_dim(OP, v[1])?]) };
+        let pair = |v: [usize; 2]| -> Res<[u32; 2]> { Ok([u32_dim(OP, v[0])?, u32_dim(OP, v[1])?]) };
         let geom = ConvGeom {
             batch: u32_dim(OP, dims.batch)?,
             c: u32_dim(OP, dims.in_channels)?,
@@ -4363,11 +4079,7 @@ impl BackendModule for MetalBackend {
         let permuted = product(OP, &[rows, dims.in_channels])?;
         let prod = product(OP, &[rows, cols])?;
         u32_dim(OP, prod)?;
-        let scratch = plus(
-            OP,
-            plus(OP, permuted, prod)?,
-            copied_elems(OP, ReadAs::Matrix, &[w])?,
-        )?;
+        let scratch = plus(OP, plus(OP, permuted, prod)?, copied_elems(OP, ReadAs::Matrix, &[w])?)?;
         let cmd = Cmd::ConvTranspose2d {
             op: OP,
             x,
@@ -4435,22 +4147,13 @@ impl BackendModule for MetalBackend {
     ) -> Result<Tensor, OjasError> {
         const OP: &str = "group_norm_forward";
         let dims = group_norm_forward_dims(input, weight, bias, groups, eps)?;
-        let (x, w, b) = (
-            self.f32(OP, input)?,
-            self.f32(OP, weight)?,
-            self.f32(OP, bias)?,
-        );
+        let (x, w, b) = (self.f32(OP, input)?, self.f32(OP, weight)?, self.f32(OP, bias)?);
         let rows = product(OP, &[dims.batch, dims.groups])?;
         let per_group = dims.channels / dims.groups;
         let width = product(OP, &[per_group, dims.spatial])?;
         u32_dim(OP, product(OP, &[rows, width])?)?;
         // The kernels step a row's index by the threadgroup size in 32 bits.
-        u32_dim(
-            OP,
-            width
-                .checked_add(GROUP_NORM_THREADS)
-                .ok_or_else(|| overflow(OP))?,
-        )?;
+        u32_dim(OP, width.checked_add(GROUP_NORM_THREADS).ok_or_else(|| overflow(OP))?)?;
         let (chunks, chunk_len) = group_norm_chunks(rows, width);
         let geom = GroupNormGeom {
             rows: u32_dim(OP, rows)?,
@@ -4462,20 +4165,10 @@ impl BackendModule for MetalBackend {
             groups: u32_dim(OP, dims.groups)?,
         };
         let scratch = product(OP, &[3, rows, chunks])?;
-        self.one(
-            OP,
-            input.shape(),
-            scratch,
-            Cmd::GroupNorm { x, w, b, geom, eps },
-        )
+        self.one(OP, input.shape(), scratch, Cmd::GroupNorm { x, w, b, geom, eps })
     }
 
-    fn gdn_log_decay_forward(
-        &self,
-        a: &Tensor,
-        a_log: &Tensor,
-        dt_bias: &Tensor,
-    ) -> Result<Tensor, OjasError> {
+    fn gdn_log_decay_forward(&self, a: &Tensor, a_log: &Tensor, dt_bias: &Tensor) -> Result<Tensor, OjasError> {
         const OP: &str = "gdn_log_decay_forward";
         let dims = gdn_log_decay_forward_dims(a, a_log, dt_bias)?;
         let heads = u32_dim(OP, dims.heads)?;
@@ -4508,11 +4201,7 @@ impl BackendModule for MetalBackend {
         let shapes = [a.shape(), a_log.shape(), dt_bias.shape()];
         let mut out = self.outputs(OP, &shapes, 0, cmd)?.into_iter();
         match (out.next(), out.next(), out.next()) {
-            (Some(input), Some(a_log), Some(dt_bias)) => Ok(GdnDecayGrad {
-                input,
-                a_log,
-                dt_bias,
-            }),
+            (Some(input), Some(a_log), Some(dt_bias)) => Ok(GdnDecayGrad { input, a_log, dt_bias }),
             _ => Err(metal_err(format!("{OP}: missing outputs"))),
         }
     }
@@ -4525,11 +4214,7 @@ impl BackendModule for MetalBackend {
     ) -> Result<Tensor, OjasError> {
         const OP: &str = "value_residual_blend_forward";
         value_residual_blend_forward_dims(value, value0, lambda)?;
-        let (v, v0, lam) = (
-            self.f32(OP, value)?,
-            self.f32(OP, value0)?,
-            self.f32(OP, lambda)?,
-        );
+        let (v, v0, lam) = (self.f32(OP, value)?, self.f32(OP, value0)?, self.f32(OP, lambda)?);
         self.one(OP, value.shape(), 0, Cmd::Vres { v, v0, lam })
     }
 
@@ -4542,11 +4227,7 @@ impl BackendModule for MetalBackend {
     ) -> Result<ValueResidualGrad, OjasError> {
         const OP: &str = "value_residual_blend_backward";
         value_residual_blend_backward_dims(value, value0, lambda, grad_output)?;
-        let (v, v0, lam) = (
-            self.f32(OP, value)?,
-            self.f32(OP, value0)?,
-            self.f32(OP, lambda)?,
-        );
+        let (v, v0, lam) = (self.f32(OP, value)?, self.f32(OP, value0)?, self.f32(OP, lambda)?);
         let gy = self.f32(OP, grad_output)?;
         let mut out = self
             .outputs(
@@ -4557,11 +4238,7 @@ impl BackendModule for MetalBackend {
             )?
             .into_iter();
         match (out.next(), out.next(), out.next()) {
-            (Some(value), Some(value0), Some(lambda)) => Ok(ValueResidualGrad {
-                value,
-                value0,
-                lambda,
-            }),
+            (Some(value), Some(value0), Some(lambda)) => Ok(ValueResidualGrad { value, value0, lambda }),
             _ => Err(metal_err(format!("{OP}: missing outputs"))),
         }
     }
@@ -4583,11 +4260,7 @@ impl BackendModule for MetalBackend {
                 detail: format!("tessl's LayerNorm needs eps > 0, got {eps}"),
             });
         }
-        let (x, w, b) = (
-            self.f32(OP, input)?,
-            self.f32(OP, weight)?,
-            self.f32(OP, bias)?,
-        );
+        let (x, w, b) = (self.f32(OP, input)?, self.f32(OP, weight)?, self.f32(OP, bias)?);
         let (rows, dim) = gated_rms_geom(OP, &dims)?;
         let copies = copied_elems(OP, ReadAs::Whole, &[x, w, b])?;
         let cmd = Cmd::LayerNorm {
@@ -4662,18 +4335,12 @@ impl BackendModule for MetalBackend {
     /// (`ojas_bias_rows`, bit for bit the composed ops) under the f32 lane.
     /// Any other bias shape runs `linear_forward` then
     /// `broadcast_add_forward`.
-    fn linear_bias_forward(
-        &self,
-        input: &Tensor,
-        weight: &Tensor,
-        bias: &Tensor,
-    ) -> Result<Tensor, OjasError> {
+    fn linear_bias_forward(&self, input: &Tensor, weight: &Tensor, bias: &Tensor) -> Result<Tensor, OjasError> {
         const OP: &str = "linear_bias_forward";
         let dims = linear_bias_forward_dims(input, weight, bias)?;
         gemm_operands_fit(OP, dims.rows, dims.in_features, dims.out_features)?;
         let lane = self.lane_of(input, weight);
-        if (lane != Lane::Bf16 || self.link.has_tensorops()) && bias.shape() == [dims.out_features]
-        {
+        if (lane != Lane::Bf16 || self.link.has_tensorops()) && bias.shape() == [dims.out_features] {
             let (input, weight) = (self.widened(input)?, self.widened(weight)?);
             let x = self.f32(OP, &input)?;
             let w = self.f32(OP, &weight)?;
@@ -4798,14 +4465,8 @@ impl BackendModule for MetalBackend {
         let mut out = self.outputs(OP, &shapes, scratch, cmd)?.into_iter();
         let missing = || metal_err(format!("{OP}: missing outputs"));
         let loss = out.next().ok_or_else(missing)?;
-        let grad_input = grads
-            .input
-            .then(|| out.next().ok_or_else(missing))
-            .transpose()?;
-        let grad_weight = grads
-            .weight
-            .then(|| out.next().ok_or_else(missing))
-            .transpose()?;
+        let grad_input = grads.input.then(|| out.next().ok_or_else(missing)).transpose()?;
+        let grad_weight = grads.weight.then(|| out.next().ok_or_else(missing)).transpose()?;
         Ok(LinearCe {
             loss,
             grad_input,
@@ -4830,11 +4491,7 @@ impl BackendModule for MetalBackend {
         let dims = cached_attention_dims(q, k_cache, v_cache, kv_len, window)?;
         let d = u32_dim(OP, dims.head_dim)?;
         refuse_unsupported_metal_general_head_dim(BackendId::Metal, d)?;
-        let (qa, ka, va) = (
-            self.f32(OP, q)?,
-            self.f32(OP, k_cache)?,
-            self.f32(OP, v_cache)?,
-        );
+        let (qa, ka, va) = (self.f32(OP, q)?, self.f32(OP, k_cache)?, self.f32(OP, v_cache)?);
         u32_dim(OP, product(OP, &[dims.new, dims.heads])?)?;
         let (tq, kv_len) = (u32_dim(OP, dims.new)?, u32_dim(OP, kv_len)?);
         let window = match dims.window {
@@ -4844,8 +4501,7 @@ impl BackendModule for MetalBackend {
         // A decode the device splits writes per-split partials for the merge.
         let span = kv_len - cached_attn_origin(tq, kv_len, window);
         let rows = product(OP, &[dims.batch, dims.new, dims.heads])?;
-        let part =
-            cached_attn_part(rows, span as usize, dims.head_dim).ok_or_else(|| overflow(OP))?;
+        let part = cached_attn_part(rows, span as usize, dims.head_dim).ok_or_else(|| overflow(OP))?;
         self.one(
             OP,
             q.shape(),
@@ -4984,13 +4640,7 @@ impl BackendModule for MetalBackend {
         self.unique(OP, moment2)?;
         // In place with no scratch: the device checks the whole step, then
         // writes only if it is finite (see `ojas_adamw_check`).
-        match self.link.call(Cmd::AdamW {
-            p,
-            g,
-            m,
-            v,
-            scalars,
-        })? {
+        match self.link.call(Cmd::AdamW { p, g, m, v, scalars })? {
             Reply::Done => Ok(()),
             other => Err(metal_err(format!("{OP}: device returned {other:?}"))),
         }
@@ -5006,16 +4656,9 @@ impl BackendModule for MetalBackend {
         const OP: &str = "muon_ns5_step";
         let dims = muon_ns5_step_dims(param, grad, momentum)?;
         require_i32_elems(OP, "the parameter", dims.rows as u128 * dims.cols as u128)?;
-        let (p, g, m) = (
-            self.f32(OP, param)?,
-            self.f32(OP, grad)?,
-            self.f32(OP, momentum)?,
-        );
+        let (p, g, m) = (self.f32(OP, param)?, self.f32(OP, grad)?, self.f32(OP, momentum)?);
         ojas_core::require_ns5(5)?;
-        if !config.lr.is_finite()
-            || !config.momentum.is_finite()
-            || !config.weight_decay.is_finite()
-        {
+        if !config.lr.is_finite() || !config.momentum.is_finite() || !config.weight_decay.is_finite() {
             return Err(OjasError::NonFinite { op: OP });
         }
         if config.lr < 0.0 || config.momentum < 0.0 || config.weight_decay < 0.0 {
@@ -5055,12 +4698,7 @@ impl BackendModule for MetalBackend {
     /// Max pooling on `ojas_max_pool2d_fwd` (`backend/pool.rs`): values
     /// only, the first maximum of a window wins a tie, bit-identical to the
     /// CPU.
-    fn max_pool2d_forward(
-        &self,
-        input: &Tensor,
-        kernel: [usize; 2],
-        stride: [usize; 2],
-    ) -> Result<Tensor, OjasError> {
+    fn max_pool2d_forward(&self, input: &Tensor, kernel: [usize; 2], stride: [usize; 2]) -> Result<Tensor, OjasError> {
         self.pool_forward(input, kernel, stride)
     }
 
@@ -5080,12 +4718,7 @@ impl BackendModule for MetalBackend {
     /// Average pooling on `ojas_avg_pool2d_fwd` (`backend/cnn_host.rs`): an
     /// `f32` window sum where the CPU's is `f64`, so the two agree to the
     /// `f32` rounding of the sum, not bit for bit.
-    fn avg_pool2d_forward(
-        &self,
-        input: &Tensor,
-        kernel: [usize; 2],
-        stride: [usize; 2],
-    ) -> Result<Tensor, OjasError> {
+    fn avg_pool2d_forward(&self, input: &Tensor, kernel: [usize; 2], stride: [usize; 2]) -> Result<Tensor, OjasError> {
         self.cnn_avg_pool_forward(input, kernel, stride)
     }
 
@@ -5119,16 +4752,7 @@ impl BackendModule for MetalBackend {
         momentum: f32,
         eps: f32,
     ) -> Result<ojas_core::BatchNormOut, OjasError> {
-        self.cnn_batch_norm_forward(
-            input,
-            weight,
-            bias,
-            running_mean,
-            running_var,
-            training,
-            momentum,
-            eps,
-        )
+        self.cnn_batch_norm_forward(input, weight, bias, running_mean, running_var, training, momentum, eps)
     }
 
     /// The gradients of [`Self::batch_norm_forward`]: per-channel sums on the
@@ -5143,14 +4767,7 @@ impl BackendModule for MetalBackend {
         grad_output: &Tensor,
         training: bool,
     ) -> Result<ojas_core::AffineGrad, OjasError> {
-        self.cnn_batch_norm_backward(
-            input,
-            weight,
-            saved_mean,
-            saved_invstd,
-            grad_output,
-            training,
-        )
+        self.cnn_batch_norm_backward(input, weight, saved_mean, saved_invstd, grad_output, training)
     }
 
     /// The gradients of a convolution on the device: for one group im2col,
@@ -5347,10 +4964,7 @@ mod tests {
         let mut end = head.len();
         while let Some(at) = head[..end].rfind("fn ") {
             if head[..at].chars().next_back().is_none_or(|c| !is_ident(c)) {
-                return head[at + 3..]
-                    .chars()
-                    .take_while(|&c| is_ident(c))
-                    .collect();
+                return head[at + 3..].chars().take_while(|&c| is_ident(c)).collect();
             }
             end = at;
         }
@@ -5367,9 +4981,7 @@ mod tests {
             .filter(|&(at, _)| {
                 let before = src[..at].chars().next_back();
                 let after = src[at + word.len()..].chars().next();
-                !before.is_some_and(is_ident)
-                    && !after.is_some_and(is_ident)
-                    && !src[..at].trim_end().ends_with("fn")
+                !before.is_some_and(is_ident) && !after.is_some_and(is_ident) && !src[..at].trim_end().ends_with("fn")
             })
             .map(|(at, _)| enclosing_fn(&src[..at]))
             .collect()
@@ -5494,24 +5106,14 @@ mod tests {
             m.upload(&Tensor::from_f32(&vals, shape, &host).expect("host"))
                 .expect("upload")
         };
-        let (q, k, v) = (
-            t(&[1, 2, 4, 32], 1.0),
-            t(&[1, 1, 4, 32], 2.0),
-            t(&[1, 1, 4, 32], 3.0),
-        );
+        let (q, k, v) = (t(&[1, 2, 4, 32], 1.0), t(&[1, 1, 4, 32], 2.0), t(&[1, 1, 4, 32], 3.0));
         let gy = t(&[1, 2, 4, 32], 4.0);
         m.set_bf16_accumulation(false);
         let (y, lse) = m.causal_sdpa_forward(&q, &k, &v, None).expect("forward");
         let dims = causal_sdpa_backward_dims(&q, &k, &v, &y, &lse, &gy, None).expect("dims");
         let run = |flag: bool| -> Vec<u32> {
             let (a, b, c) = m
-                .sdpa_backward(
-                    "causal_sdpa_backward",
-                    &dims,
-                    None,
-                    [&q, &k, &v, &y, &lse, &gy],
-                    flag,
-                )
+                .sdpa_backward("causal_sdpa_backward", &dims, None, [&q, &k, &v, &y, &lse, &gy], flag)
                 .expect("backward");
             [a, b, c]
                 .iter()
@@ -5523,11 +5125,7 @@ mod tests {
         };
         let f32_bits = run(false);
         m.set_bf16_accumulation(true);
-        assert_eq!(
-            run(false),
-            f32_bits,
-            "the shared flag leaked into the command"
-        );
+        assert_eq!(run(false), f32_bits, "the shared flag leaked into the command");
         assert_ne!(run(true), f32_bits, "the given flag was ignored");
         m.set_bf16_accumulation(false);
     }
@@ -5567,9 +5165,7 @@ mod tests {
             seen.push((name, fixed() > before));
         };
         probe("linear_forward", &|| m.linear_forward(&x, &w).map(drop));
-        probe("linear_backward", &|| {
-            m.linear_backward(&x, &w, &gy).map(drop)
-        });
+        probe("linear_backward", &|| m.linear_backward(&x, &w, &gy).map(drop));
         probe("linear_backward_input", &|| {
             m.linear_backward_input(&x, &w, &gy).map(drop)
         });
@@ -5589,15 +5185,12 @@ mod tests {
             m.conv2d_via_im2col(&pw_img, &pw_kern, None, conv).map(drop)
         });
         probe("conv2d_forward_depthwise", &|| {
-            m.conv2d_forward(&dw_img, &dw_kern, None, depthwise)
-                .map(drop)
+            m.conv2d_forward(&dw_img, &dw_kern, None, depthwise).map(drop)
         });
         probe("softmax_forward", &|| m.softmax_forward(&x).map(drop));
         probe("mul_forward", &|| m.mul_forward(&x, &x).map(drop));
         probe("silu_forward", &|| m.silu_forward(&x).map(drop));
-        probe("rms_norm_forward", &|| {
-            m.rms_norm_forward(&x, &norm_w, 1e-6).map(drop)
-        });
+        probe("rms_norm_forward", &|| m.rms_norm_forward(&x, &norm_w, 1e-6).map(drop));
         probe("layer_norm_forward", &|| {
             m.layer_norm_forward(&x, &norm_w, &norm_b, 1e-5).map(drop)
         });
@@ -5659,8 +5252,7 @@ mod tests {
     #[test]
     fn memory_probe_tracks_residency_and_plans_one_shared_budget() {
         use ojas_device::{
-            probe_system, Device, MemoryArchitecture, MemoryProbe, MemoryReport, ResourcePlan,
-            ResourcePolicy,
+            probe_system, Device, MemoryArchitecture, MemoryProbe, MemoryReport, ResourcePlan, ResourcePolicy,
         };
         // The peak is this runtime's, the live figure the device's. Taken
         // here, not in the closure: the wait for a quiet device is not part
@@ -5678,10 +5270,7 @@ mod tests {
                 .upload(&Tensor::from_f32(&vals, &[4 << 20], &host).expect("host"))
                 .expect("upload");
             let after = m.memory().expect("memory");
-            assert_eq!(
-                after.recommended_working_set,
-                before.recommended_working_set
-            );
+            assert_eq!(after.recommended_working_set, before.recommended_working_set);
             // `allocated` is the device's process-wide figure. The guard
             // above keeps other tests' runtimes out, so only this test's
             // buffers move it; a lower bound is all it needs: while `x`
@@ -5732,10 +5321,7 @@ mod tests {
             assert!(injected.is_err());
             assert!(matches!(m.silu_forward(&x), Err(OjasError::Poisoned)));
             let poisoned = m.memory().expect("memory after poison");
-            assert_eq!(
-                poisoned.recommended_working_set,
-                before.recommended_working_set
-            );
+            assert_eq!(poisoned.recommended_working_set, before.recommended_working_set);
             drop(x);
             drop(m);
         });
@@ -5813,20 +5399,10 @@ mod tests {
                 .expect("upload")
         };
         let m = MetalBackend::new(Budget::new(1 << 24)).expect("Metal device");
-        let (q, k, w) = (
-            t(&m, 64 * 16, &[64, 16]),
-            t(&m, 64 * 16, &[64, 16]),
-            t(&m, 16, &[16]),
-        );
+        let (q, k, w) = (t(&m, 64 * 16, &[64, 16]), t(&m, 64 * 16, &[64, 16]), t(&m, 16, &[16]));
         let fused = m.rms_pair("rms_norm_forward", [&q, &w], [&k, &w], None, 1e-6);
         assert_eq!(fused.expect("fwd").map(|v| v.len()), Some(2));
-        let fused = m.rms_pair(
-            "rms_norm_backward",
-            [&q, &w],
-            [&k, &w],
-            Some([&q, &k]),
-            1e-6,
-        );
+        let fused = m.rms_pair("rms_norm_backward", [&q, &w], [&k, &w], Some([&q, &k]), 1e-6);
         assert_eq!(fused.expect("bwd").map(|v| v.len()), Some(4));
         let bad_w = t(&m, 17, &[17]);
         let refused = m.rms_pair("rms_norm_forward", [&q, &w], [&k, &bad_w], None, 1e-6);
@@ -5842,10 +5418,7 @@ mod tests {
         );
         let host_k = Tensor::from_f32(&vec![0.25; 64 * 16], &[64, 16], &host).expect("host");
         let refused = m.rms_pair("rms_norm_forward", [&q, &w], [&host_k, &w], None, 1e-6);
-        assert!(
-            matches!(&refused, Err(OjasError::Placement { .. })),
-            "{refused:?}"
-        );
+        assert!(matches!(&refused, Err(OjasError::Placement { .. })), "{refused:?}");
         assert_eq!(pending(&m), None);
         // Inputs, then room for q's output and k's but not both sides' scratch.
         let inputs = 4 * (3 * 64 * 16 + 16) as u64;
@@ -5858,17 +5431,9 @@ mod tests {
             t(&tight, 16, &[16]),
         );
         let g = t(&tight, 64 * 16, &[64, 16]);
-        let declined = tight.rms_pair(
-            "rms_norm_backward",
-            [&q, &w],
-            [&k, &w],
-            Some([&g, &g]),
-            1e-6,
-        );
+        let declined = tight.rms_pair("rms_norm_backward", [&q, &w], [&k, &w], Some([&g, &g]), 1e-6);
         assert!(matches!(declined, Ok(None)), "{declined:?}");
-        assert!(tight
-            .rms_qk_norm_backward(&q, &k, &w, &w, &g, &g, 1e-6)
-            .is_ok());
+        assert!(tight.rms_qk_norm_backward(&q, &k, &w, &w, &g, &g, 1e-6).is_ok());
     }
 
     /// The fused QK-norm pair and the composition it declines to
@@ -5925,9 +5490,8 @@ mod tests {
             };
             let grads = |m: &MetalBackend| [put(m, &data[4], &[qr, d]), put(m, &data[5], &[kr, d])];
             let fwd_bits = |r: (Tensor, Tensor)| [bits_of(&r.0), bits_of(&r.1)];
-            let bwd_bits = |r: (Tensor, Tensor, Tensor, Tensor)| {
-                [bits_of(&r.0), bits_of(&r.1), bits_of(&r.2), bits_of(&r.3)]
-            };
+            let bwd_bits =
+                |r: (Tensor, Tensor, Tensor, Tensor)| [bits_of(&r.0), bits_of(&r.1), bits_of(&r.2), bits_of(&r.3)];
 
             // A roomy budget fuses; its results are the reference.
             let roomy = MetalBackend::new(Budget::new(1 << 30)).expect("Metal device");
@@ -5942,13 +5506,7 @@ mod tests {
             assert_eq!(fused.len(), 2, "{tag}");
             let want_fwd = [bits_of(&fused[0]), bits_of(&fused[1])];
             let fused = roomy
-                .rms_pair(
-                    "rms_norm_backward",
-                    [&q, &wq],
-                    [&k, &wk],
-                    Some([&gq, &gk]),
-                    EPS,
-                )
+                .rms_pair("rms_norm_backward", [&q, &wq], [&k, &wk], Some([&gq, &gk]), EPS)
                 .expect("bwd")
                 .expect("a roomy budget fuses the backward");
             assert_eq!(fused.len(), 4, "{tag}");
@@ -5961,11 +5519,7 @@ mod tests {
             ];
             // The public methods at this budget are the pair, and the
             // composition (one `rms_norm_*` per side) gives the same bits.
-            let public_fwd = fwd_bits(
-                roomy
-                    .rms_qk_norm_forward(&q, &k, &wq, &wk, EPS)
-                    .expect("roomy fwd"),
-            );
+            let public_fwd = fwd_bits(roomy.rms_qk_norm_forward(&q, &k, &wq, &wk, EPS).expect("roomy fwd"));
             assert_eq!(public_fwd, want_fwd, "{tag}: roomy forward");
             let composed_fwd = fwd_bits((
                 roomy.rms_norm_forward(&q, &wq, EPS).expect("q fwd"),
@@ -5980,11 +5534,7 @@ mod tests {
             assert_eq!(public_bwd, want_bwd, "{tag}: roomy backward");
             let (cgq, cgqw) = roomy.rms_norm_backward(&q, &wq, &gq, EPS).expect("q bwd");
             let (cgk, cgkw) = roomy.rms_norm_backward(&k, &wk, &gk, EPS).expect("k bwd");
-            assert_eq!(
-                bwd_bits((cgq, cgk, cgqw, cgkw)),
-                want_bwd,
-                "{tag}: composed backward"
-            );
+            assert_eq!(bwd_bits((cgq, cgk, cgqw, cgkw)), want_bwd, "{tag}: composed backward");
 
             // Backward: inputs and outputs, and room for one side's scratch
             // (the rstd vector and the weight gradient's partial sums) but not
@@ -5994,17 +5544,10 @@ mod tests {
             let outs = f * (qn + kn + 2 * d) as u64;
             let scratch = |rows: usize| f * (rows + rms_w_chunks(rows as u32) as usize * d) as u64;
             let tight =
-                MetalBackend::new(Budget::new(inputs + outs + scratch(qr).max(scratch(kr))))
-                    .expect("Metal device");
+                MetalBackend::new(Budget::new(inputs + outs + scratch(qr).max(scratch(kr)))).expect("Metal device");
             let [q, k, wq, wk] = operands(&tight);
             let [gq, gk] = grads(&tight);
-            let declined = tight.rms_pair(
-                "rms_norm_backward",
-                [&q, &wq],
-                [&k, &wk],
-                Some([&gq, &gk]),
-                EPS,
-            );
+            let declined = tight.rms_pair("rms_norm_backward", [&q, &wq], [&k, &wk], Some([&gq, &gk]), EPS);
             assert!(matches!(declined, Ok(None)), "{tag}: {declined:?}");
             let got = tight
                 .rms_qk_norm_backward(&q, &k, &wq, &wk, &gq, &gk, EPS)
@@ -6022,8 +5565,7 @@ mod tests {
                 .rms_qk_norm_forward(&q, &k, &wq, &wk, EPS)
                 .expect("forward at its exact budget");
             assert_eq!(fwd_bits(got), want_fwd, "{tag}: forward");
-            let short = MetalBackend::new(Budget::new(fwd_in + fwd_out - f * d as u64))
-                .expect("Metal device");
+            let short = MetalBackend::new(Budget::new(fwd_in + fwd_out - f * d as u64)).expect("Metal device");
             let [q, k, wq, wk] = operands(&short);
             let declined = short.rms_pair("rms_norm_forward", [&q, &wq], [&k, &wk], None, EPS);
             assert!(matches!(declined, Ok(None)), "{tag}: {declined:?}");
@@ -6040,12 +5582,7 @@ mod tests {
         m.upload(&host).expect("upload")
     }
 
-    fn tune(
-        m: &MetalBackend,
-        overlap: Option<usize>,
-        ws_limit: Option<u64>,
-        fail_allocs: (u32, u32),
-    ) {
+    fn tune(m: &MetalBackend, overlap: Option<usize>, ws_limit: Option<u64>, fail_allocs: (u32, u32)) {
         let r = m.link.call(Cmd::Tune {
             overlap,
             ws_limit,
@@ -6070,15 +5607,8 @@ mod tests {
         let mut p = put(m, &[0.5; 24], &[4, 6]);
         let mut m1 = put(m, &[0.0; 24], &[4, 6]);
         let mut m2 = put(m, &[0.0; 24], &[4, 6]);
-        m.adamw_step(
-            &mut p,
-            &g,
-            &mut m1,
-            &mut m2,
-            1,
-            AdamWConfig::nanolab(1e-3, 0.1),
-        )
-        .expect("adamw records");
+        m.adamw_step(&mut p, &g, &mut m1, &mut m2, 1, AdamWConfig::nanolab(1e-3, 0.1))
+            .expect("adamw records");
         (p, m1, m2)
     }
 
@@ -6180,9 +5710,7 @@ mod tests {
         assert_eq!(tiny, 0, "tiny ops above the threshold waited {tiny} times");
         let big = put(&m, &vec![0.5; 8 << 20], &[8 << 20]);
         let w1 = m.waits();
-        let kept: Vec<Tensor> = (0..6)
-            .map(|_| m.silu_forward(&big).expect("big op"))
-            .collect();
+        let kept: Vec<Tensor> = (0..6).map(|_| m.silu_forward(&big).expect("big op")).collect();
         let grew = m.waits() - w1;
         assert!(
             (1..=3).contains(&grew),
@@ -6252,10 +5780,7 @@ mod tests {
         let image = dims(1, 1, 256, 256, 32768, 1);
         for route in [ConvGemm::Pointwise, ConvGemm::Im2col, ConvGemm::Tops] {
             assert!(
-                matches!(
-                    conv2d_fits(OP, &image, route),
-                    Err(OjasError::Unsupported { .. })
-                ),
+                matches!(conv2d_fits(OP, &image, route), Err(OjasError::Unsupported { .. })),
                 "{route:?}"
             );
         }
@@ -6270,10 +5795,7 @@ mod tests {
         let limit = i32::MAX as usize;
         let chunk = |rows, cols| CeChunk { rows, cols };
         // A small call is tiled as asked.
-        assert_eq!(
-            LceGeom::tiles(OP, 100, 64, 1000, chunk(8, 16)).expect("tiles"),
-            (8, 16)
-        );
+        assert_eq!(LceGeom::tiles(OP, 100, 64, 1000, chunk(8, 16)).expect("tiles"), (8, 16));
         // A wide model dim shrinks both tiles: [rt, d] and [ct, d] fit.
         for (n, d, v) in [(1 << 20, 1 << 20, 1 << 20), (1 << 22, 1 << 14, 1 << 22)] {
             let (rt, ct) = LceGeom::tiles(OP, n, d, v, chunk(1 << 20, 1 << 20)).expect("tiles");
@@ -6283,10 +5805,7 @@ mod tests {
             }
         }
         // One row exactly at the limit still tiles; one past does not.
-        assert_eq!(
-            LceGeom::tiles(OP, 8, limit, 8, chunk(8, 8)).expect("tiles"),
-            (1, 1)
-        );
+        assert_eq!(LceGeom::tiles(OP, 8, limit, 8, chunk(8, 8)).expect("tiles"), (1, 1));
         assert!(matches!(
             LceGeom::tiles(OP, 8, limit + 1, 8, chunk(8, 8)),
             Err(OjasError::Unsupported { .. })
@@ -6305,9 +5824,7 @@ mod tests {
         tune(&m, None, Some(0), (0, 0));
         let before = m.wait_counts().working_set;
         let big = put(&m, &vec![0.5; 8 << 20], &[8 << 20]);
-        let kept: Vec<Tensor> = (0..12)
-            .map(|_| m.silu_forward(&big).expect("big op"))
-            .collect();
+        let kept: Vec<Tensor> = (0..12).map(|_| m.silu_forward(&big).expect("big op")).collect();
         for _ in 0..200 {
             drop(m.silu_forward(&one).expect("tiny op"));
         }
@@ -6336,10 +5853,7 @@ mod tests {
         let w0 = m.waits();
         let y = m.rms_norm_forward(&x, &w, 1e-6);
         assert!(y.is_ok(), "the retried allocation should succeed: {y:?}");
-        assert!(
-            m.waits() - w0 >= 1,
-            "the retry should follow a waited commit"
-        );
+        assert!(m.waits() - w0 >= 1, "the retry should follow a waited commit");
         assert_eq!(pending(&m), Some("rms_norm_forward"));
         assert_eq!(pending(&m), None);
     }
@@ -6360,10 +5874,7 @@ mod tests {
         // checks have run.
         tune(&m, None, None, (0, 3));
         let r = m.muon_ns5_step(&mut p, &g, &mut mo, MuonNs5Config::nanolab_default());
-        assert!(
-            matches!(r, Err(OjasError::CapacityExceeded { .. })),
-            "{r:?}"
-        );
+        assert!(matches!(r, Err(OjasError::CapacityExceeded { .. })), "{r:?}");
         assert_eq!(pending(&m), None);
     }
 
@@ -6382,10 +5893,7 @@ mod tests {
         // retries.
         tune(&m, None, None, (1, 3));
         let r = m.rms_qk_norm_forward(&q, &k, &w, &w, 1e-6);
-        assert!(
-            matches!(r, Err(OjasError::CapacityExceeded { .. })),
-            "{r:?}"
-        );
+        assert!(matches!(r, Err(OjasError::CapacityExceeded { .. })), "{r:?}");
         assert_eq!(pending(&m), Some("rms_norm_forward"));
         assert_eq!(pending(&m), None);
     }
@@ -6435,11 +5943,7 @@ mod tests {
         keep.iter()
             .map(|t| {
                 let h = t.to_host(&Budget::new(1 << 20)).expect("read");
-                h.to_f32_vec()
-                    .expect("f32")
-                    .iter()
-                    .map(|v| v.to_bits())
-                    .collect()
+                h.to_f32_vec().expect("f32").iter().map(|v| v.to_bits()).collect()
             })
             .collect()
     }
@@ -6467,10 +5971,7 @@ mod tests {
                 .collect();
             for (i, h) in handles.into_iter().enumerate() {
                 let got = h.join().expect("chain thread");
-                assert!(
-                    got == want[i],
-                    "thread {i}: bits differ from the serial run"
-                );
+                assert!(got == want[i], "thread {i}: bits differ from the serial run");
             }
             assert_eq!(pending(&m), None);
         });
@@ -6483,15 +5984,9 @@ mod tests {
     /// chunk, and more than one batch row and head.
     #[test]
     fn gdn_charges_follow_tessls_own_scratch_figures() {
-        use tessl::gdn_train::{
-            gdn_train_forward_transient_bytes, GdnTrainDims, GdnTrainWorkspace,
-        };
+        use tessl::gdn_train::{gdn_train_forward_transient_bytes, GdnTrainDims, GdnTrainWorkspace};
         let m = MetalBackend::new(Budget::new(1 << 30)).expect("Metal device");
-        let bytes = |ts: &[&Tensor]| -> u64 {
-            ts.iter()
-                .map(|t| 4 * t.shape().iter().product::<usize>() as u64)
-                .sum()
-        };
+        let bytes = |ts: &[&Tensor]| -> u64 { ts.iter().map(|t| 4 * t.shape().iter().product::<usize>() as u64).sum() };
         for (b, t, h, dv) in [(1usize, 130usize, 2usize, 32usize), (2, 70, 1, 16)] {
             let dk = METAL_GDN_KEY_DIM;
             let rows = b * t * h;
@@ -6517,10 +6012,7 @@ mod tests {
             };
 
             let fb = Budget::new(1 << 30);
-            let f = m
-                .with_budget(fb.clone())
-                .chunked_gdn_forward(x)
-                .expect("forward");
+            let f = m.with_budget(fb.clone()).chunked_gdn_forward(x).expect("forward");
             let prep = gdn_train_forward_transient_bytes(dims, h as u32).div_ceil(4) * 4;
             assert!(prep > 0, "tessl's chunked forward allocates prep buffers");
             assert_eq!(
@@ -6550,10 +6042,7 @@ mod tests {
         let vals = |n: usize, k: u32, lo: f32, hi: f32| -> Vec<f32> {
             (0..n)
                 .map(|i| {
-                    let x = (i as u32)
-                        .wrapping_mul(2_654_435_761)
-                        .wrapping_add(seed ^ k)
-                        >> 8;
+                    let x = (i as u32).wrapping_mul(2_654_435_761).wrapping_add(seed ^ k) >> 8;
                     lo + (hi - lo) * (x as f32 / (1u32 << 24) as f32)
                 })
                 .collect()
@@ -6582,11 +6071,7 @@ mod tests {
         let ds0 = gr.initial_state.expect("ds0");
         let bits = |t: &Tensor| -> Vec<u32> {
             let host = m.download(t).expect("download");
-            host.to_f32_vec()
-                .expect("f32")
-                .iter()
-                .map(|v| v.to_bits())
-                .collect()
+            host.to_f32_vec().expect("f32").iter().map(|v| v.to_bits()).collect()
         };
         [
             &f.output,
@@ -6701,10 +6186,7 @@ mod tests {
                 beta: &g,
                 initial_state: None,
             });
-            assert!(
-                matches!(r, Err(OjasError::CapacityExceeded { .. })),
-                "{r:?}"
-            );
+            assert!(matches!(r, Err(OjasError::CapacityExceeded { .. })), "{r:?}");
             tune(&m, None, None, (0, 0));
             assert_eq!(pending(&m), None);
             assert_eq!(m.budget().live_bytes().expect("live"), base);
@@ -6826,11 +6308,7 @@ mod tests {
             let ws = m.memory().expect("memory").recommended_working_set;
             let live_before = m.budget().live_bytes().expect("live");
             match m.silu_forward(&x) {
-                Err(OjasError::CapacityExceeded {
-                    requested,
-                    cap,
-                    live,
-                }) => {
+                Err(OjasError::CapacityExceeded { requested, cap, live }) => {
                     assert_eq!(requested, 4 << 16);
                     assert_eq!(cap, ws);
                     assert!(live >= 4 << 16, "live {live}: x is held on the device");
@@ -6852,9 +6330,7 @@ mod tests {
         watchdog(120, || {
             let m = MetalBackend::new(Budget::new(1 << 30)).expect("Metal device");
             let x = put(&m, &[0.5; 1024], &[1024]);
-            let want: Vec<u32> = (0..1u32 << 18)
-                .map(|i| i.wrapping_mul(2_654_435_761))
-                .collect();
+            let want: Vec<u32> = (0..1u32 << 18).map(|i| i.wrapping_mul(2_654_435_761)).collect();
             let ids = Tensor::from_u32(&want, &[want.len()], &Budget::new(1 << 30)).expect("host");
             let _recorded = m.silu_forward(&x).expect("recorded");
             let before = m.wait_counts();
@@ -6908,10 +6384,7 @@ mod tests {
                 ("at + Tn overflows", &src, usize::MAX),
             ] {
                 let r = m.kv_cache_write(&mut cache, src, at);
-                assert!(
-                    matches!(r, Err(OjasError::OutOfRange { .. })),
-                    "{what}: {r:?}"
-                );
+                assert!(matches!(r, Err(OjasError::OutOfRange { .. })), "{what}: {r:?}");
             }
             // In range, wrapping or not, reaches the poisoned device.
             for at in [2usize, 3] {
@@ -6938,22 +6411,13 @@ mod tests {
             for bytes in [0u64, (1 << 20) + 1, u64::MAX] {
                 let r = m.set_mem_cap(bytes);
                 assert!(
-                    matches!(
-                        r,
-                        Err(OjasError::OutOfRange {
-                            op: "set_mem_cap",
-                            ..
-                        })
-                    ),
+                    matches!(r, Err(OjasError::OutOfRange { op: "set_mem_cap", .. })),
                     "{bytes}: {r:?}"
                 );
             }
             let r = m.set_mem_cap(1 << 19);
             assert!(matches!(r, Err(OjasError::Poisoned)), "{r:?}");
-            assert_eq!(
-                m.mem_cap().expect("a poisoned backend reports its cap"),
-                opened
-            );
+            assert_eq!(m.mem_cap().expect("a poisoned backend reports its cap"), opened);
         });
     }
 
@@ -7032,10 +6496,7 @@ mod tests {
         };
         for (what, d) in [("sliding", sliding), ("full", full)] {
             assert!(routes_to_encoder_attn(&d, true), "{what} layer routes");
-            assert!(
-                !routes_to_encoder_attn(&d, false),
-                "{what} layer needs TensorOps"
-            );
+            assert!(!routes_to_encoder_attn(&d, false), "{what} layer needs TensorOps");
         }
         for (what, d) in [
             (
@@ -7104,13 +6565,7 @@ mod tests {
             "head dim 32 routes"
         );
         assert!(
-            routes_to_encoder_attn(
-                &AttentionDims {
-                    head_dim: 256,
-                    ..base
-                },
-                true
-            ),
+            routes_to_encoder_attn(&AttentionDims { head_dim: 256, ..base }, true),
             "head dim 256 routes"
         );
         // Decoupled cross-attention (Tq != Tk) yields to native flash cross-attention
@@ -7154,13 +6609,7 @@ mod tests {
             queries: 1,
         };
         let stays = [
-            (
-                "causal",
-                AttentionDims {
-                    causal: true,
-                    ..base
-                },
-            ),
+            ("causal", AttentionDims { causal: true, ..base }),
             (
                 "window",
                 AttentionDims {
@@ -7221,20 +6670,8 @@ mod tests {
                     ..base
                 },
             ),
-            (
-                "head dim 16",
-                AttentionDims {
-                    head_dim: 16,
-                    ..base
-                },
-            ),
-            (
-                "head dim 128",
-                AttentionDims {
-                    head_dim: 128,
-                    ..base
-                },
-            ),
+            ("head dim 16", AttentionDims { head_dim: 16, ..base }),
+            ("head dim 128", AttentionDims { head_dim: 128, ..base }),
             (
                 "a plane past i32",
                 AttentionDims {
@@ -7249,17 +6686,11 @@ mod tests {
                 // Each head's plane fits i32, the whole tensor (5.4e9
                 // elements) does not fit u32 indexing.
                 "more than u32 elements",
-                AttentionDims {
-                    batch: 1024,
-                    ..base
-                },
+                AttentionDims { batch: 1024, ..base },
             ),
         ];
         for (what, d) in stays {
-            assert!(
-                !routes_to_encoder_attn(&d, true),
-                "{what} must keep the general kernel"
-            );
+            assert!(!routes_to_encoder_attn(&d, true), "{what} must keep the general kernel");
         }
     }
 
@@ -7295,10 +6726,7 @@ mod tests {
         assert_eq!(banded.radius, 512);
         assert!(banded.scalar_only());
 
-        let lens = AttentionDims {
-            key_lens: true,
-            ..base
-        };
+        let lens = AttentionDims { key_lens: true, ..base };
         assert!(attn_extra("test", &lens, None).expect("lens").dead_rows);
         let cross = AttentionDims { q_len: 32, ..lens };
         let cross = attn_extra("test", &cross, None).expect("cross lens");
@@ -7396,9 +6824,7 @@ mod tests {
         ] {
             tune(&m, None, fig, (0, 0));
             let before = m.wait_counts().working_set;
-            let kept: Vec<Tensor> = (0..12)
-                .map(|_| m.silu_forward(&big).expect("big"))
-                .collect();
+            let kept: Vec<Tensor> = (0..12).map(|_| m.silu_forward(&big).expect("big")).collect();
             for _ in 0..200 {
                 drop(m.silu_forward(&one).expect("tiny"));
             }

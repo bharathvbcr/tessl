@@ -57,14 +57,8 @@ mod bench {
     }
 
     pub fn run() {
-        let args: Vec<usize> = std::env::args()
-            .skip(1)
-            .filter_map(|a| a.parse().ok())
-            .collect();
-        let (warmups, runs) = (
-            args.first().copied().unwrap_or(5),
-            args.get(1).copied().unwrap_or(25),
-        );
+        let args: Vec<usize> = std::env::args().skip(1).filter_map(|a| a.parse().ok()).collect();
+        let (warmups, runs) = (args.first().copied().unwrap_or(5), args.get(1).copied().unwrap_or(25));
         let budget = Budget::new(16 << 30);
         let metal = MetalBackend::new(budget.clone()).expect("Metal device");
         let cpu = CpuBackend::new(budget.clone());
@@ -92,10 +86,7 @@ mod bench {
                     .expect("metal group_norm"),
             );
             metal.sync().expect("sync");
-            println!(
-                "{name},a metal first call,{:.3},",
-                first.elapsed().as_secs_f64() * 1e3
-            );
+            println!("{name},a metal first call,{:.3},", first.elapsed().as_secs_f64() * 1e3);
             let (a_min, a_med) = timed_cell(warmups, runs, || {
                 metal.sync().expect("sync");
                 let start = Instant::now();
@@ -109,10 +100,7 @@ mod bench {
             println!("{name},a metal device-resident,{a_min:.3},{a_med:.3}");
 
             let (b_min, b_med) = time(warmups, runs, || {
-                drop(
-                    cpu.group_norm_forward(&x, &w, &b, GROUPS, EPS)
-                        .expect("cpu group_norm"),
-                );
+                drop(cpu.group_norm_forward(&x, &w, &b, GROUPS, EPS).expect("cpu group_norm"));
             });
             println!("{name},b cpu,{b_min:.3},{b_med:.3}");
 

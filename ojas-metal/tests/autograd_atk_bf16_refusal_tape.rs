@@ -17,11 +17,7 @@ use ojas_test_support::vals::vals;
 /// The Metal backend, or `None` when `OJAS_ALLOW_NO_GPU=1` and none opens
 /// (a missing device fails the test otherwise).
 fn backend() -> Option<MetalBackend> {
-    open_or_skip(
-        Gpu::Metal,
-        "MetalBackend::new",
-        MetalBackend::new(Budget::new(1 << 30)),
-    )
+    open_or_skip(Gpu::Metal, "MetalBackend::new", MetalBackend::new(Budget::new(1 << 30)))
 }
 
 fn host(seed: u64, shape: &[usize], scale: f32) -> Tensor {
@@ -48,9 +44,7 @@ fn record_sdpa(tape: &mut Tape<MetalBackend>) -> Graph {
     let q = tape.leaf(host(1, &s, 1.0)).expect("q");
     let k = tape.leaf(host(2, &s, 1.0)).expect("k");
     let v = tape.leaf(host(3, &s, 1.0)).expect("v");
-    let out = tape
-        .causal_sdpa(q, k, v, None)
-        .expect("causal_sdpa forward");
+    let out = tape.causal_sdpa(q, k, v, None).expect("causal_sdpa forward");
     Graph {
         leaves: vec![q, k, v],
         out,
@@ -81,8 +75,7 @@ fn refused(what: &str, r: Result<(), OjasError>, op: &str) {
         Err(OjasError::Unsupported { op: got, detail }) => {
             assert_eq!(got, op, "{what}: refused under another op name");
             assert!(
-                detail.contains("bf16 accumulation")
-                    && detail.contains("set_bf16_accumulation(false)"),
+                detail.contains("bf16 accumulation") && detail.contains("set_bf16_accumulation(false)"),
                 "{what}: detail does not name the cause and the fix: {detail}"
             );
         }
@@ -124,17 +117,11 @@ fn check_refused_then_reusable(record: fn(&mut Tape<MetalBackend>) -> Graph, op:
     m.set_bf16_accumulation(false);
     if m.has_tensorops() {
         let g = record(&mut tape);
-        tape.backward(g.out)
-            .expect("f32 backward on the reused tape");
+        tape.backward(g.out).expect("f32 backward on the reused tape");
         for (i, leaf) in g.leaves.iter().enumerate() {
-            let grad = tape
-                .grad(*leaf)
-                .unwrap_or_else(|| panic!("leaf {i}: no gradient"));
+            let grad = tape.grad(*leaf).unwrap_or_else(|| panic!("leaf {i}: no gradient"));
             let v = values(grad);
-            assert!(
-                v.iter().all(|x| x.is_finite()),
-                "leaf {i}: non-finite gradient"
-            );
+            assert!(v.iter().all(|x| x.is_finite()), "leaf {i}: non-finite gradient");
         }
         tape.clear();
     } else {
@@ -171,25 +158,16 @@ fn tape_bf16_forward_then_f32_backward_runs_the_documented_gap() {
         eprintln!("skipped: this device has no TensorOps, so the f32 backward cannot run");
         return;
     }
-    for record in [
-        record_sdpa as fn(&mut Tape<MetalBackend>) -> Graph,
-        record_attn,
-    ] {
+    for record in [record_sdpa as fn(&mut Tape<MetalBackend>) -> Graph, record_attn] {
         let mut tape = Tape::new(m.clone());
         m.set_bf16_accumulation(true);
         let g = record(&mut tape);
         m.set_bf16_accumulation(false);
-        tape.backward(g.out)
-            .expect("documented gap: the backward runs");
+        tape.backward(g.out).expect("documented gap: the backward runs");
         for (i, leaf) in g.leaves.iter().enumerate() {
-            let grad = tape
-                .grad(*leaf)
-                .unwrap_or_else(|| panic!("leaf {i}: no gradient"));
+            let grad = tape.grad(*leaf).unwrap_or_else(|| panic!("leaf {i}: no gradient"));
             let v = values(grad);
-            assert!(
-                v.iter().all(|x| x.is_finite()),
-                "leaf {i}: non-finite gradient"
-            );
+            assert!(v.iter().all(|x| x.is_finite()), "leaf {i}: non-finite gradient");
         }
         tape.clear();
     }

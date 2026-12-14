@@ -79,16 +79,9 @@ struct Case {
 }
 
 fn run(m: &MetalBackend, c: &Case, seed: u64) {
-    let tag = format!(
-        "b{} h{}/{} t{} d{} window {:?}",
-        c.b, c.h, c.hkv, c.t, c.d, c.window
-    );
+    let tag = format!("b{} h{}/{} t{} d{} window {:?}", c.b, c.h, c.hkv, c.t, c.d, c.window);
     let (qs, ks) = ([c.b, c.h, c.t, c.d], [c.b, c.hkv, c.t, c.d]);
-    let (q, k, v) = (
-        rand(&qs, seed, 1.0),
-        rand(&ks, seed + 1, 1.0),
-        rand(&ks, seed + 2, 1.0),
-    );
+    let (q, k, v) = (rand(&qs, seed, 1.0), rand(&ks, seed + 1, 1.0), rand(&ks, seed + 2, 1.0));
     let (wy, wl) = ok(&tag, cpu().causal_sdpa_forward(&q, &k, &v, c.window));
     let (dq, dk, dv) = (up(m, &q), up(m, &k), up(m, &v));
     let before = m.kernel_dispatches(WIDE);
@@ -102,12 +95,7 @@ fn run(m: &MetalBackend, c: &Case, seed: u64) {
     let (atol_o, atol_l) = bounds(&down(&q), &down(&k), &down(&v), c.t, c.d);
     let got_l = down(&l);
     let want_l = down(&wl);
-    let lse_extra = want_l
-        .iter()
-        .map(|x| f64::from(x.abs()))
-        .fold(0.0, f64::max)
-        * 8.0
-        * U;
+    let lse_extra = want_l.iter().map(|x| f64::from(x.abs())).fold(0.0, f64::max) * 8.0 * U;
     let gap = |a: &[f32], b: &[f32]| {
         a.iter()
             .zip(b)
@@ -122,13 +110,7 @@ fn run(m: &MetalBackend, c: &Case, seed: u64) {
         atol_l + lse_extra,
     );
     same_tensor(&format!("{tag} y"), &y, &wy, atol_o as f32, 0.0);
-    close(
-        &format!("{tag} lse"),
-        &got_l,
-        &want_l,
-        (atol_l + lse_extra) as f32,
-        0.0,
-    );
+    close(&format!("{tag} lse"), &got_l, &want_l, (atol_l + lse_extra) as f32, 0.0);
 }
 
 #[test]
@@ -209,10 +191,7 @@ fn recompute_backward_refuses_before_any_dispatch() {
 #[test]
 fn bf16_accumulation_above_256_is_refused() {
     let m = metal().with_bf16_accumulation(true);
-    let before = (
-        m.kernel_dispatches(WIDE),
-        m.kernel_dispatches("ojas_attn_fwd_bf16"),
-    );
+    let before = (m.kernel_dispatches(WIDE), m.kernel_dispatches("ojas_attn_fwd_bf16"));
     for d in [257usize, 512] {
         let q = up(&m, &rand(&[1, 1, 4, d], d as u64, 1.0));
         unsupported(
@@ -224,20 +203,14 @@ fn bf16_accumulation_above_256_is_refused() {
     }
     ok("sync", m.sync());
     assert_eq!(
-        (
-            m.kernel_dispatches(WIDE),
-            m.kernel_dispatches("ojas_attn_fwd_bf16")
-        ),
+        (m.kernel_dispatches(WIDE), m.kernel_dispatches("ojas_attn_fwd_bf16")),
         before
     );
 }
 
 fn unsupported(what: &str, r: Result<impl std::fmt::Debug, OjasError>, head_dim: u32, limit: u32) {
     match r {
-        Err(OjasError::UnsupportedHeadDim {
-            head_dim: h,
-            limit: l,
-        }) if h == head_dim && l == limit => {}
+        Err(OjasError::UnsupportedHeadDim { head_dim: h, limit: l }) if h == head_dim && l == limit => {}
         other => {
             panic!("{what}: expected UnsupportedHeadDim {{ {head_dim}, {limit} }}, got {other:?}")
         }

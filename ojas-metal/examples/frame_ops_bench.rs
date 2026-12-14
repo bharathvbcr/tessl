@@ -29,8 +29,8 @@ mod bench {
     use std::time::Instant;
 
     use ojas_core::{
-        AttentionOpts, Autocast, AutocastMode, BackendCore, BackendFloat, BackendModule, Budget,
-        Conv2dParams, ConvTranspose2dParams, Tensor,
+        AttentionOpts, Autocast, AutocastMode, BackendCore, BackendFloat, BackendModule, Budget, Conv2dParams,
+        ConvTranspose2dParams, Tensor,
     };
     use ojas_metal::MetalBackend;
 
@@ -738,10 +738,7 @@ mod bench {
             .output()
             .expect("sysctl vm.loadavg");
         let text = String::from_utf8_lossy(&out.stdout).into_owned();
-        let v: Vec<f64> = text
-            .split_whitespace()
-            .filter_map(|t| t.parse().ok())
-            .collect();
+        let v: Vec<f64> = text.split_whitespace().filter_map(|t| t.parse().ok()).collect();
         assert!(v.len() >= 3, "unparsable vm.loadavg: {text:?}");
         [v[0], v[1], v[2]]
     }
@@ -798,11 +795,7 @@ mod bench {
         for round in 0..warmups + runs {
             for pass in 0..2 {
                 for step in 0..count {
-                    let i = if round % 2 == 0 {
-                        step
-                    } else {
-                        count - 1 - step
-                    };
+                    let i = if round % 2 == 0 { step } else { count - 1 - step };
                     metal.sync().expect("sync");
                     let start = Instant::now();
                     (all[i].2)();
@@ -878,12 +871,9 @@ mod bench {
             metal.has_tensorops(),
             "the control and the Autocast arm need TensorOps: this device has none"
         );
-        let host =
-            |data: &[f32], shape: &[usize]| Tensor::from_f32(data, shape, &budget).expect("host");
+        let host = |data: &[f32], shape: &[usize]| Tensor::from_f32(data, shape, &budget).expect("host");
         let up = |t: &Tensor| metal.upload(t).expect("upload");
-        let dev = |shape: &[usize], seed: u64, scale: f32| {
-            up(&host(&values(numel(shape), seed, scale), shape))
-        };
+        let dev = |shape: &[usize], seed: u64, scale: f32| up(&host(&values(numel(shape), seed, scale), shape));
         let ctl = Control {
             x: dev(&[FC1.0, FC1.1], 91, 1.0),
             w: dev(&[FC1.2, FC1.1], 92, 0.05),
@@ -948,18 +938,12 @@ mod bench {
                 let _region = ac.autocast_region(AutocastMode::Bf16).expect("region");
                 let arms: Vec<Arm<'_>> = match row.op {
                     Op::LayerNorm => {
-                        let out = metal
-                            .layer_norm_forward(&t[0], &t[1], &t[2], 1e-5)
-                            .expect("layer_norm");
+                        let out = metal.layer_norm_forward(&t[0], &t[1], &t[2], 1e-5).expect("layer_norm");
                         vec![(
                             "op".into(),
                             bytes_of(s, out.shape()),
                             Box::new(move || {
-                                drop(
-                                    metal
-                                        .layer_norm_forward(&t[0], &t[1], &t[2], 1e-5)
-                                        .expect("layer_norm"),
-                                )
+                                drop(metal.layer_norm_forward(&t[0], &t[1], &t[2], 1e-5).expect("layer_norm"))
                             }),
                         )]
                     }
@@ -984,41 +968,23 @@ mod bench {
                         vec![(
                             "op".into(),
                             bytes_of(s, out.shape()),
-                            Box::new(move || {
-                                drop(metal.residual_add_forward(&t[0], &t[1]).expect("residual"))
-                            }),
+                            Box::new(move || drop(metal.residual_add_forward(&t[0], &t[1]).expect("residual"))),
                         )]
                     }
                     Op::BroadcastAdd => {
-                        let out = metal
-                            .broadcast_add_forward(&t[0], &t[1])
-                            .expect("broadcast add");
+                        let out = metal.broadcast_add_forward(&t[0], &t[1]).expect("broadcast add");
                         vec![(
                             "op".into(),
                             bytes_of(s, out.shape()),
-                            Box::new(move || {
-                                drop(
-                                    metal
-                                        .broadcast_add_forward(&t[0], &t[1])
-                                        .expect("broadcast add"),
-                                )
-                            }),
+                            Box::new(move || drop(metal.broadcast_add_forward(&t[0], &t[1]).expect("broadcast add"))),
                         )]
                     }
                     Op::BroadcastMul => {
-                        let out = metal
-                            .broadcast_mul_forward(&t[0], &t[1])
-                            .expect("broadcast mul");
+                        let out = metal.broadcast_mul_forward(&t[0], &t[1]).expect("broadcast mul");
                         vec![(
                             "op".into(),
                             bytes_of(s, out.shape()),
-                            Box::new(move || {
-                                drop(
-                                    metal
-                                        .broadcast_mul_forward(&t[0], &t[1])
-                                        .expect("broadcast mul"),
-                                )
-                            }),
+                            Box::new(move || drop(metal.broadcast_mul_forward(&t[0], &t[1]).expect("broadcast mul"))),
                         )]
                     }
                     Op::Scale => {
@@ -1046,19 +1012,11 @@ mod bench {
                         )]
                     }
                     Op::Rope => {
-                        let out = metal
-                            .rope_interleaved_forward(&t[0], &t[1], &t[2])
-                            .expect("rope");
+                        let out = metal.rope_interleaved_forward(&t[0], &t[1], &t[2]).expect("rope");
                         vec![(
                             "op".into(),
                             bytes_of(s, out.shape()),
-                            Box::new(move || {
-                                drop(
-                                    metal
-                                        .rope_interleaved_forward(&t[0], &t[1], &t[2])
-                                        .expect("rope"),
-                                )
-                            }),
+                            Box::new(move || drop(metal.rope_interleaved_forward(&t[0], &t[1], &t[2]).expect("rope"))),
                         )]
                     }
                     Op::Conv => {
@@ -1066,19 +1024,11 @@ mod bench {
                         p.stride = [row.extra[0], row.extra[0]];
                         p.padding = [row.extra[1], row.extra[1]];
                         p.groups = row.extra[2];
-                        let out = metal
-                            .conv2d_forward(&t[0], &t[1], Some(&t[2]), p)
-                            .expect("conv2d");
+                        let out = metal.conv2d_forward(&t[0], &t[1], Some(&t[2]), p).expect("conv2d");
                         vec![(
                             "op".into(),
                             bytes_of(s, out.shape()),
-                            Box::new(move || {
-                                drop(
-                                    metal
-                                        .conv2d_forward(&t[0], &t[1], Some(&t[2]), p)
-                                        .expect("conv2d"),
-                                )
-                            }),
+                            Box::new(move || drop(metal.conv2d_forward(&t[0], &t[1], Some(&t[2]), p).expect("conv2d"))),
                         )]
                     }
                     Op::ConvTranspose => {
@@ -1117,20 +1067,14 @@ mod bench {
                         )]
                     }
                     Op::LinearBias => {
-                        let out = metal
-                            .linear_bias_forward(&t[0], &t[1], &t[2])
-                            .expect("linear_bias");
+                        let out = metal.linear_bias_forward(&t[0], &t[1], &t[2]).expect("linear_bias");
                         let bytes = bytes_of(s, out.shape());
                         vec![
                             (
                                 "f32".into(),
                                 bytes,
                                 Box::new(move || {
-                                    drop(
-                                        metal
-                                            .linear_bias_forward(&t[0], &t[1], &t[2])
-                                            .expect("linear_bias"),
-                                    )
+                                    drop(metal.linear_bias_forward(&t[0], &t[1], &t[2]).expect("linear_bias"))
                                 }),
                             ),
                             (
@@ -1152,33 +1096,23 @@ mod bench {
                             (
                                 "f32".into(),
                                 bytes,
-                                Box::new(move || {
-                                    drop(metal.linear_forward(&t[0], &t[1]).expect("linear"))
-                                }),
+                                Box::new(move || drop(metal.linear_forward(&t[0], &t[1]).expect("linear"))),
                             ),
                             (
                                 "autocast".into(),
                                 bytes,
-                                Box::new(move || {
-                                    drop(acr.linear_forward(&t[0], &t[1]).expect("autocast linear"))
-                                }),
+                                Box::new(move || drop(acr.linear_forward(&t[0], &t[1]).expect("autocast linear"))),
                             ),
                         ]
                     }
                     Op::Attention => {
                         let opts = AttentionOpts::default();
-                        let out = metal
-                            .attention_forward(&t[0], &t[1], &t[2], opts)
-                            .expect("attention");
+                        let out = metal.attention_forward(&t[0], &t[1], &t[2], opts).expect("attention");
                         vec![(
                             "op".into(),
                             bytes_of(s, out.shape()),
                             Box::new(move || {
-                                drop(
-                                    metal
-                                        .attention_forward(&t[0], &t[1], &t[2], opts)
-                                        .expect("attention"),
-                                )
+                                drop(metal.attention_forward(&t[0], &t[1], &t[2], opts).expect("attention"))
                             }),
                         )]
                     }
@@ -1212,10 +1146,7 @@ mod bench {
         }
 
         let end_load = load();
-        println!(
-            "# load_end {:.2} {:.2} {:.2}",
-            end_load[0], end_load[1], end_load[2]
-        );
+        println!("# load_end {:.2} {:.2} {:.2}", end_load[0], end_load[1], end_load[2]);
         println!("# rows_clean {rows_clean} of {rows_total}");
     }
 }

@@ -103,11 +103,7 @@ fn values(n: usize, seed: u64, scale: f32) -> Vec<f32> {
 }
 
 fn rand(shape: &[usize], seed: u64, scale: f32) -> R<Tensor> {
-    Tensor::from_f32(
-        &values(shape.iter().product(), seed, scale),
-        shape,
-        &host_budget(),
-    )
+    Tensor::from_f32(&values(shape.iter().product(), seed, scale), shape, &host_budget())
 }
 
 fn zeros(shape: &[usize]) -> R<Tensor> {
@@ -176,9 +172,7 @@ fn linear(m: &MetalBackend, iters: usize, rows: usize, kin: usize, nout: usize) 
     })?;
     row(&name, res, tr, flops);
     let name = format!("linear bwd {rows}x{kin}x{nout}");
-    let res = time(m, iters, || {
-        m.linear_backward(&d[0], &d[1], &d[2]).map(drop)
-    })?;
+    let res = time(m, iters, || m.linear_backward(&d[0], &d[1], &d[2]).map(drop))?;
     let tr = time(m, iters, || {
         let u = ups(m, &[&x, &w, &g])?;
         let (a, b) = m.linear_backward(&u[0], &u[1], &u[2])?;
@@ -206,9 +200,7 @@ fn attention(m: &MetalBackend, iters: usize, b: usize, h: usize, t: usize, d: us
     })?;
     let tr = time(m, iters, || {
         let u = ups(m, &[&hs[0], &hs[1], &hs[2]])?;
-        let o = m
-            .causal_sdpa_forward(&u[0], &u[1], &u[2], None)
-            .map(|(y, _)| y)?;
+        let o = m.causal_sdpa_forward(&u[0], &u[1], &u[2], None).map(|(y, _)| y)?;
         downs(&[&o])
     })?;
     row(&format!("attn fwd B{b} H{h} T{t} D{d}"), res, tr, fwd);
@@ -270,15 +262,7 @@ impl Model {
             m1.push(m.upload(&zeros(s)?)?);
             m2.push(m.upload(&zeros(s)?)?);
         }
-        Ok(Self {
-            p,
-            m1,
-            m2,
-            b,
-            t,
-            d,
-            v,
-        })
+        Ok(Self { p, m1, m2, b, t, d, v })
     }
 
     fn step(&mut self, be: &MetalBackend, tok: &Tensor, tgt: &Tensor, n: u64) -> R<Tensor> {
@@ -308,13 +292,7 @@ impl Model {
         let gr = be.silu_backward(&r, &gs)?;
         let (gx1, go) = be.residual_add_backward(&x, &o, &gr)?;
         let (gga, gwo) = be.linear_backward(&ga3, &p[WO], &go)?;
-        let gg = be.per_head_sigmoid_gate_backward(
-            &hn,
-            &p[GW],
-            &p[GB],
-            &a4,
-            &reshape(&gga, &[b, t, h, 64])?,
-        )?;
+        let gg = be.per_head_sigmoid_gate_backward(&hn, &p[GW], &p[GB], &a4, &reshape(&gga, &[b, t, h, 64])?)?;
         let gattn = reshape(&gg.attn_out, &s4)?;
         let (gq, gk, gv) = be.causal_sdpa_backward(&q4, &k4, &v4, &a, &a_lse, &gattn, None)?;
         let (gh2, gwq) = be.linear_backward(&hn, &p[WQ], &reshape(&gq, &[b, t, d])?)?;
@@ -364,10 +342,7 @@ fn full_step(be: &MetalBackend, iters: usize, b: usize, t: usize, d: usize, v: u
 }
 
 fn main() -> R<()> {
-    let iters = std::env::args()
-        .nth(1)
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(20usize);
+    let iters = std::env::args().nth(1).and_then(|s| s.parse().ok()).unwrap_or(20usize);
     let only = std::env::args().nth(2).unwrap_or_default();
     let run = |group: &str| only.is_empty() || only == group;
     let be = MetalBackend::new(Budget::new(24 * GIB))?;
@@ -399,9 +374,7 @@ fn main() -> R<()> {
         let one = rand(&[1], 1, 1.0)?;
         let d1 = be.upload(&one)?;
         let res = time(&be, iters * 5, || be.silu_forward(&d1).map(drop))?;
-        let tr = time(&be, iters * 5, || {
-            downs(&[&be.silu_forward(&be.upload(&one)?)?])
-        })?;
+        let tr = time(&be, iters * 5, || downs(&[&be.silu_forward(&be.upload(&one)?)?]))?;
         row("silu 1 element (per-op overhead)", res, tr, 0.0);
     }
     if run("linear") {
@@ -554,9 +527,7 @@ mod probe {
         t.sort_by(f64::total_cmp);
         let slow: Vec<&Sample> = s.iter().filter(|x| x.total() > SLOW_MS).collect();
         let fast: Vec<&Sample> = s.iter().filter(|x| x.total() <= SLOW_MS).collect();
-        let per = |f: &dyn Fn(&Sample) -> u64| {
-            s.iter().map(|x| f(x) as f64).sum::<f64>() / s.len() as f64
-        };
+        let per = |f: &dyn Fn(&Sample) -> u64| s.iter().map(|x| f(x) as f64).sum::<f64>() / s.len() as f64;
         println!(
             "| {name} | {} | {:.3} | {:.3} | {:.3} | {:.3} | {}/{} | {} | {} | {:.2} / {:.2} / {:.2} |",
             s.len(),
@@ -610,13 +581,7 @@ mod probe {
     /// One in-place `scale_f32_inplace` on one element and `synchronize`,
     /// on this thread, after an idle `gap`; `fresh` scales a newly
     /// allocated 4-byte buffer instead.
-    fn direct(
-        rt: &Arc<GpuRuntime>,
-        n: usize,
-        gap: u64,
-        fresh: bool,
-        ns_per_tick: f64,
-    ) -> Result<Vec<Sample>, String> {
+    fn direct(rt: &Arc<GpuRuntime>, n: usize, gap: u64, fresh: bool, ns_per_tick: f64) -> Result<Vec<Sample>, String> {
         let kept = rt.alloc_buffer(4)?;
         let mut out = Vec::with_capacity(n);
         for i in 0..WARMUP + n {
@@ -625,11 +590,7 @@ mod probe {
             }
             let a = infer_trace::snapshot();
             let t0 = Instant::now();
-            let new = if fresh {
-                Some(rt.alloc_buffer(4)?)
-            } else {
-                None
-            };
+            let new = if fresh { Some(rt.alloc_buffer(4)?) } else { None };
             scale_f32_inplace(rt, new.as_ref().unwrap_or(&kept), 1.0, 1)?;
             let t1 = Instant::now();
             rt.synchronize()?;
@@ -733,11 +694,7 @@ mod probe {
 
     /// `f` then one sync, `n` times: the calls' host time, the sync, tessl's
     /// event wait inside it, and the counters per run.
-    fn calls(
-        be: &MetalBackend,
-        n: usize,
-        mut f: impl FnMut() -> R<Vec<Tensor>>,
-    ) -> R<Vec<(Sample, Snapshot)>> {
+    fn calls(be: &MetalBackend, n: usize, mut f: impl FnMut() -> R<Vec<Tensor>>) -> R<Vec<(Sample, Snapshot)>> {
         let mut out = Vec::with_capacity(n);
         for i in 0..WARMUP + n {
             let a = infer_trace::snapshot();
@@ -773,9 +730,7 @@ mod probe {
 
     fn report_calls(name: &str, ncalls: usize, s: &[(Sample, Snapshot)]) {
         let col = |f: &dyn Fn(&Sample) -> f64| median(s.iter().map(|(x, _)| f(x)).collect());
-        let per = |f: &dyn Fn(&(Sample, Snapshot)) -> u64| {
-            s.iter().map(|x| f(x) as f64).sum::<f64>() / s.len() as f64
-        };
+        let per = |f: &dyn Fn(&(Sample, Snapshot)) -> u64| s.iter().map(|x| f(x) as f64).sum::<f64>() / s.len() as f64;
         let mut t: Vec<f64> = s.iter().map(|(x, _)| x.total()).collect();
         t.sort_by(f64::total_cmp);
         println!(
@@ -809,8 +764,7 @@ mod probe {
         infer_trace::set_enabled(true);
 
         // 1. MetalBackend: host time of the calls vs the sync.
-        let up =
-            |v: &[f32], sh: &[usize]| be.upload(&Tensor::from_f32(v, sh, &super::host_budget())?);
+        let up = |v: &[f32], sh: &[usize]| be.upload(&Tensor::from_f32(v, sh, &super::host_budget())?);
         let qb = up(&host[0], &[PC_B, 1, PC_H, PC_D])?;
         let kb = up(&host[1], &[PC_B, PC_T, PC_H, PC_D])?;
         let vb = up(&host[2], &[PC_B, PC_T, PC_H, PC_D])?;
@@ -828,9 +782,7 @@ mod probe {
         );
         println!("|---|---:|---:|---:|---:|---:|---:|---:|---|");
         let (q0, k0, v0) = &reqs[0];
-        let s = calls(be, n, || {
-            Ok(vec![be.cached_attention_forward(q0, k0, v0, PC_T, None)?])
-        })?;
+        let s = calls(be, n, || Ok(vec![be.cached_attention_forward(q0, k0, v0, PC_T, None)?]))?;
         report_calls("1 request, 1 call", 1, &s);
         let s = calls(be, n, || {
             Ok(vec![be.cached_attention_forward(&qb, &kb, &vb, PC_T, None)?])
@@ -846,11 +798,8 @@ mod probe {
         // 2. tessl directly with this crate's kernel: GPU span only.
         let rt = GpuRuntime::new().map_err(tessl_err)?;
         rt.set_async_encode(true).map_err(tessl_err)?;
-        rt.add_metallib_bytes(include_bytes!(concat!(
-            env!("OUT_DIR"),
-            "/ojas_per_head_gate.metallib"
-        )))
-        .map_err(tessl_err)?;
+        rt.add_metallib_bytes(include_bytes!(concat!(env!("OUT_DIR"), "/ojas_per_head_gate.metallib")))
+            .map_err(tessl_err)?;
         let ns_per_tick = calibrate(&rt).map_err(tessl_err)?;
         let reps = n;
         let run = || -> Result<(), String> {
@@ -865,11 +814,7 @@ mod probe {
             let p = rt.pipeline("ojas_cached_attn")?;
             // Requests `first..first + batch` of the batched tensors, into
             // `dst` at the same rows.
-            let one = |bd: &mut Binder<'_>,
-                       first: usize,
-                       batch: usize,
-                       dst: &GpuBuffer,
-                       dst_off: usize| {
+            let one = |bd: &mut Binder<'_>, first: usize, batch: usize, dst: &GpuBuffer, dst_off: usize| {
                 bd.set_pipeline(&p);
                 set_gpu_buf_offset(bd, &q, 4 * first * q_len, 0);
                 set_gpu_buf_offset(bd, &k, 4 * first * c_len, 1);
@@ -910,10 +855,7 @@ mod probe {
                     set_u32(bd, splits as u32, 12);
                     set_u32(bd, PC_T.div_ceil(splits) as u32, 13);
                     set_gpu_buf(bd, &part, 14);
-                    bd.dispatch(
-                        mtl_size(PC_H * splits, batch, 1),
-                        mtl_size(PC_THREADS, 1, 1),
-                    );
+                    bd.dispatch(mtl_size(PC_H * splits, batch, 1), mtl_size(PC_THREADS, 1, 1));
                     Ok(())
                 })?;
                 if splits > 1 {
@@ -996,7 +938,9 @@ mod probe {
 
             // 3. Host cost of recording 16 dispatches: into one reused output
             // buffer, or each into a fresh one as `MetalBackend` allocates.
-            println!("\nHost time to record 16 dispatches (no wait inside), tessl directly; medians over {reps} runs.\n");
+            println!(
+                "\nHost time to record 16 dispatches (no wait inside), tessl directly; medians over {reps} runs.\n"
+            );
             println!("| recording | µs per dispatch | per run: residency flushes / cold allocs |");
             println!("|---|---:|---|");
             for fresh in [false, true] {
@@ -1053,12 +997,7 @@ mod probe {
     }
 
     /// Encode one ojas kernel over `n` threads, as `MetalBackend` does.
-    fn k(
-        rt: &Arc<GpuRuntime>,
-        name: &str,
-        n: usize,
-        f: impl FnOnce(&mut Binder<'_>),
-    ) -> Result<(), String> {
+    fn k(rt: &Arc<GpuRuntime>, name: &str, n: usize, f: impl FnOnce(&mut Binder<'_>)) -> Result<(), String> {
         let p = rt.pipeline(name)?;
         dispatch_1d(rt, &p, n, f)
     }
@@ -1095,11 +1034,8 @@ mod probe {
         println!("start: GPU {}, load {}", gpu_util(), load());
         let rt = GpuRuntime::new().map_err(tessl_err)?;
         rt.set_async_encode(true).map_err(tessl_err)?;
-        rt.add_metallib_bytes(include_bytes!(concat!(
-            env!("OUT_DIR"),
-            "/ojas_per_head_gate.metallib"
-        )))
-        .map_err(tessl_err)?;
+        rt.add_metallib_bytes(include_bytes!(concat!(env!("OUT_DIR"), "/ojas_per_head_gate.metallib")))
+            .map_err(tessl_err)?;
         let ns_per_tick = calibrate(&rt).map_err(tessl_err)?;
         println!("GPU timestamp: {ns_per_tick:.4} ns per tick (upper bound, see docs)");
         let reps = iters.max(10);
@@ -1155,9 +1091,7 @@ mod probe {
                     set_gpu_buf(bd, &st, 6);
                 })
             };
-            println!(
-                "| kernel or sequence | elements | f32 passes | min µs | median µs | GB/s at min |"
-            );
+            println!("| kernel or sequence | elements | f32 passes | min µs | median µs | GB/s at min |");
             println!("|---|---:|---:|---:|---:|---:|");
             let row = |name: &str, elems: usize, passes: f64, t: (f64, f64)| {
                 let bytes = elems as f64 * 4.0 * passes;
@@ -1172,9 +1106,7 @@ mod probe {
                 "tessl scale_f32_inplace (reference read + write)",
                 N_FF,
                 2.0,
-                gpu_span(&rt, reps, ns_per_tick, || {
-                    scale_f32_inplace(&rt, &a, 1.0, n)
-                })?,
+                gpu_span(&rt, reps, ns_per_tick, || scale_f32_inplace(&rt, &a, 1.0, n))?,
             );
             for per in [1usize, 2, 4, 8, 16, 32, 64] {
                 let name = format!("ojas_check_finite, {per} per thread");
@@ -1271,19 +1203,15 @@ mod probe {
         println!("start: GPU {}, load {}", gpu_util(), load());
         let rt = GpuRuntime::new().map_err(tessl_err)?;
         rt.set_async_encode(true).map_err(tessl_err)?;
-        rt.add_metallib_bytes(include_bytes!(concat!(
-            env!("OUT_DIR"),
-            "/ojas_per_head_gate.metallib"
-        )))
-        .map_err(tessl_err)?;
+        rt.add_metallib_bytes(include_bytes!(concat!(env!("OUT_DIR"), "/ojas_per_head_gate.metallib")))
+            .map_err(tessl_err)?;
         let ns_per_tick = calibrate(&rt).map_err(tessl_err)?;
         println!("GPU timestamp: {ns_per_tick:.4} ns per tick (upper bound, see docs)");
         let reps = iters.max(10);
         let run = || -> Result<(), String> {
             let buf = |n: usize| rt.alloc_buffer(4 * n);
-            let mat = |b: &GpuBuffer, rows: usize, cols: usize| {
-                TT::from_buffer(&rt, b.clone(), &[rows, cols], DType::F32, 0)
-            };
+            let mat =
+                |b: &GpuBuffer, rows: usize, cols: usize| TT::from_buffer(&rt, b.clone(), &[rows, cols], DType::F32, 0);
             let (x, w, bias) = (buf(R_ * DM)?, buf(H * DM)?, buf(H)?);
             let (attn, dy, pre) = (buf(PLANE)?, buf(PLANE)?, buf(R_ * H)?);
             let (d_attn, d_pre, d_bias) = (buf(PLANE)?, buf(R_ * H)?, buf(H)?);
@@ -1295,17 +1223,12 @@ mod probe {
             let (rows, heads, dh) = (R_ as u32, H as u32, D as u32);
             let (units, plane) = ((R_ * H) as u32, PLANE as u32);
             let check = |v: &GpuBuffer, n: usize| {
-                k(
-                    &rt,
-                    "ojas_check_finite",
-                    n.div_ceil(CHECK_PER_THREAD),
-                    |bd| {
-                        set_gpu_buf(bd, v, 0);
-                        set_gpu_buf(bd, &st, 1);
-                        set_u32(bd, n as u32, 2);
-                        set_u32(bd, 0, 3);
-                    },
-                )
+                k(&rt, "ojas_check_finite", n.div_ceil(CHECK_PER_THREAD), |bd| {
+                    set_gpu_buf(bd, v, 0);
+                    set_gpu_buf(bd, &st, 1);
+                    set_u32(bd, n as u32, 2);
+                    set_u32(bd, 0, 3);
+                })
             };
             let pre_gemm = || GemmOperands::ExactF32.nt(&x_t, &w_t, &pre_t);
             let gate_bwd = || {
@@ -1370,11 +1293,7 @@ mod probe {
                 mb(R_ * DM + H * DM + R_ * H),
                 span(&pre_gemm)?,
             );
-            row(
-                "ojas_per_head_gate_bwd",
-                mb(3 * PLANE + 2 * R_ * H),
-                span(&gate_bwd)?,
-            );
+            row("ojas_per_head_gate_bwd", mb(3 * PLANE + 2 * R_ * H), span(&gate_bwd)?);
             row("ojas_per_head_gate_dbias", mb(R_ * H + H), span(&dbias)?);
             row(
                 "nn gx = d_pre · w (4096, 768, 12)",
@@ -1429,13 +1348,7 @@ mod probe {
         println!("|---|---:|---|---:|---:|---:|");
         let run = || -> Result<(), String> {
             let mat = |rows: usize, cols: usize| -> Result<TT, String> {
-                TT::from_buffer(
-                    &rt,
-                    rt.alloc_buffer(4 * rows * cols)?,
-                    &[rows, cols],
-                    DType::F32,
-                    0,
-                )
+                TT::from_buffer(&rt, rt.alloc_buffer(4 * rows * cols)?, &[rows, cols], DType::F32, 0)
             };
             // The last five are shapes the sequential TN split-K lane took
             // (`prefer_tn_splitk`) before the parallel lane replaced it for
@@ -1488,9 +1401,7 @@ mod probe {
                 );
                 report(
                     "routed",
-                    gpu_span(&rt, reps, ns_per_tick, || {
-                        GemmOperands::ExactF32.tn(&a, &b, &c)
-                    })?,
+                    gpu_span(&rt, reps, ns_per_tick, || GemmOperands::ExactF32.tn(&a, &b, &c))?,
                 );
                 for k_tile in [128usize, 256, 512, 1024, 2048] {
                     if k_tile >= k {
@@ -1507,9 +1418,7 @@ mod probe {
                     }
                     report(
                         &format!("parallel, k_tile {k_tile} ({} parts)", k.div_ceil(k_tile)),
-                        gpu_span(&rt, reps, ns_per_tick, || {
-                            gemm_tn_splitk_par_f32(&a, &b, &c, k_tile)
-                        })?,
+                        gpu_span(&rt, reps, ns_per_tick, || gemm_tn_splitk_par_f32(&a, &b, &c, k_tile))?,
                     );
                 }
             }
@@ -1540,13 +1449,7 @@ mod probe {
         println!("|---|---:|---:|---:|---:|---:|---:|");
         let run = || -> Result<(), String> {
             let mat = |rows: usize, cols: usize| -> Result<TT, String> {
-                TT::from_buffer(
-                    &rt,
-                    rt.alloc_buffer(4 * rows * cols)?,
-                    &[rows, cols],
-                    DType::F32,
-                    0,
-                )
+                TT::from_buffer(&rt, rt.alloc_buffer(4 * rows * cols)?, &[rows, cols], DType::F32, 0)
             };
             // (label, M, N, K) for C [M, N].
             let shapes: [(&str, usize, usize, usize); 6] = [
@@ -1574,25 +1477,19 @@ mod probe {
                 report(
                     "nt",
                     (m, n, k),
-                    gpu_span(&rt, reps, ns_per_tick, || {
-                        GemmOperands::ExactF32.nt(&x, &w, &c)
-                    })?,
+                    gpu_span(&rt, reps, ns_per_tick, || GemmOperands::ExactF32.nt(&x, &w, &c))?,
                 );
                 let gx = mat(m, k)?;
                 report(
                     "nn",
                     (m, k, n),
-                    gpu_span(&rt, reps, ns_per_tick, || {
-                        GemmOperands::ExactF32.nn(&c, &w, &gx)
-                    })?,
+                    gpu_span(&rt, reps, ns_per_tick, || GemmOperands::ExactF32.nn(&c, &w, &gx))?,
                 );
                 let gw = mat(n, k)?;
                 report(
                     "tn",
                     (n, k, m),
-                    gpu_span(&rt, reps, ns_per_tick, || {
-                        GemmOperands::ExactF32.tn(&c, &x, &gw)
-                    })?,
+                    gpu_span(&rt, reps, ns_per_tick, || GemmOperands::ExactF32.tn(&c, &x, &gw))?,
                 );
             }
             // Whether the LM head's rate is set by its width: the same
@@ -1607,8 +1504,7 @@ mod probe {
                     .step_by(chunk)
                     .map(|c0| {
                         let cc = chunk.min(n - c0);
-                        let w =
-                            TT::from_buffer(&rt, wbuf.clone(), &[cc, k], DType::F32, 4 * c0 * k)?;
+                        let w = TT::from_buffer(&rt, wbuf.clone(), &[cc, k], DType::F32, 4 * c0 * k)?;
                         Ok((w, mat(m, cc)?))
                     })
                     .collect::<Result<_, String>>()?;
@@ -1629,9 +1525,7 @@ mod probe {
             let w = TT::from_buffer(&rt, wbuf.clone(), &[n, k], DType::F32, 0)?;
             for rows in [32usize, 128, 512, 1024, 2048] {
                 let (xr, c) = (mat(rows, k)?, mat(rows, n)?);
-                let t = gpu_span(&rt, reps, ns_per_tick, || {
-                    GemmOperands::ExactF32.nt(&xr, &w, &c)
-                })?;
+                let t = gpu_span(&rt, reps, ns_per_tick, || GemmOperands::ExactF32.nt(&xr, &w, &c))?;
                 println!(
                     "| nt lm head, {rows} rows | {rows} | {n} | {k} | {:.3} | {:.3} | {:.2} |",
                     t.0 / 1e3,
@@ -1655,8 +1549,7 @@ mod probe {
     fn unsupported() -> OjasError {
         OjasError::Unsupported {
             op: "metal_bench probe",
-            detail: "the floor, kernels, gemm, gate and tn groups read tessl, which is macOS only"
-                .to_string(),
+            detail: "the floor, kernels, gemm, gate and tn groups read tessl, which is macOS only".to_string(),
         }
     }
 

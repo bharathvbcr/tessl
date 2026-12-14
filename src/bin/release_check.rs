@@ -78,21 +78,63 @@ fn dotted_triple(s: &str) -> Option<&str> {
     Some(&s[..i])
 }
 
-/// `**Status** | [`X.Y.Z`]`: the version of the first such badge.
+/// `N+.N+.N+` with an optional `-dev` pre-release suffix at the start of `s`.
+fn version_token(s: &str) -> Option<&str> {
+    let triple = dotted_triple(s)?;
+    if s[triple.len()..].starts_with("-dev") {
+        Some(&s[..triple.len() + 4])
+    } else {
+        Some(triple)
+    }
+}
+
+/// Parse an exact `X.Y.Z` triple into numeric components for ordering checks.
+fn parse_triple(s: &str) -> Option<(u64, u64, u64)> {
+    let triple = dotted_triple(s)?;
+    if triple.len() != s.len() {
+        return None;
+    }
+    let mut parts = s.split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.parse().ok()?;
+    let patch = parts.next()?.parse().ok()?;
+    Some((major, minor, patch))
+}
+
+/// Compare a file's version against `expected` from Cargo.toml.
+/// In release mode (`--release`), `expected` must be exact `x.y.z` and `found`
+/// must equal it. Outside release mode, a `-dev` version in Cargo.toml accepts
+/// either an exact `-dev` match or a published `x.y.z` `<=` the `-dev` base.
+fn version_matches(found: &str, expected: &str, release_mode: bool) -> bool {
+    if release_mode {
+        return !expected.ends_with("-dev") && found == expected;
+    }
+    if found == expected {
+        return true;
+    }
+    if let Some(base) = expected.strip_suffix("-dev") {
+        if let (Some(f), Some(b)) = (parse_triple(found), parse_triple(base)) {
+            return f <= b;
+        }
+    }
+    false
+}
+
+/// `**Status** | [`X.Y.Z`]` (or `-dev`): the version of the first such badge.
 fn readme_version(text: &str) -> Option<String> {
     const OPEN: &str = "**Status** | [`";
     text.match_indices(OPEN).find_map(|(at, _)| {
         let rest = &text[at + OPEN.len()..];
-        let v = dotted_triple(rest)?;
+        let v = version_token(rest)?;
         rest[v.len()..].starts_with("`]").then(|| v.to_string())
     })
 }
 
-/// `## [X.Y.Z]` at the start of the first line that has one.
+/// `## [X.Y.Z]` (or `-dev`) at the start of the first line that has one.
 fn changelog_version(text: &str) -> Option<String> {
     line_starts(text).find_map(|at| {
         let rest = text[at..].strip_prefix("## [")?;
-        let v = dotted_triple(rest)?;
+        let v = version_token(rest)?;
         rest[v.len()..].starts_with(']').then(|| v.to_string())
     })
 }
@@ -134,11 +176,22 @@ fn shell_value(v: &str) -> &str {
 }
 
 fn run(args: &[String]) -> Result<Option<String>, String> {
+    let (release_mode, args) = if args.first().map(String::as_str) == Some("--release") {
+        (true, &args[1..])
+    } else {
+        (false, args)
+    };
     let arg = |i: usize| args.get(i).map(String::as_str);
     match (arg(0), args.len()) {
         (Some("readme"), 3) => {
+            if release_mode && args[2].ends_with("-dev") {
+                return Err(format!(
+                    "error: release tag cannot use pre-release version '{}'",
+                    args[2]
+                ));
+            }
             let found = readme_version(&read(&args[1])?).unwrap_or_default();
-            if found != args[2] {
+            if !version_matches(&found, &args[2], release_mode) {
                 let shown = if found.is_empty() { "<missing>" } else { &found };
                 return Err(format!(
                     "error: README Status is '{shown}' but Cargo.toml is '{}'",
@@ -148,8 +201,14 @@ fn run(args: &[String]) -> Result<Option<String>, String> {
             Ok(None)
         }
         (Some("changelog"), 3) => {
+            if release_mode && args[2].ends_with("-dev") {
+                return Err(format!(
+                    "error: release tag cannot use pre-release version '{}'",
+                    args[2]
+                ));
+            }
             let found = changelog_version(&read(&args[1])?).unwrap_or_default();
-            if found != args[2] {
+            if !version_matches(&found, &args[2], release_mode) {
                 let shown = if found.is_empty() { "<missing>" } else { &found };
                 return Err(format!(
                     "error: newest CHANGELOG version is '{shown}' but Cargo.toml is '{}'",
@@ -158,6 +217,10 @@ fn run(args: &[String]) -> Result<Option<String>, String> {
             }
             Ok(None)
         }
+        (Some("changelog-version"), 2) => match changelog_version(&read(&args[1])?) {
+            Some(v) => Ok(Some(v)),
+            None => Err("error: newest CHANGELOG version is '<missing>'".to_string()),
+        },
         (Some("lock"), 4) => {
             // An absent entry (or one the shell script cannot compare) passes,
             // as in the script: only a stated, different version is drift.
@@ -194,8 +257,8 @@ fn run(args: &[String]) -> Result<Option<String>, String> {
             Ok(None)
         }
         _ => Err(
-            "usage: release_check readme README VERSION | changelog CHANGELOG VERSION | \
-                  unreleased CHANGELOG | lock CARGO_LOCK CRATE VERSION | \
+            "usage: release_check [--release] readme README VERSION | changelog CHANGELOG VERSION | \
+                  changelog-version CHANGELOG | unreleased CHANGELOG | lock CARGO_LOCK CRATE VERSION | \
                   changelog-section CHANGELOG VERSION"
                 .to_string(),
         ),

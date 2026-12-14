@@ -83,6 +83,10 @@ jobs:
           # Anything that publishes must come from a v* tag matching Cargo.toml.
           # Only a dispatch dry run (publishes nothing) may run from a branch.
           if [[ "${{ github.event_name }}" == "push" || "${{ inputs.dry_run }}" == "false" ]]; then
+            if [[ "$VERSION" == *-dev ]]; then
+              echo "error: refusing to publish pre-release dev version '$VERSION'" >&2
+              exit 1
+            fi
             if [[ "$GITHUB_REF_TYPE" != "tag" || "$GITHUB_REF_NAME" != v* ]]; then
               echo "error: publishing requires a v* tag ref, got $GITHUB_REF_TYPE '$GITHUB_REF_NAME'" >&2
               exit 1
@@ -98,7 +102,11 @@ jobs:
       - name: Release readiness (version triad + package denylist)
         run: |
           chmod +x scripts/check_release_ready.sh
-          ./scripts/check_release_ready.sh
+          if [[ "${{ github.event_name }}" == "push" || "${{ inputs.dry_run }}" == "false" ]]; then
+            ./scripts/check_release_ready.sh --release
+          else
+            ./scripts/check_release_ready.sh
+          fi
 
       - name: Publish to crates.io
         env:
@@ -108,6 +116,10 @@ jobs:
           if [[ "${{ github.event_name }}" == "workflow_dispatch" && "${{ inputs.dry_run }}" == "true" ]]; then
             cargo publish --locked --dry-run
             exit 0
+          fi
+          if [[ "$VERSION" == *-dev ]]; then
+            echo "error: refusing to publish pre-release dev version '$VERSION' to crates.io" >&2
+            exit 1
           fi
           # Prefer the Actions secret; fall back to a no-op when the crate is
           # already on crates.io (local `cargo publish` then tag-push).
@@ -144,3 +156,47 @@ jobs:
           else
             gh release create "$TAG" --target "$GITHUB_SHA" --title "tessl ${VERSION}" --notes-file "$BODY_FILE"
           fi
+
+      - name: Advance main to next -dev pre-release version
+        if: ${{ github.event_name == 'push' || inputs.dry_run == false }}
+        run: |
+          set -euo pipefail
+          IFS='.' read -r major minor patch <<< "$VERSION"
+          NEXT_DEV="${major}.${minor}.$((patch + 1))-dev"
+          git fetch origin main
+          git checkout -B main origin/main
+          CURRENT="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          if [[ "$CURRENT" != "$VERSION" ]]; then
+            echo "main is already at '$CURRENT' (expected '$VERSION'); skipping -dev advance"
+            exit 0
+          fi
+          VERSION="$VERSION" NEXT_DEV="$NEXT_DEV" python3 - <<'PY'
+          import os, pathlib, re
+          ver = os.environ["VERSION"]
+          nxt = os.environ["NEXT_DEV"]
+          for manifest in [
+              "Cargo.toml",
+              "ojas-metal/Cargo.toml",
+              "ojas-cluster-metal/Cargo.toml",
+              "ojas-qwen35-metal/Cargo.toml",
+          ]:
+              p = pathlib.Path(manifest)
+              if p.exists():
+                  p.write_text(p.read_text().replace(f'version = "{ver}"', f'version = "{nxt}"', 1))
+          for lock_path in ["Cargo.lock", "go/engine/Cargo.lock"]:
+              lock = pathlib.Path(lock_path)
+              if lock.exists():
+                  text = lock.read_text()
+                  text = re.sub(
+                      r'(name = "tessl"\nversion = ")' + re.escape(ver) + r'"',
+                      r'\g<1>' + nxt + '"',
+                      text,
+                      count=1,
+                  )
+                  lock.write_text(text)
+          PY
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Cargo.toml Cargo.lock go/engine/Cargo.lock ojas-metal/Cargo.toml ojas-cluster-metal/Cargo.toml ojas-qwen35-metal/Cargo.toml
+          git commit -m "chore(release): advance main to ${NEXT_DEV}"
+          git push origin main

@@ -1,0 +1,38 @@
+name: Backfill Historical Releases
+
+# One-time manual workflow to backfill missing GitHub Releases for historical
+# tags (v0.1.0 through v0.1.4) from CHANGELOG.md without rewriting git history
+# or re-tagging existing commits.
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Validate tags and CHANGELOG sections without creating releases'
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  backfill:
+    name: backfill historical GitHub Releases
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Backfill releases (v0.1.0..v0.1.4)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          chmod +x scripts/backfill_github_releases.sh
+          if [[ "${{ inputs.dry_run }}" == "true" ]]; then
+            ./scripts/backfill_github_releases.sh --dry-run
+          else
+            ./scripts/backfill_github_releases.sh
+          fi

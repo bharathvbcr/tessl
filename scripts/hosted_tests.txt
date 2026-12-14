@@ -121,7 +121,7 @@ exact empirical_challenge_m2 challenge_adamw_scalar_bit_identity_across_boundary
 
 # Unit tests of the src/bin targets (bench drivers, probes, and bench common::tests):
 # every one of them is device-free. One cargo invocation, counted as a total.
-bins 543
+bins 548
 
 # Library tests.
 lib ab_flags::tests:: 15
@@ -132,6 +132,7 @@ lib embedgemma2_pre::tests:: 24
 lib embedgemma2_tok::tests:: 7
 lib emeans::tests:: 6
 lib gemm::coop_tile_select:: 5
+lib gemm::fuzz_gate_tests:: 4
 lib gemm::small_m_select:: 4
 lib par_batch::tests:: 6
 lib media:: 19

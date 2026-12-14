@@ -3713,7 +3713,7 @@ mod stress_tests {
     }
 
     #[derive(Clone, Copy, Debug)]
-    enum Family {
+    pub(super) enum Family {
         Nn,
         NnRawBf16,
         Tn,
@@ -3755,21 +3755,236 @@ mod stress_tests {
         }
     }
 
-    /// One randomized case: run the family on GPU, compare against the CPU
-    /// reference inside a NaN-poisoned guard bank. Returns observed max error.
-    fn run_case(rt: &std::sync::Arc<GpuRuntime>, rng: &mut Rng, family: Family, seed_note: u64) -> f32 {
-        let m = sample_dim(rng);
-        let n = sample_dim(rng);
-        let mut k = sample_k(rng);
-        // Bound the CPU reference cost; split-K shapes are small-MN anyway.
-        if m * n * k > 24_000_000 {
-            k = (24_000_000 / (m * n)).max(1);
+    const DEFAULT_STRESS_SEED: u64 = 0x5EED_2026_0830u64;
+
+    /// Strict `STRESS_SEED` parser: accepts non-zero decimal or `0x`/`0X`-prefixed
+    /// `u64` hex and rejects empty, zero, signed, whitespace-padded, malformed,
+    /// or overflowing input.
+    pub(super) fn parse_stress_seed(raw: &str) -> Result<u64, String> {
+        if raw.is_empty() {
+            return Err("empty seed".to_string());
         }
+        let val = if let Some(hex) = raw.strip_prefix("0x").or_else(|| raw.strip_prefix("0X")) {
+            if hex.is_empty() || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(format!("malformed hex seed {raw:?}"));
+            }
+            u64::from_str_radix(hex, 16).map_err(|e| format!("hex seed {raw:?} overflowed u64: {e}"))?
+        } else {
+            if !raw.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(format!("malformed decimal seed {raw:?} (prefix hex with 0x)"));
+            }
+            raw.parse::<u64>()
+                .map_err(|e| format!("decimal seed {raw:?} overflowed u64: {e}"))?
+        };
+        if val == 0 {
+            return Err("seed must be non-zero".to_string());
+        }
+        Ok(val)
+    }
+
+    fn stress_seed_from_env() -> u64 {
+        match std::env::var("STRESS_SEED") {
+            Ok(raw) => parse_stress_seed(&raw).unwrap_or_else(|e| panic!("invalid STRESS_SEED={raw:?}: {e}")),
+            Err(std::env::VarError::NotPresent) => DEFAULT_STRESS_SEED,
+            Err(e) => panic!("invalid STRESS_SEED: {e}"),
+        }
+    }
+
+    /// Selectable NN kernels across `nn_coop_kernel`, `nn_f32_route`, and
+    /// `dispatch_simdgroup`.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(super) enum NnKernel {
+        CoopWide = 0,
+        CoopNarrow = 1,
+        F32Single = 2,
+        F32SplitK = 3,
+        SimdgroupAligned = 4,
+        SimdgroupEdges = 5,
+    }
+
+    impl NnKernel {
+        pub(super) const ALL: [NnKernel; 6] = [
+            NnKernel::CoopWide,
+            NnKernel::CoopNarrow,
+            NnKernel::F32Single,
+            NnKernel::F32SplitK,
+            NnKernel::SimdgroupAligned,
+            NnKernel::SimdgroupEdges,
+        ];
+
+        pub(super) fn name(self) -> &'static str {
+            match self {
+                NnKernel::CoopWide => "matmul2d_tensorops_bf16_f32",
+                NnKernel::CoopNarrow => "matmul2d_tensorops_bf16_f32_64x64_sg4",
+                NnKernel::F32Single => "matmul2d_tensorops_f32",
+                NnKernel::F32SplitK => "gemm_nn_splitk_f32",
+                NnKernel::SimdgroupAligned => "matmul_simdgroup_f32",
+                NnKernel::SimdgroupEdges => "matmul_simdgroup_edges_f32",
+            }
+        }
+    }
+
+    #[derive(Clone, Debug, Default)]
+    pub(super) struct NnCoverage {
+        counts: [usize; 6],
+        nn_total: usize,
+    }
+
+    impl NnCoverage {
+        pub(super) fn record(&mut self, kernel: NnKernel) {
+            self.counts[kernel as usize] += 1;
+            self.nn_total += 1;
+        }
+
+        pub(super) fn check_min_fraction(&self, min_fraction: f64) -> Result<(), String> {
+            if self.nn_total == 0 {
+                return Err("no NN fuzz cases were executed".to_string());
+            }
+            for k in NnKernel::ALL {
+                let count = self.counts[k as usize];
+                let frac = count as f64 / self.nn_total as f64;
+                if frac < min_fraction {
+                    return Err(format!(
+                        "selectable NN kernel {} selected in {count}/{} NN cases ({:.2}% < {:.2}%)",
+                        k.name(),
+                        self.nn_total,
+                        frac * 100.0,
+                        min_fraction * 100.0
+                    ));
+                }
+            }
+            Ok(())
+        }
+
+        pub(super) fn summary(&self) -> String {
+            NnKernel::ALL
+                .iter()
+                .map(|&k| {
+                    let count = self.counts[k as usize];
+                    let pct = if self.nn_total == 0 {
+                        0.0
+                    } else {
+                        count as f64 * 100.0 / self.nn_total as f64
+                    };
+                    format!("{}={count}({pct:.1}%)", k.name())
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        }
+    }
+
+    pub(super) fn classify_nn_kernel(family: Family, m: usize, n: usize, k: usize, bf16: bool) -> Option<NnKernel> {
+        match family {
+            Family::NnRawBf16 => Some(if coop_narrow(m, n, CoopElem::Bf16) {
+                NnKernel::CoopNarrow
+            } else {
+                NnKernel::CoopWide
+            }),
+            Family::Nn if bf16 => Some(if coop_narrow(m, n, CoopElem::Bf16) {
+                NnKernel::CoopNarrow
+            } else {
+                NnKernel::CoopWide
+            }),
+            Family::Nn => Some(match nn_f32_route(m, n, k, Route::Default) {
+                NnF32Route::Single => NnKernel::F32Single,
+                NnF32Route::SequentialSplit(_) | NnF32Route::SmallPar(_) => NnKernel::F32SplitK,
+            }),
+            Family::NnSimdgroup => Some(
+                if !m.is_multiple_of(16) || !n.is_multiple_of(16) || !k.is_multiple_of(8) {
+                    NnKernel::SimdgroupEdges
+                } else {
+                    NnKernel::SimdgroupAligned
+                },
+            ),
+            Family::Tn | Family::Nt | Family::TnAccum | Family::NtAccum => None,
+        }
+    }
+
+    /// Sample `(m, n, k, bf16)` for one fuzz case, combining boundary-biased
+    /// `sample_dim`/`sample_k` with targeted regimes so every selectable NN
+    /// kernel reliably exceeds the 1% coverage gate.
+    fn sample_case_spec(rng: &mut Rng, family: Family) -> (usize, usize, usize, bool) {
         let bf16 = match family {
             Family::NnRawBf16 => true,
             Family::NnSimdgroup => false,
             _ => rng.below(2) == 0,
         };
+        let (m, n, mut k, cap_cost) = match family {
+            Family::NnRawBf16 | Family::Nn if bf16 && rng.below(5) == 0 => {
+                // Wide cooperative bf16 tile (`matmul2d_tensorops_bf16_f32`):
+                // requires n > 512, m >= 128, and ceil(m/128)*ceil(n/64) >= 64.
+                const WIDE_MS: &[usize] = &[896, 897, 1024, 1025];
+                const WIDE_NS: &[usize] = &[640, 641, 704, 768];
+                let m = WIDE_MS[rng.below(WIDE_MS.len())];
+                let n = WIDE_NS[rng.below(WIDE_NS.len())];
+                let k = 1 + rng.below(24);
+                (m, n, k, true)
+            }
+            Family::Nn if !bf16 && rng.below(5) < 2 => {
+                // Exact-f32 sequential split-K (`gemm_nn_splitk_f32`):
+                // requires m > 32, k * n >= 1 << 23, k >= 4 * k_tile.
+                const SPLITK_MS: &[usize] = &[33, 34, 35, 48, 64, 65];
+                const SPLITK_NK: &[(usize, usize)] = &[(1024, 8192), (1024, 8193), (2048, 4096), (2048, 4097)];
+                let m = SPLITK_MS[rng.below(SPLITK_MS.len())];
+                let (n, k) = SPLITK_NK[rng.below(SPLITK_NK.len())];
+                (m, n, k, false)
+            }
+            Family::NnSimdgroup if rng.below(3) == 0 => {
+                // Aligned simdgroup kernel (`matmul_simdgroup_f32`):
+                // requires m % 16 == 0, n % 16 == 0, k % 8 == 0.
+                let m = 16 * (1 + rng.below(10));
+                let n = 16 * (1 + rng.below(10));
+                let k = 8 * (1 + rng.below(32));
+                (m, n, k, true)
+            }
+            _ => (sample_dim(rng), sample_dim(rng), sample_k(rng), true),
+        };
+        if cap_cost && m * n * k > 24_000_000 {
+            k = (24_000_000 / (m * n)).max(1);
+        }
+        (m, n, k, bf16)
+    }
+
+    /// Cache-friendly ikj CPU reference for large split-K fuzz shapes.
+    fn gemm_f32_cpu_ikj(a: &[f32], b: &[f32], m: usize, n: usize, k: usize) -> Vec<f32> {
+        let mut c = vec![0.0f32; m * n];
+        for i in 0..m {
+            let c_row = &mut c[i * n..(i + 1) * n];
+            let a_row = &a[i * k..(i + 1) * k];
+            for (p, &aip) in a_row.iter().enumerate() {
+                let b_row = &b[p * n..(p + 1) * n];
+                for (dst, &bpj) in c_row.iter_mut().zip(b_row.iter()) {
+                    *dst += aip * bpj;
+                }
+            }
+        }
+        c
+    }
+
+    pub(super) fn simulate_nn_coverage(seed: u64, cases: usize) -> NnCoverage {
+        let mut rng = Rng::new(seed);
+        let mut coverage = NnCoverage::default();
+        for _ in 0..cases {
+            let family = FAMILIES[rng.below(FAMILIES.len())];
+            let (m, n, k, bf16) = sample_case_spec(&mut rng, family);
+            if let Some(kernel) = classify_nn_kernel(family, m, n, k, bf16) {
+                coverage.record(kernel);
+            }
+        }
+        coverage
+    }
+
+    /// One randomized case: run the family on GPU, compare against the CPU
+    /// reference inside a NaN-poisoned guard bank. Returns observed max error
+    /// and the selected NN kernel (if `family` is an NN family).
+    fn run_case(
+        rt: &std::sync::Arc<GpuRuntime>,
+        rng: &mut Rng,
+        family: Family,
+        seed_note: u64,
+    ) -> (f32, Option<NnKernel>) {
+        let (m, n, k, bf16) = sample_case_spec(rng, family);
+        let nn_kernel = classify_nn_kernel(family, m, n, k, bf16);
         rt.set_precision(if bf16 { PrecisionMode::Bf16 } else { PrecisionMode::F32 });
 
         let a_host: Vec<f32> = (0..m * k).map(|_| Rng::unit(rng)).collect();
@@ -3845,9 +4060,13 @@ mod stress_tests {
         let got = bank.buffer.read_f32();
         assert!(
             got[..16] == [777.0; 16] && got[m * n + 16..] == [777.0; 16],
-            "guard zone clobbered: {family:?} {m}x{n}x{k} seed={seed_note}"
+            "guard zone clobbered: {family:?} {m}x{n}x{k} seed={seed_note:#x}"
         );
-        let expected = gemm_f32_cpu(&a_ref, &b_ref, m, n, k);
+        let expected = if m * n * k > 24_000_000 {
+            gemm_f32_cpu_ikj(&a_ref, &b_ref, m, n, k)
+        } else {
+            gemm_f32_cpu(&a_ref, &b_ref, m, n, k)
+        };
         // f32 exact tracks the suite's 1e-4 gate; bf16 rounds inputs identically
         // on both sides, so only f32 reassociation remains (grows with K).
         let atol = if bf16 { 2e-3f32 } else { 1e-4 + 1e-7 * k as f32 };
@@ -3857,32 +4076,39 @@ mod stress_tests {
             let err = (x - want).abs();
             assert!(
                 x.is_finite() && err < atol,
-                "{family:?} {m}x{n}x{k} bf16={bf16} seed={seed_note} idx={i}: got {x} want {want} (atol {atol})"
+                "{family:?} {m}x{n}x{k} bf16={bf16} seed={seed_note:#x} idx={i}: got {x} want {want} (atol {atol})"
             );
             max_err = max_err.max(err);
         }
-        max_err
+        (max_err, nn_kernel)
     }
 
     fn fuzz(cases: usize) {
-        let seed = std::env::var("STRESS_SEED")
-            .ok()
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(0x5EED_2026_0830u64);
+        let seed = stress_seed_from_env();
         let rt = GpuRuntime::new().expect("GpuRuntime::new");
         assert!(rt.has_tensorops(), "stress fuzz requires the TensorOps metallib");
         let mut rng = Rng::new(seed);
         let mut worst = 0.0f32;
+        let mut coverage = NnCoverage::default();
         for i in 0..cases {
             let family = FAMILIES[rng.below(FAMILIES.len())];
-            let err = run_case(&rt, &mut rng, family, seed);
+            let (err, nn_kernel) = run_case(&rt, &mut rng, family, seed);
+            if let Some(kernel) = nn_kernel {
+                coverage.record(kernel);
+            }
             worst = worst.max(err);
             if i % 50 == 0 {
                 eprintln!("fuzz case {i}/{cases} worst_err={worst:.3e}");
             }
         }
         rt.set_precision(PrecisionMode::F32);
-        eprintln!("gemm fuzz: {cases} cases seed={seed:#x} worst_err={worst:.3e}");
+        eprintln!(
+            "gemm fuzz: {cases} cases seed={seed:#x} worst_err={worst:.3e} nn_coverage=[{}]",
+            coverage.summary()
+        );
+        coverage
+            .check_min_fraction(0.01)
+            .unwrap_or_else(|e| panic!("gemm fuzz coverage gate failed (seed={seed:#x}): {e}"));
     }
 
     #[test]
@@ -5295,5 +5521,91 @@ mod small_m_select {
             .expect("refused");
         assert!(e.contains("scratch floats") || e.contains("does not fit"), "{e}");
         assert!(par_shape("call", (16, 512, 2048), 256, TILE_F32).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod fuzz_gate_tests {
+    use super::stress_tests::{classify_nn_kernel, parse_stress_seed, simulate_nn_coverage, NnCoverage, NnKernel};
+
+    #[test]
+    fn parse_stress_seed_accepts_decimal_and_hex() {
+        assert_eq!(parse_stress_seed("1").unwrap(), 1);
+        assert_eq!(parse_stress_seed("42").unwrap(), 42);
+        assert_eq!(parse_stress_seed("0xdeadbeef").unwrap(), 0xdeadbeef);
+        assert_eq!(parse_stress_seed("0XDEADBEEF").unwrap(), 0xdeadbeef);
+        assert_eq!(parse_stress_seed("0xffffffffffffffff").unwrap(), u64::MAX);
+        assert_eq!(parse_stress_seed("18446744073709551615").unwrap(), u64::MAX);
+    }
+
+    #[test]
+    fn parse_stress_seed_rejects_zero_empty_malformed_and_overflow() {
+        for bad in [
+            "",
+            "0",
+            "0x0",
+            "0X0000",
+            "0x",
+            "0X",
+            "deadbeef",
+            "-1",
+            "+1",
+            " 42",
+            "42 ",
+            "0x1_0000",
+            "0x10000000000000000",
+            "18446744073709551616",
+            "not_a_seed",
+        ] {
+            assert!(parse_stress_seed(bad).is_err(), "expected {bad:?} to be rejected");
+        }
+    }
+
+    #[test]
+    fn nn_coverage_passes_above_one_percent_and_trips_below() {
+        let mut cov = NnCoverage::default();
+        assert!(cov.check_min_fraction(0.01).is_err());
+
+        for &k in &NnKernel::ALL {
+            for _ in 0..2 {
+                cov.record(k);
+            }
+        }
+        assert!(cov.check_min_fraction(0.01).is_ok());
+
+        // Add enough non-SplitK cases so F32SplitK drops below 1% (2 / 202 < 0.01).
+        for _ in 0..190 {
+            cov.record(NnKernel::CoopNarrow);
+        }
+        let err = cov.check_min_fraction(0.01).unwrap_err();
+        assert!(
+            err.contains(NnKernel::F32SplitK.name()) || err.contains(NnKernel::CoopWide.name()),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn fuzz_sampler_hits_every_selectable_nn_kernel_at_least_one_percent() {
+        // Default seed, documented replay seed 0xdeadbeef, and a spread of other seeds.
+        let seeds = [0x5EED_2026_0830u64, 0xdeadbeef, 1, 7, 42, 999, 0xCAFEBABE];
+        for &seed in &seeds {
+            let quick = simulate_nn_coverage(seed, 160);
+            quick
+                .check_min_fraction(0.01)
+                .unwrap_or_else(|e| panic!("quick (160) failed for seed={seed:#x}: {e} ({})", quick.summary()));
+        }
+        let deep = simulate_nn_coverage(0xdeadbeef, 2500);
+        deep.check_min_fraction(0.01)
+            .unwrap_or_else(|e| panic!("deep (2500) failed: {e} ({})", deep.summary()));
+
+        // Verify classify_nn_kernel matches the wide-coop and split-K gates directly.
+        assert_eq!(
+            classify_nn_kernel(super::stress_tests::Family::NnRawBf16, 1024, 640, 16, true),
+            Some(NnKernel::CoopWide)
+        );
+        assert_eq!(
+            classify_nn_kernel(super::stress_tests::Family::Nn, 33, 1024, 8192, false),
+            Some(NnKernel::F32SplitK)
+        );
     }
 }

@@ -111,9 +111,10 @@ cargo test --release --test audit_gemm_tiles
 ```
 
 ```bash
-# Runtime: the fixed 160-case seeded fuzz. It validates every sampled result but
-# does not claim per-kernel coverage; use `cargo run --release --bin kernel_coverage -- --check`
-# for the separate dispatch-coverage census.
+# Runtime: the fixed 160-case seeded fuzz. Validates every sampled result, prints
+# per-kernel NN selection counts, and fails if any selectable NN kernel receives
+# under 1% of NN cases. Use `cargo run --release --bin kernel_coverage -- --check`
+# for the separate whole-metallib dispatch-coverage census.
 # from the tessl root
 cargo test --release --lib -- --test-threads=1 --nocapture gemm_fuzz_quick
 ```
@@ -225,10 +226,12 @@ whole-grid rule across cells and cross-checks the Rust `SHAPES` ladder and the
 requested distribution against every dump, which is what caught a stale binary
 silently dumping `square_1024` for every label during development.
 
-The fuzz fails if any selectable NN kernel is chosen for under 1% of cases. That
-assertion is load-bearing: the first version of the fuzz passed three injected
-coop-kernel faults because independent per-dimension sampling reached the gate
-in well under 1% of cases and it never dispatched those kernels at all.
+The fuzz fails if any selectable NN kernel (`nn_coop_kernel` wide/narrow,
+`nn_f32_route` single/split-K, `dispatch_simdgroup` aligned/edges) is chosen for
+under 1% of NN cases. That assertion is load-bearing: the first version of the
+fuzz passed three injected coop-kernel faults because independent per-dimension
+sampling reached the gate in well under 1% of cases and it never dispatched
+those kernels at all.
 
 ## Benchmarking
 
@@ -266,6 +269,7 @@ and exiting 0.
 | `gemm_parity ladder` | Drives the above across the whole ladder, one shape and distribution at a time, and merges. Use this for the accuracy numbers. |
 | `tests/gemm_parity.rs`, `tests/bench_gemm_sweep_cli.rs` | Adversarial cases for the scorer, the external-lane file contract, the grid merge and the dumper's argument contract. No device; the hosted CI job runs them. |
 | `bench_gemm_variants` | TN / NT / accumulate / split-K / batched / epilogue / f16 lanes -- the 18 GEMM kernels the cross-runtime sweep cannot reach. |
+| `bench_epilogue_cost` | Paired fused-epilogue vs plain and unfused (`gemm + bias_add + mlp_gelu_tanh`) benchmark across `bf16`, relaxed `f32`, and exact `f32`, with pre-timing parity checks, exit-3 spread gating, and `--rows` output for `bench_paired` with `bench/epilogue_cost_mlx.py`. |
 | `kernel_coverage` | Measures which kernels the suite dispatches (`TESSL_KERNEL_TRACE`), cross-checked against `metal-nm` on the metallib bytes the release binary embeds (`bench_gemm_sweep --dump-metallib`). `--check` gates on 100%; `--metallib` selects an explicit artifact. |
 | `bench_flash_attn` + `bench_paired` | The attention kernels, prefill and decode, over 14 configs. Historical runs first measured 11x (torch) / 20.5x (MLX) slower, geomean, worst case 271x. The row-parallel and KV-split rewrites, four throughput changes, and a routing fix followed; later schema-v1 snapshots measured 0.90-0.97x MLX prefill and 0.91-0.97x decode kernel-only. See the tessl README and do not treat those snapshots as current evidence. |
 | `bench_paired --format rows:...` | Alternates the tessl and torch/MLX lanes round by round. Aborts rather than reporting a geomean over part of the ladder (`--keys`); `--evidence --out` writes the artifact. Recipes in docs/benchmarking.md. |

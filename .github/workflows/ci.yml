@@ -688,19 +688,87 @@ jobs:
       timeout-minutes: 30
       checkout-path: code/research/tessl
       working-directory: code/research/tessl
-      doc-args-list: '--locked'
+      doc-args-list: '--config .cargo/config.local.toml.example'
       install-metal-toolchain: true
       checkout-ojas: true
       ojas-ref: ${{ inputs.ojas_ref || 'main' }}
 
+  # Uses the pinned canonical deny baseline and merger from bharathvbcr/ojas,
+  # activating .cargo/config.local.toml.example in the ephemeral runner so
+  # unreleased ojas-* crates resolve against the sibling ojas checkout.
+  # Once ojas-* crates are published to crates.io (or reusable-cargo-deny.yml
+  # gains a cargo-config input), this can delegate directly via `uses:`.
   deny:
     name: cargo-deny (licenses, advisories, bans, sources)
-    uses: bharathvbcr/ojas/.github/workflows/reusable-cargo-deny.yml@ac98092eef507fbc5b90fa8fdb796a97a1ab579e # v1
-    with:
-      runs-on: '["ubuntu-24.04"]'
-      timeout-minutes: 15
-      checkout-path: code/research/tessl
-      manifest-paths: code/research/tessl/Cargo.toml
-      policy-ref: ac98092eef507fbc5b90fa8fdb796a97a1ab579e
-      checkout-ojas: true
-      ojas-ref: ${{ inputs.ojas_ref || 'main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      CARGO_TERM_COLOR: always
+      RUSTUP_TOOLCHAIN: stable
+      CARGO_DENY_VERSION: '0.20.2'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: code/research/tessl
+          persist-credentials: false
+
+      - name: Check out shared deny policy
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: bharathvbcr/ojas
+          ref: ac98092eef507fbc5b90fa8fdb796a97a1ab579e
+          sparse-checkout: ci
+          path: .ci-policy
+          persist-credentials: false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: bharathvbcr/ojas
+          ref: ${{ inputs.ojas_ref || 'main' }}
+          path: code/research/ojas
+          persist-credentials: false
+
+      - name: Rust toolchain (cargo metadata for cargo-deny)
+        shell: bash
+        run: rustup toolchain install stable --profile minimal
+
+      - name: Install pinned cargo-deny binary (Docker-free)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/bin"
+          arch=$(uname -m)
+          case "$arch" in
+            x86_64)  target="x86_64-unknown-linux-musl" ;;
+            aarch64) target="aarch64-unknown-linux-musl" ;;
+            *) echo "::error::Unsupported Linux arch for cargo-deny: $arch" >&2; exit 1 ;;
+          esac
+          url="https://github.com/EmbarkStudios/cargo-deny/releases/download/${CARGO_DENY_VERSION}/cargo-deny-${CARGO_DENY_VERSION}-${target}.tar.gz"
+          curl -fsSL "$url" | tar -xz -C "$RUNNER_TEMP/bin" --strip-components=1 --wildcards '*/cargo-deny'
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Merge canonical deny baseline
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 ".ci-policy/ci/merge_deny.py" \
+            --baseline ".ci-policy/ci/deny-baseline.toml" \
+            --output "$RUNNER_TEMP/effective-deny.toml"
+
+      - name: Activate sibling ojas Cargo patch overrides for CI
+        shell: bash
+        working-directory: code/research/tessl
+        run: |
+          set -euo pipefail
+          printf '\n' >> .cargo/config.toml
+          cat .cargo/config.local.toml.example >> .cargo/config.toml
+
+      - name: Run cargo-deny check
+        shell: bash
+        working-directory: code/research/tessl
+        run: |
+          set -euo pipefail
+          test "$(cargo-deny --version)" = "cargo-deny $CARGO_DENY_VERSION"
+          cargo-deny --log-level warn --manifest-path Cargo.toml --config "$RUNNER_TEMP/effective-deny.toml" --all-features check

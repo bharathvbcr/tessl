@@ -22,11 +22,7 @@ fn host() -> Budget {
 
 fn upload(w: &mut Worker, src: Tensor, n: usize) -> Arg {
     match w.command(Cmd::Upload { src }) {
-        Ok(Reply::Bufs(b)) if b.len() == 1 => Arg {
-            id: b[0].id,
-            off: 0,
-            n,
-        },
+        Ok(Reply::Bufs(b)) if b.len() == 1 => Arg { id: b[0].id, off: 0, n },
         other => panic!("upload: {other:?}"),
     }
 }
@@ -69,10 +65,7 @@ fn dequant(w: &mut Worker, t: &Triple) -> Res<Reply> {
 }
 
 fn arm(w: &mut Worker, at: DequantFail) {
-    assert!(matches!(
-        w.command(Cmd::FailNextDequant { at }),
-        Ok(Reply::Done)
-    ));
+    assert!(matches!(w.command(Cmd::FailNextDequant { at }), Ok(Reply::Done)));
 }
 
 fn sync(w: &mut Worker) -> Res<Reply> {
@@ -85,12 +78,7 @@ fn fault_ring_waits(w: &Worker) -> u64 {
 
 /// Words held by pending entries.
 fn held(w: &Worker) -> Vec<usize> {
-    w.book
-        .borrow()
-        .pending
-        .iter()
-        .filter_map(|e| e.fault_word)
-        .collect()
+    w.book.borrow().pending.iter().filter_map(|e| e.fault_word).collect()
 }
 
 fn free(w: &Worker) -> usize {
@@ -117,10 +105,7 @@ fn assert_ring_whole(w: &Worker, tag: &str) {
         seen[i] += 1;
     }
     for (i, &n) in seen.iter().enumerate() {
-        assert_eq!(
-            n, 1,
-            "{tag}: ring word {i} is held {n} times (want exactly once)"
-        );
+        assert_eq!(n, 1, "{tag}: ring word {i} is held {n} times (want exactly once)");
     }
 }
 
@@ -342,11 +327,7 @@ fn a_word_that_could_not_be_zeroed_is_retried_not_lost() {
     );
     assert_ring_whole(&w, "while quarantined");
     sync(&mut w).unwrap();
-    assert_eq!(
-        free(&w),
-        DEQUANT_FAULT_WORDS,
-        "a word was lost to a failed zeroing"
-    );
+    assert_eq!(free(&w), DEQUANT_FAULT_WORDS, "a word was lost to a failed zeroing");
     assert!(w.book.borrow().quarantine.is_empty());
     assert_ring_whole(&w, "after the retry");
 }
@@ -382,9 +363,7 @@ fn a_ring_settle_that_times_out_fails_the_dequant_and_keeps_the_ring_whole() {
         dequant(&mut w, &t).unwrap();
     }
     assert!(matches!(
-        w.command(Cmd::FailNextSettle {
-            why: Wait::FaultRing
-        }),
+        w.command(Cmd::FailNextSettle { why: Wait::FaultRing }),
         Ok(Reply::Done)
     ));
     assert_eq!(held(&w).len(), DEQUANT_FAULT_WORDS);
@@ -411,9 +390,7 @@ fn a_settle_timeout_armed_for_the_ring_is_not_consumed_by_a_sync() {
     let t = good(&mut w);
     sync(&mut w).unwrap();
     assert!(matches!(
-        w.command(Cmd::FailNextSettle {
-            why: Wait::FaultRing
-        }),
+        w.command(Cmd::FailNextSettle { why: Wait::FaultRing }),
         Ok(Reply::Done)
     ));
     dequant(&mut w, &t).unwrap();
@@ -483,10 +460,7 @@ fn a_raised_ring_word_withdraws_the_output_mark_and_its_widened_copy() {
         "marked until the scan reads the word"
     );
     assert_reports_once(&mut w, "the overflowing dequant");
-    assert!(
-        !marked(&w, bad_out),
-        "the faulted output is no longer known finite"
-    );
+    assert!(!marked(&w, bad_out), "the faulted output is no longer known finite");
     assert!(!w.known_clean(bad_copy, 4), "nor is its widened copy");
     assert!(
         w.known_clean(good_out, 2),
@@ -520,21 +494,13 @@ fn a_dequant_that_fails_leaves_no_mark() {
     let before = w.book.borrow().clean.len();
     arm(&mut w, DequantFail::Dispatch);
     dequant(&mut w, &t).expect_err("the dispatch was armed to fail");
-    assert_eq!(
-        w.book.borrow().clean.len(),
-        before,
-        "a failed dequant marked a buffer"
-    );
+    assert_eq!(w.book.borrow().clean.len(), before, "a failed dequant marked a buffer");
     assert!(w.book.borrow().pending.iter().all(|e| e.clean_of.is_none()));
 }
 
 fn widen(w: &mut Worker, x: Arg, n: usize) -> Arg {
     match w.command(Cmd::ToF32 { x }) {
-        Ok(Reply::Bufs(b)) => Arg {
-            id: b[0].id,
-            off: 0,
-            n,
-        },
+        Ok(Reply::Bufs(b)) => Arg { id: b[0].id, off: 0, n },
         other => panic!("to_f32: {other:?}"),
     }
 }
@@ -579,16 +545,8 @@ fn freezing_a_finite_window_of_a_widened_faulted_dequant_marks_only_that_window(
     let packed: Vec<u32> = [[0u32; 16], [u32::MAX; 16]].concat();
     let t = Triple {
         packed: upload(&mut w, Tensor::from_u32(&packed, &[32], &h).unwrap(), 32),
-        scales: upload(
-            &mut w,
-            Tensor::from_bf16_bits(&[0x3F80, 0x7F7F], &[2], &h).unwrap(),
-            2,
-        ),
-        biases: upload(
-            &mut w,
-            Tensor::from_bf16_bits(&[0x3F00, 0x7F7F], &[2], &h).unwrap(),
-            2,
-        ),
+        scales: upload(&mut w, Tensor::from_bf16_bits(&[0x3F80, 0x7F7F], &[2], &h).unwrap(), 2),
+        biases: upload(&mut w, Tensor::from_bf16_bits(&[0x3F00, 0x7F7F], &[2], &h).unwrap(), 2),
     };
     sync(&mut w).unwrap();
     let out = match w.command(Cmd::DequantAffine {
@@ -617,10 +575,7 @@ fn freezing_a_finite_window_of_a_widened_faulted_dequant_marks_only_that_window(
     );
     assert!(w.known_clean(rest, 4), "derived from the unread dequant");
     assert!(matches!(
-        w.command(Cmd::Freeze {
-            x: first,
-            half: false
-        }),
+        w.command(Cmd::Freeze { x: first, half: false }),
         Ok(Reply::Done)
     ));
     assert!(w.known_clean(first, 4), "the window the scan read");

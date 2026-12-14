@@ -134,13 +134,13 @@ impl Operands {
     }
 }
 
-/// Whether the dispatcher runs the flash kernel for `c`: head dim 32, no
-/// key lengths, on a TensorOps device, with at least `flash_min_groups`
+/// Whether the dispatcher runs the flash kernel for `c`: head dim 16 or 32,
+/// no key lengths, on a TensorOps device, with at least `flash_min_groups`
 /// threadgroups of 32 query rows (or at least 56 threadgroups for bias).
 fn flash_dispatched(m: &MetalBackend, c: &Case) -> bool {
     let groups = (c.tq.div_ceil(32) * c.b * c.h) as u64;
     m.has_tensorops()
-        && c.d == 32
+        && matches!(c.d, 16 | 32)
         && c.lens.is_none()
         && (if c.bias.is_some() {
             groups >= 56
@@ -157,19 +157,15 @@ fn flash_dispatched(m: &MetalBackend, c: &Case) -> bool {
 fn observed_of(m: &MetalBackend, o: &Operands, causal: bool) -> (u64, u64, u64) {
     ok("sync", m.sync());
     let before = m.dispatches();
-    let kernels = (
-        m.kernel_dispatches("ojas_attn_fwd_d32"),
-        m.kernel_dispatches("ojas_attn_gen_fwd"),
-    );
-    let out = ok(
-        "saving",
-        m.attention_forward_saving(&o.q, &o.k, &o.v, o.opts(causal)),
-    );
+    let flash_count =
+        |m: &MetalBackend| m.kernel_dispatches("ojas_attn_fwd_d32") + m.kernel_dispatches("ojas_attn_fwd_d16");
+    let kernels = (flash_count(m), m.kernel_dispatches("ojas_attn_gen_fwd"));
+    let out = ok("saving", m.attention_forward_saving(&o.q, &o.k, &o.v, o.opts(causal)));
     ok("sync", m.sync());
     drop(out);
     (
         m.dispatches() - before,
-        m.kernel_dispatches("ojas_attn_fwd_d32") - kernels.0,
+        flash_count(m) - kernels.0,
         m.kernel_dispatches("ojas_attn_gen_fwd") - kernels.1,
     )
 }
@@ -193,11 +189,7 @@ fn check(m: &MetalBackend, c: &Case, seed: u64) {
                 "planned",
                 m.attention_saving_kernel(&probe.q, &probe.k, &probe.v, probe.opts(false))
             ),
-            if flash_dispatched(m, c) {
-                "flash"
-            } else {
-                "splitk"
-            },
+            if flash_dispatched(m, c) { "flash" } else { "splitk" },
             "{c:?}: planned kernel"
         );
     }
@@ -220,11 +212,7 @@ fn check(m: &MetalBackend, c: &Case, seed: u64) {
     );
     ok("sync", m.sync());
     assert_eq!(down(&again), down(&got), "{tag}: not repeatable");
-    assert_eq!(
-        down(&again_lse),
-        down(&got_lse),
-        "{tag}: lse not repeatable"
-    );
+    assert_eq!(down(&again_lse), down(&got_lse), "{tag}: lse not repeatable");
     // Fresh uploads for each call, so no operand scan is skipped in one.
     let (tiled, tiled_flash, tiled_scalar) = observed_of(m, &host.up(m), false);
     let (scalar, causal_flash, causal_scalar) = observed_of(m, &host.up(m), true);
@@ -240,11 +228,7 @@ fn check(m: &MetalBackend, c: &Case, seed: u64) {
     );
     assert_eq!(
         tiled,
-        if flash_dispatched(m, c) {
-            scalar
-        } else {
-            scalar + 1
-        },
+        if flash_dispatched(m, c) { scalar } else { scalar + 1 },
         "{tag}: the tiled kernel is two dispatches, the scalar and the flash kernel one"
     );
 }
@@ -322,11 +306,7 @@ fn tile_and_split_edges_match_cpu() {
     .enumerate()
     {
         for d in [16usize, 32] {
-            check(
-                &m,
-                &Case::new(1, 2, 2, tq, tk, d),
-                100 + 7 * i as u64 + d as u64,
-            );
+            check(&m, &Case::new(1, 2, 2, tq, tk, d), 100 + 7 * i as u64 + d as u64);
         }
     }
 }
@@ -348,11 +328,7 @@ fn every_bias_broadcast_layout_matches_cpu() {
     .into_iter()
     .enumerate()
     {
-        check(
-            &m,
-            &Case::new(b, h, h, tq, tk, 32).bias(layout),
-            200 + 3 * i as u64,
-        );
+        check(&m, &Case::new(b, h, h, tq, tk, 32).bias(layout), 200 + 3 * i as u64);
     }
 }
 
@@ -361,13 +337,7 @@ fn key_lengths_including_zero_match_cpu() {
     let m = metal();
     check(&m, &Case::new(3, 2, 2, 20, 300, 32).lens(&[300, 5, 0]), 30);
     check(&m, &Case::new(3, 2, 2, 20, 300, 16).lens(&[1, 64, 65]), 31);
-    check(
-        &m,
-        &Case::new(2, 4, 2, 9, 130, 32)
-            .lens(&[130, 70])
-            .bias([2, 1, 9]),
-        32,
-    );
+    check(&m, &Case::new(2, 4, 2, 9, 130, 32).lens(&[130, 70]).bias([2, 1, 9]), 32);
     // A batch whose length is 0 writes zeros and an lse of 0, as the CPU does.
     let c = Case::new(2, 2, 2, 6, 100, 32).lens(&[0, 100]);
     let host = Operands::host(&c, 33);
@@ -391,16 +361,8 @@ fn key_lengths_including_zero_match_cpu() {
 fn a_key_length_beyond_tk_reads_every_key_as_the_cpu_does() {
     let m = metal();
     for (i, d) in [32usize, 16].into_iter().enumerate() {
-        check(
-            &m,
-            &Case::new(2, 2, 2, 6, 40, d).lens(&[99, 7]),
-            70 + 2 * i as u64,
-        );
-        check(
-            &m,
-            &Case::new(2, 2, 2, 6, 300, d).lens(&[999, 65]),
-            71 + 2 * i as u64,
-        );
+        check(&m, &Case::new(2, 2, 2, 6, 40, d).lens(&[99, 7]), 70 + 2 * i as u64);
+        check(&m, &Case::new(2, 2, 2, 6, 300, d).lens(&[999, 65]), 71 + 2 * i as u64);
     }
 }
 
@@ -439,12 +401,7 @@ fn a_non_finite_operand_faults_under_the_name_that_was_called() {
             let r = m.attention_forward(&dev.q, &dev.k, &dev.v, dev.opts(false));
             deferred(&m, &format!("{bad} in {which}"), r, "attention_forward");
             let r = m.attention_forward_saving(&dev.q, &dev.k, &dev.v, dev.opts(false));
-            deferred(
-                &m,
-                &format!("{bad} in {which} (saving)"),
-                r,
-                "attention_forward_saving",
-            );
+            deferred(&m, &format!("{bad} in {which} (saving)"), r, "attention_forward_saving");
         }
     }
 }
@@ -484,8 +441,7 @@ fn partial_words(c: &Case) -> usize {
 }
 
 fn backend_with_room(words: usize) -> MetalBackend {
-    MetalBackend::new(Budget::new((words * 4) as u64))
-        .unwrap_or_else(|e| panic!("Metal device unavailable: {e:?}"))
+    MetalBackend::new(Budget::new((words * 4) as u64)).unwrap_or_else(|e| panic!("Metal device unavailable: {e:?}"))
 }
 
 /// The saving form's bits do not depend on the budget: with room it is the
@@ -517,16 +473,8 @@ fn the_saving_form_gives_the_split_k_bits_with_or_without_spare_budget() {
         roomy.attention_forward_saving(&dev.q, &dev.k, &dev.v, dev.opts(false)),
     );
     ok("sync", roomy.sync());
-    assert_eq!(
-        down(&first.0),
-        down(&forced.0),
-        "output, dispatcher vs split-K arm"
-    );
-    assert_eq!(
-        down(&first.1),
-        down(&forced.1),
-        "lse, dispatcher vs split-K arm"
-    );
+    assert_eq!(down(&first.0), down(&forced.0), "output, dispatcher vs split-K arm");
+    assert_eq!(down(&first.1), down(&forced.1), "lse, dispatcher vs split-K arm");
     assert_eq!(down(&first.0), down(&again.0), "output repeats");
     assert_eq!(down(&first.1), down(&again.1), "lse repeats");
     let (want, want_lse) = ok(
@@ -578,10 +526,8 @@ fn a_budget_without_room_for_the_partials_refuses_the_saving_form() {
     let host = Operands::host(&c, 50);
     // Inputs, output and lse, and 1 KiB over; the partials need
     // splits * planes * Tq * (D + 2) * 4 bytes, far more.
-    let tight = MetalBackend::new(Budget::new(
-        ((operand_words(&c) + output_words(&c)) * 4 + 1024) as u64,
-    ))
-    .unwrap_or_else(|e| panic!("Metal device unavailable: {e:?}"));
+    let tight = MetalBackend::new(Budget::new(((operand_words(&c) + output_words(&c)) * 4 + 1024) as u64))
+        .unwrap_or_else(|e| panic!("Metal device unavailable: {e:?}"));
     let dev = host.up(&tight);
     assert_eq!(
         ok(
@@ -630,11 +576,7 @@ fn a_budget_without_room_for_the_partials_refuses_the_saving_form() {
     );
     ok("sync", tight.sync());
     assert_eq!(ok("live", tight.budget().live_bytes()), baseline);
-    assert_eq!(
-        tight.dispatches(),
-        dispatched,
-        "the split-K arm enqueued nothing"
-    );
+    assert_eq!(tight.dispatches(), dispatched, "the split-K arm enqueued nothing");
 
     // The scalar arm plans no partials: it still runs under this budget.
     let (got, got_lse) = ok(
@@ -678,10 +620,7 @@ fn causal_and_other_head_dims_stay_on_the_scalar_kernel() {
         },
         "head dim 32 non-causal is tiled (one dispatch where the floor gives it to flash)"
     );
-    assert_eq!(
-        d64, causal,
-        "head dim 64 with Tq != Tk is the scalar kernel"
-    );
+    assert_eq!(d64, causal, "head dim 64 with Tq != Tk is the scalar kernel");
 }
 
 /// The detector's bias case and the memory encoder's cross-attention, the
@@ -748,8 +687,6 @@ fn tiled_kernel_wall_clock() {
         } else {
             "flash kernel (beyond the pad ratio)"
         };
-        eprintln!(
-            "TILED memory m={tk}: split-K {tiled:.1} ms, attention_forward {padded:.1} ms ({ran})"
-        );
+        eprintln!("TILED memory m={tk}: split-K {tiled:.1} ms, attention_forward {padded:.1} ms ({ran})");
     }
 }

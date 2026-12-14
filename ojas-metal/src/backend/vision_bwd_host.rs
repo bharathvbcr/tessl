@@ -18,9 +18,7 @@
 //!   at most (outputs reading it in y) * (outputs reading it in x) products,
 //!   which the tests bound.
 
-use ojas_core::{
-    interpolate_bilinear_backward_dims, relu_backward_dims, slice_backward_dims, Tensor,
-};
+use ojas_core::{interpolate_bilinear_backward_dims, relu_backward_dims, slice_backward_dims, Tensor};
 
 use super::{bilinear_scale, overflow, product, u32_dim, MetalBackend, Res};
 use crate::link::{AxisTable, BilinearGeom, Cmd};
@@ -135,10 +133,7 @@ impl MetalBackend {
             scale_x: bilinear_scale(dims.width, dims.out_width, align_corners),
             align_corners,
         };
-        u32_dim(
-            OP,
-            product(OP, &[dims.batch, dims.channels, dims.height, dims.width])?,
-        )?;
+        u32_dim(OP, product(OP, &[dims.batch, dims.channels, dims.height, dims.width])?)?;
         u32_dim(OP, product(OP, &dims.out_shape())?)?;
         // Per axis: starts, then at most two taps and two weights an output.
         // The host tables and their device copies are charged before either
@@ -156,13 +151,7 @@ impl MetalBackend {
             OP,
             &[dims.batch, dims.channels, dims.height, dims.width],
             scratch,
-            Cmd::BilinearBwd {
-                x,
-                dy,
-                geom,
-                ys,
-                xs,
-            },
+            Cmd::BilinearBwd { x, dy, geom, ys, xs },
         )
     }
 }

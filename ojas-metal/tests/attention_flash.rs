@@ -30,11 +30,27 @@ use common::*;
 use ojas_core::{AttentionOpts, BackendCore, BackendModule, Budget, OjasError, Tensor};
 use ojas_metal::MetalBackend;
 
-const FLASH: &str = "ojas_attn_fwd_d32";
+const FLASH: [&str; 2] = ["ojas_attn_fwd_d32", "ojas_attn_fwd_d16"];
+
+/// Dispatches of either specialised flash kernel so far.
+fn flash_dispatches(m: &MetalBackend) -> u64 {
+    FLASH.iter().map(|n| m.kernel_dispatches(n)).sum()
+}
+
 const SCALAR: &str = "ojas_attn_gen_fwd";
-/// Split-K's pipelines, one per head dim it covers.
-const PART: [&str; 2] = ["ojas_xattn_part_d32", "ojas_xattn_part_d16"];
-const COMBINE: [&str; 2] = ["ojas_xattn_combine_d32", "ojas_xattn_combine_d16"];
+/// Split-K's pipelines, one per head dim it covers (f32 and bf16 entries).
+const PART: [&str; 4] = [
+    "ojas_xattn_part_d32",
+    "ojas_xattn_part_d16",
+    "ojas_xattn_part_d32_bf16",
+    "ojas_xattn_part_d16_bf16",
+];
+const COMBINE: [&str; 4] = [
+    "ojas_xattn_combine_d32",
+    "ojas_xattn_combine_d16",
+    "ojas_xattn_combine_d32_bf16",
+    "ojas_xattn_combine_d16_bf16",
+];
 
 /// The attention kernels one call encoded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,7 +84,7 @@ impl Ran {
 
 fn snapshot(m: &MetalBackend) -> Ran {
     Ran {
-        flash: m.kernel_dispatches(FLASH),
+        flash: FLASH.iter().map(|n| m.kernel_dispatches(n)).sum(),
         scalar: m.kernel_dispatches(SCALAR),
         part: PART.iter().map(|n| m.kernel_dispatches(n)).sum(),
         combine: COMBINE.iter().map(|n| m.kernel_dispatches(n)).sum(),
@@ -202,29 +218,19 @@ fn check(m: &MetalBackend, c: &Case, host: &Operands, count: bool) {
     let dev = host.up(m);
     let tag = format!("{c:?}");
     let tensorops = m.has_tensorops();
-    let planned = ok(
-        &tag,
-        m.attention_saving_kernel(&dev.q, &dev.k, &dev.v, opts()),
-    );
+    let planned = ok(&tag, m.attention_saving_kernel(&dev.q, &dev.k, &dev.v, opts()));
     let flash_dispatched = dispatcher_flash(m, c);
     assert_eq!(
         planned,
         if flash_dispatched { "flash" } else { "splitk" },
         "{tag}: planned kernel"
     );
-    let (want, want_lse) = ok(
-        &tag,
-        cpu.attention_forward_saving(&host.q, &host.k, &host.v, opts()),
-    );
+    let (want, want_lse) = ok(&tag, cpu.attention_forward_saving(&host.q, &host.k, &host.v, opts()));
     let ((auto, auto_lse), ran_auto) = call(m, &dev, Which::Auto);
     let ((got, got_lse), ran_flash) = call(m, &dev, Which::Flash);
     let ((sk, sk_lse), ran_sk) = call(m, &dev, Which::SplitK);
     let ((sc, sc_lse), ran_sc) = call(m, &dev, Which::Scalar);
-    assert_eq!(
-        ran_auto,
-        expected(flash_dispatched),
-        "{tag}: the dispatcher's kernel"
-    );
+    assert_eq!(ran_auto, expected(flash_dispatched), "{tag}: the dispatcher's kernel");
     assert_eq!(
         ran_flash,
         expected(tensorops),
@@ -256,11 +262,7 @@ fn check(m: &MetalBackend, c: &Case, host: &Operands, count: bool) {
     }
     let ((again, again_lse), _) = call(m, &dev, Which::Flash);
     assert_eq!(down(&again), down(&got), "{tag}: not repeatable");
-    assert_eq!(
-        down(&again_lse),
-        down(&got_lse),
-        "{tag}: lse not repeatable"
-    );
+    assert_eq!(down(&again_lse), down(&got_lse), "{tag}: lse not repeatable");
     if count {
         let scalar = dispatches(m, host, Which::Scalar);
         assert_eq!(
@@ -326,24 +328,13 @@ fn a_row_maximum_that_moves_between_key_blocks_is_rescaled() {
     let k = ok("k", base.k.to_f32_vec());
     let v = ok("v", base.v.to_f32_vec());
     let per_key = |scale: &dyn Fn(usize) -> f32| -> Vec<f32> {
-        k.iter()
-            .enumerate()
-            .map(|(i, x)| x * scale((i / D) % c.tk))
-            .collect()
+        k.iter().enumerate().map(|(i, x)| x * scale((i / D) % c.tk)).collect()
     };
     let loud_q: Vec<f32> = q.iter().map(|x| x * 6.0).collect();
     for (what, qs, ks) in [
         ("growing", q.clone(), per_key(&|j| 1.0 + j as f32 / 20.0)),
-        (
-            "shrinking",
-            q.clone(),
-            per_key(&|j| 1.0 + (c.tk - j) as f32 / 20.0),
-        ),
-        (
-            "large logits",
-            loud_q.clone(),
-            per_key(&|j| 1.0 + (j % 7) as f32),
-        ),
+        ("shrinking", q.clone(), per_key(&|j| 1.0 + (c.tk - j) as f32 / 20.0)),
+        ("large logits", loud_q.clone(), per_key(&|j| 1.0 + (j % 7) as f32)),
         (
             "alternating blocks",
             loud_q,
@@ -374,12 +365,7 @@ fn a_tight_tolerance_at_the_sam_scale_cannot_hide_a_mask_or_rescale_error() {
             j as f32 / c.tk as f32 + ch as f32 / 100.0
         })
         .collect();
-    let host_ops = Operands::with(
-        &c,
-        ok("q", base.q.to_f32_vec()),
-        ok("k", base.k.to_f32_vec()),
-        v,
-    );
+    let host_ops = Operands::with(&c, ok("q", base.q.to_f32_vec()), ok("k", base.k.to_f32_vec()), v);
     let dev = host_ops.up(&m);
     let (want, want_lse) = ok(
         "cpu",
@@ -387,13 +373,7 @@ fn a_tight_tolerance_at_the_sam_scale_cannot_hide_a_mask_or_rescale_error() {
     );
     let ((got, got_lse), ran) = call(&m, &dev, Which::Flash);
     assert_eq!(ran, expected(m.has_tensorops()), "the flash kernel ran");
-    close(
-        "output",
-        &down(&got),
-        &ok("want", want.to_f32_vec()),
-        5e-5,
-        5e-5,
-    );
+    close("output", &down(&got), &ok("want", want.to_f32_vec()), 5e-5, 5e-5);
     close(
         "lse",
         &down(&got_lse),
@@ -425,8 +405,7 @@ fn a_budget_that_holds_only_the_outputs_still_runs_the_flash_kernel() {
     let kv_n = planes * c.tk * D;
     // Operands, output and lse, and 1 KiB over.
     let room = ((q_n + 2 * kv_n + q_n + planes * c.tq) * 4 + 1024) as u64;
-    let tight = MetalBackend::new(Budget::new(room))
-        .unwrap_or_else(|e| panic!("Metal device unavailable: {e:?}"));
+    let tight = MetalBackend::new(Budget::new(room)).unwrap_or_else(|e| panic!("Metal device unavailable: {e:?}"));
     let dev = host_ops.up(&tight);
     let baseline = ok("live", tight.budget().live_bytes());
     if tight.has_tensorops() {
@@ -475,11 +454,7 @@ fn refused(m: &MetalBackend, o: &Operands, which: Which) {
         "{which:?}: {err:?}"
     );
     ok("sync", m.sync());
-    assert_eq!(
-        ok("live", m.budget().live_bytes()),
-        live,
-        "{which:?}: charged"
-    );
+    assert_eq!(ok("live", m.budget().live_bytes()), live, "{which:?}: charged");
     assert_eq!(m.dispatches(), before, "{which:?}: encoded");
 }
 
@@ -526,32 +501,15 @@ fn the_dispatcher_routes_on_the_threadgroup_floor() {
     let planes = if floor >= 16 { 8usize } else { 1 };
     let over_rows = 32 * (floor as usize).div_ceil(planes);
     let under_rows = over_rows - 32;
-    assert!(
-        under_rows >= 1,
-        "a floor of {floor} leaves no call below it"
-    );
-    for (what, tq, flash) in [
-        ("under", under_rows, false),
-        ("at or over", over_rows, true),
-    ] {
+    assert!(under_rows >= 1, "a floor of {floor} leaves no call below it");
+    for (what, tq, flash) in [("under", under_rows, false), ("at or over", over_rows, true)] {
         let c = Case::new(1, planes, planes, tq, 100);
-        assert_eq!(
-            c.groups() >= floor,
-            flash,
-            "{what}: the test's own arithmetic"
-        );
+        assert_eq!(c.groups() >= floor, flash, "{what}: the test's own arithmetic");
         let host_ops = Operands::host(&c, 960 + tq as u64);
         let dev = host_ops.up(&m);
-        let planned = ok(
-            what,
-            m.attention_saving_kernel(&dev.q, &dev.k, &dev.v, opts()),
-        );
+        let planned = ok(what, m.attention_saving_kernel(&dev.q, &dev.k, &dev.v, opts()));
         let route_flash = flash && m.has_tensorops();
-        assert_eq!(
-            planned,
-            if route_flash { "flash" } else { "splitk" },
-            "{what}: planned"
-        );
+        assert_eq!(planned, if route_flash { "flash" } else { "splitk" }, "{what}: planned");
         let ((got, got_lse), ran) = call(&m, &dev, Which::Auto);
         assert_eq!(ran, expected(route_flash), "{what}: observed");
         let (want, want_lse) = ok(
@@ -568,10 +526,7 @@ fn the_dispatcher_routes_on_the_threadgroup_floor() {
     let dev = Operands::host(&c, 970).up(&m);
     let one_row = dispatcher_flash(&m, &c);
     assert_eq!(
-        ok(
-            "one row",
-            m.attention_saving_kernel(&dev.q, &dev.k, &dev.v, opts())
-        ),
+        ok("one row", m.attention_saving_kernel(&dev.q, &dev.k, &dev.v, opts())),
         if one_row { "flash" } else { "splitk" }
     );
     let (_, ran) = call(&m, &dev, Which::Auto);
@@ -604,32 +559,16 @@ fn a_non_finite_operand_faults_under_the_name_that_was_called() {
             }
             let ops = Operands::with(&c, q, k, v).up(&m);
             let r = m.attention_forward_saving_flash(&ops.q, &ops.k, &ops.v, opts());
-            let _kept = deferred(
-                &m,
-                &format!("flash {what} {bad}"),
-                r,
-                "attention_forward_saving",
-            );
+            let _kept = deferred(&m, &format!("flash {what} {bad}"), r, "attention_forward_saving");
             let r = m.attention_forward_saving(&ops.q, &ops.k, &ops.v, opts());
-            let _kept = deferred(
-                &m,
-                &format!("dispatcher {what} {bad}"),
-                r,
-                "attention_forward_saving",
-            );
+            let _kept = deferred(&m, &format!("dispatcher {what} {bad}"), r, "attention_forward_saving");
         }
     }
     // The inference form names itself.
     let ops = Operands::host(&c, 951);
     let mut v = ok("v", ops.v.to_f32_vec());
     v[7] = f32::NAN;
-    let ops = Operands::with(
-        &c,
-        ok("q", ops.q.to_f32_vec()),
-        ok("k", ops.k.to_f32_vec()),
-        v,
-    )
-    .up(&m);
+    let ops = Operands::with(&c, ok("q", ops.q.to_f32_vec()), ok("k", ops.k.to_f32_vec()), v).up(&m);
     let r = m.attention_forward(&ops.q, &ops.k, &ops.v, opts());
     let _kept = deferred(&m, "attention_forward", r, "attention_forward");
 }
@@ -651,27 +590,17 @@ fn the_calls_the_route_does_not_cover_are_planned_and_run_elsewhere() {
     let dev = host_ops.up(&m);
     let bias = up(&m, &rand(&[1, 8, rows, 64], 971, 1.0));
     let lens = up(&m, &host_u32(&[50], &[1]));
-    let kernel = |ops: &Operands, o: AttentionOpts<'_>| {
-        ok(
-            "kernel",
-            m.attention_saving_kernel(&ops.q, &ops.k, &ops.v, o),
-        )
-    };
+    let kernel =
+        |ops: &Operands, o: AttentionOpts<'_>| ok("kernel", m.attention_saving_kernel(&ops.q, &ops.k, &ops.v, o));
     let observed = |ops: &Operands, o: AttentionOpts<'_>| {
         ok("sync", m.sync());
         let before = snapshot(&m);
-        let out = ok(
-            "call",
-            m.attention_forward_saving(&ops.q, &ops.k, &ops.v, o),
-        );
+        let out = ok("call", m.attention_forward_saving(&ops.q, &ops.k, &ops.v, o));
         ok("sync", m.sync());
         drop(out);
         since(&m, before)
     };
-    assert_eq!(
-        kernel(&dev, opts()),
-        if m.has_tensorops() { "flash" } else { "splitk" }
-    );
+    assert_eq!(kernel(&dev, opts()), if m.has_tensorops() { "flash" } else { "splitk" });
     assert_eq!(
         observed(&dev, opts()),
         expected(m.has_tensorops()),
@@ -692,10 +621,7 @@ fn the_calls_the_route_does_not_cover_are_planned_and_run_elsewhere() {
     };
     assert_eq!(kernel(&dev, with_lens), "splitk");
     assert_eq!(observed(&dev, with_lens), Ran::SPLITK);
-    let causal = AttentionOpts {
-        causal: true,
-        ..opts()
-    };
+    let causal = AttentionOpts { causal: true, ..opts() };
     assert_eq!(kernel(&dev, causal), "scalar");
     assert_eq!(observed(&dev, causal), Ran::SCALAR);
     let d16 = Operands {
@@ -703,8 +629,12 @@ fn the_calls_the_route_does_not_cover_are_planned_and_run_elsewhere() {
         k: up(&m, &rand(&[1, 8, 64, 16], 973, 1.0)),
         v: up(&m, &rand(&[1, 8, 64, 16], 974, 1.0)),
     };
-    assert_eq!(kernel(&d16, opts()), "splitk");
-    assert_eq!(observed(&d16, opts()), Ran::SPLITK, "head dim 16: observed");
+    assert_eq!(kernel(&d16, opts()), if m.has_tensorops() { "flash" } else { "splitk" });
+    assert_eq!(
+        observed(&d16, opts()),
+        expected(m.has_tensorops()),
+        "head dim 16: observed"
+    );
     let d48 = Operands {
         q: up(&m, &rand(&[1, 8, rows, 48], 975, 1.0)),
         k: up(&m, &rand(&[1, 8, 90, 48], 976, 1.0)),
@@ -748,7 +678,7 @@ fn flash_cross_attention_with_additive_bias_matches_cpu() {
         );
         let (dq, dk, dv, dbias) = (up(&m, &q), up(&m, &k), up(&m, &v), up(&m, &bias));
         ok("sync", m.sync());
-        let before_flash = m.kernel_dispatches(FLASH);
+        let before_flash = flash_dispatches(&m);
         let before_scalar = m.kernel_dispatches(SCALAR);
         let got = ok(
             "metal",
@@ -765,7 +695,7 @@ fn flash_cross_attention_with_additive_bias_matches_cpu() {
         ok("sync", m.sync());
         if m.has_tensorops() && (tq.div_ceil(32) * h * b) >= 56 {
             assert!(
-                m.kernel_dispatches(FLASH) > before_flash,
+                flash_dispatches(&m) > before_flash,
                 "expected flash kernel to run for [{b},{h},{tq}x{tk},{d}] with bias"
             );
             assert_eq!(
@@ -774,13 +704,7 @@ fn flash_cross_attention_with_additive_bias_matches_cpu() {
                 "scalar kernel must not run when flash covers bias"
             );
         }
-        same_tensor(
-            &format!("[{b},{h},{tq}x{tk},{d}] + bias"),
-            &got,
-            &want,
-            tol(tk),
-            1e-4,
-        );
+        same_tensor(&format!("[{b},{h},{tq}x{tk},{d}] + bias"), &got, &want, tol(tk), 1e-4);
     }
 }
 
@@ -818,7 +742,7 @@ fn flash_cross_attention_adversarial_additive_bias_stress() {
         ),
     );
     let (dq, dk, dv, dbias_masked) = (up(&m, &q), up(&m, &k), up(&m, &v), up(&m, &bias_masked));
-    let before_flash = m.kernel_dispatches(FLASH);
+    let before_flash = flash_dispatches(&m);
     let got_masked = ok(
         "metal masked",
         m.attention_forward(
@@ -832,7 +756,7 @@ fn flash_cross_attention_adversarial_additive_bias_stress() {
         ),
     );
     assert!(
-        m.kernel_dispatches(FLASH) > before_flash,
+        flash_dispatches(&m) > before_flash,
         "flash kernel must run for extreme negative bias"
     );
     same_tensor(
@@ -862,13 +786,7 @@ fn flash_cross_attention_adversarial_additive_bias_stress() {
             },
         ),
     );
-    close(
-        "zero bias vs bias=None",
-        &down(&out_zero),
-        &down(&out_none),
-        1e-6,
-        1e-6,
-    );
+    close("zero bias vs bias=None", &down(&out_zero), &down(&out_none), 1e-6, 1e-6);
 
     // 3. Head broadcast (Hb = 1, H = 8):
     let hb_bias = rand(&[1, 1, tq, tk], 4203, 0.5);
@@ -959,13 +877,7 @@ fn flash_cross_attention_adversarial_additive_bias_stress() {
             },
         ),
     );
-    same_tensor(
-        "batch and head broadcast bias",
-        &got_bh,
-        &want_bh,
-        tol(tk_s),
-        1e-4,
-    );
+    same_tensor("batch and head broadcast bias", &got_bh, &want_bh, tol(tk_s), 1e-4);
 
     // 6. Query broadcast (Tqb = 1, Tq = 201):
     let q_bias = rand(&[1, 8, 1, tk], 4209, 0.5);

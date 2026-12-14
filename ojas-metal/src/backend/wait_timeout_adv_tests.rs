@@ -64,17 +64,11 @@ fn outstanding(m: &MetalBackend) -> bool {
 }
 
 fn force_at(m: &MetalBackend, why: Wait, budget_ms: u64) {
-    assert!(matches!(
-        hook(m, Cmd::ForceWaitAt { why, budget_ms }),
-        Reply::Done
-    ));
+    assert!(matches!(hook(m, Cmd::ForceWaitAt { why, budget_ms }), Reply::Done));
 }
 
 fn force_next(m: &MetalBackend) {
-    assert!(matches!(
-        hook(m, Cmd::ForceWaitNext { budget_ms: 1 }),
-        Reply::Done
-    ));
+    assert!(matches!(hook(m, Cmd::ForceWaitNext { budget_ms: 1 }), Reply::Done));
 }
 
 struct Chain {
@@ -284,12 +278,7 @@ enum Site {
 fn arm(m: &MetalBackend, site: Site) {
     match site {
         Site::Freed => {
-            hook(
-                m,
-                Cmd::SetFreed {
-                    bytes: (1 << 36) + 1,
-                },
-            );
+            hook(m, Cmd::SetFreed { bytes: (1 << 36) + 1 });
             force_at(m, Wait::Freed, 1);
         }
         Site::SlabFull => {
@@ -320,13 +309,7 @@ enum Reach {
 
 /// One op, one wait site: a timeout there, then a retry after a completed
 /// wait. The failure text names what went wrong.
-fn run_site(
-    case: &Case,
-    site: Site,
-    n: usize,
-    initial: &[Vec<u32>],
-    reference: &[Vec<u32>],
-) -> Result<Reach, String> {
+fn run_site(case: &Case, site: Site, n: usize, initial: &[Vec<u32>], reference: &[Vec<u32>]) -> Result<Reach, String> {
     let m = open();
     let mut t = (case.make)(&m);
     let outs = Chain::new(&m, n).record(&m);
@@ -346,10 +329,7 @@ fn run_site(
         settled.map_err(|e| format!("sync after raising the budget: {e:?}"))?;
         if !is_timeout(&first) {
             if first.is_err() {
-                return Err(format!(
-                    "the op failed with something else: {}",
-                    show(&first)
-                ));
+                return Err(format!("the op failed with something else: {}", show(&first)));
             }
             if after_first != reference {
                 return Err("the site never fired, and the op did not land exactly once".into());
@@ -368,8 +348,7 @@ fn run_site(
         }
         let again = (case.apply)(&m, &mut t);
         again.map_err(|e| format!("the retry failed: {e:?}"))?;
-        m.sync()
-            .map_err(|e| format!("sync after the retry: {e:?}"))?;
+        m.sync().map_err(|e| format!("sync after the retry: {e:?}"))?;
         if bits(&t) != reference {
             return Err("after the retry the tensors are not one application of the op".into());
         }
@@ -411,10 +390,7 @@ fn a_timeout_at_a_wait_inside_an_op_leaves_nothing_applied_and_a_retry_lands_onc
         for site in [Site::Freed, Site::SlabFull] {
             match run_site(&case, site, n, &initial, &reference) {
                 Ok(Reach::Hit) => coverage.push(format!("{} @ {site:?}: hit", case.name)),
-                Ok(Reach::Missed) => failures.push(format!(
-                    "{} @ {site:?}: the wait was never taken",
-                    case.name
-                )),
+                Ok(Reach::Missed) => failures.push(format!("{} @ {site:?}: the wait was never taken", case.name)),
                 Err(e) => failures.push(format!("{} @ {site:?}: {e}", case.name)),
             }
         }
@@ -426,15 +402,9 @@ fn a_timeout_at_a_wait_inside_an_op_leaves_nothing_applied_and_a_retry_lands_onc
                 Err(e) => failures.push(format!("{} @ Recycle({k}): {e}", case.name)),
             }
         }
-        coverage.push(format!(
-            "{} @ Recycle: {sites} scratch-allocation sites hit",
-            case.name
-        ));
+        coverage.push(format!("{} @ Recycle: {sites} scratch-allocation sites hit", case.name));
         if case.scratch && sites < 1 {
-            failures.push(format!(
-                "{}: no scratch recycle site was reachable",
-                case.name
-            ));
+            failures.push(format!("{}: no scratch recycle site was reachable", case.name));
         }
         if !case.scratch && sites != 0 {
             failures.push(format!(
@@ -443,10 +413,7 @@ fn a_timeout_at_a_wait_inside_an_op_leaves_nothing_applied_and_a_retry_lands_onc
             ));
         }
         if case.name.starts_with("muon") && sites < 8 {
-            failures.push(format!(
-                "{}: only {sites} recycle sites (expected >= 8)",
-                case.name
-            ));
+            failures.push(format!("{}: only {sites} recycle sites (expected >= 8)", case.name));
         }
     }
     eprintln!("{}", coverage.join("\n"));
@@ -512,10 +479,7 @@ fn a_held_timeout_is_not_cleared_by_anything_but_a_completed_wait() {
                 m.set_mem_cap(1 << 36).expect("mem cap");
                 m.set_inline_uploads(true).expect("inline");
                 assert!(matches!(hook(m, Cmd::SetPoolCap { bytes: 0 }), Reply::Done));
-                assert!(matches!(
-                    hook(m, Cmd::SetPoolCap { bytes: 1 << 28 }),
-                    Reply::Done
-                ));
+                assert!(matches!(hook(m, Cmd::SetPoolCap { bytes: 1 << 28 }), Reply::Done));
                 None
             },
         },
@@ -549,8 +513,7 @@ fn a_held_timeout_is_not_cleared_by_anything_but_a_completed_wait() {
                 if !is_timeout(&r) {
                     return Some(format!("with_runtime: {}", show(&r)));
                 }
-                (ran.load(Ordering::SeqCst) != 0)
-                    .then(|| "the provider ran behind a timed-out settle".into())
+                (ran.load(Ordering::SeqCst) != 0).then(|| "the provider ran behind a timed-out settle".into())
             },
         },
         Act {
@@ -649,10 +612,7 @@ fn a_held_timeout_is_not_cleared_by_anything_but_a_completed_wait() {
             reference.clone()
         };
         if landed != expect {
-            failures.push(format!(
-                "{}: the tensors are not the expected applications",
-                act.name
-            ));
+            failures.push(format!("{}: the tensors are not the expected applications", act.name));
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
@@ -711,10 +671,7 @@ fn timeouts_from_mixed_sites_share_one_streak_and_the_third_is_device_lost() {
                 let [acc, g] = &mut t[..] else { unreachable!() };
                 m.accumulate_grad(acc, g)
             }),
-            (
-                "clip_grad_norm",
-                m.clip_grad_norm(&mut grads, 1.0).map(drop),
-            ),
+            ("clip_grad_norm", m.clip_grad_norm(&mut grads, 1.0).map(drop)),
             ("upload", m.upload(&src).map(drop)),
             ("download", m.download(&t[0]).map(drop)),
             ("to_host", t[0].to_host(&host()).map(drop)),
@@ -726,9 +683,7 @@ fn timeouts_from_mixed_sites_share_one_streak_and_the_third_is_device_lost() {
                 }),
             ),
         ];
-        r.into_iter()
-            .map(|(name, r)| (name, is_lost(&r), show(&r)))
-            .collect()
+        r.into_iter().map(|(name, r)| (name, is_lost(&r), show(&r))).collect()
     };
     drain(&m, took);
     drop(outs);
@@ -742,11 +697,7 @@ fn timeouts_from_mixed_sites_share_one_streak_and_the_third_is_device_lost() {
     for (name, lost, text) in &later {
         assert!(lost, "{name} after the third timeout: {text}");
     }
-    assert_eq!(
-        ran.load(Ordering::SeqCst),
-        0,
-        "a provider ran on a poisoned runtime"
-    );
+    assert_eq!(ran.load(Ordering::SeqCst), 0, "a provider ran on a poisoned runtime");
 }
 
 /// Attack 3b. Nothing ojas does resets tessl's streak without a completed
@@ -786,12 +737,7 @@ fn nothing_that_does_not_wait_resets_the_streak() {
     drop(outs);
     assert!(held.is_ok() && first == 1, "{}", show(&held));
     assert!(second_ok, "second: {}", show(&second));
-    assert!(
-        silu.is_ok() && more.is_ok(),
-        "{}, {}",
-        show(&silu),
-        show(&more)
-    );
+    assert!(silu.is_ok() && more.is_ok(), "{}, {}", show(&silu), show(&more));
     assert!(still_two, "poisoned before the third timeout");
     assert!(lost, "third after non-waiting work: {}", show(&third));
     assert!(after);
@@ -842,11 +788,7 @@ fn a_provider_run_whose_final_wait_times_out_is_held_and_the_closure_ran_once() 
     let total_runs = runs.load(Ordering::SeqCst);
     drain(&m, took);
 
-    assert!(
-        is_timeout(&first),
-        "the provider's final wait: {}",
-        show(&first)
-    );
+    assert!(is_timeout(&first), "the provider's final wait: {}", show(&first));
     assert!(
         pending,
         "the GPU had finished: the setup was too short to test anything"
@@ -886,10 +828,7 @@ fn an_upload_whose_wait_times_out_applies_nothing_and_the_retry_applies_once() {
     drop(outs);
     assert!(is_timeout(&first), "{}", show(&first));
     assert_eq!(counted, 1);
-    assert_eq!(
-        after_fail, before,
-        "a failed upload leaked its budget reservation"
-    );
+    assert_eq!(after_fail, before, "a failed upload leaked its budget reservation");
     assert!(again.is_ok(), "{}", show(&again));
     assert_eq!(
         landed.expect("bits")[0],
@@ -1018,10 +957,7 @@ fn encoding_waits_count_toward_the_streak_and_a_failed_op_applied_nothing() {
         "the GPU had finished: the backlog was too short to test anything"
     );
     assert_eq!(timeouts_in(&rs), 2, "calls: {shown:?}");
-    assert!(
-        rs.iter().all(|r| r.is_ok() || is_timeout(r)),
-        "calls: {shown:?}"
-    );
+    assert!(rs.iter().all(|r| r.is_ok() || is_timeout(r)), "calls: {shown:?}");
     assert!(!lost, "two timeouts poisoned the runtime: {shown:?}");
     assert_eq!(classified, 2, "{shown:?}");
     assert_eq!(
@@ -1067,30 +1003,13 @@ fn the_third_encoding_wait_timeout_is_device_lost_and_so_is_every_call_after_it(
     drop(outs);
 
     let first_lost = rs.iter().position(is_lost);
-    assert!(
-        first_lost.is_some(),
-        "no op was lost within {MAX_OPS}: {shown:?}"
-    );
+    assert!(first_lost.is_some(), "no op was lost within {MAX_OPS}: {shown:?}");
     let i = first_lost.unwrap_or(0);
-    assert_eq!(
-        i,
-        rs.len() - 1,
-        "a call after the first DeviceLost: {shown:?}"
-    );
-    assert_eq!(
-        timeouts_in(&rs),
-        2,
-        "two typed timeouts precede the loss: {shown:?}"
-    );
-    assert!(
-        rs[..i].iter().all(|r| r.is_ok() || is_timeout(r)),
-        "{shown:?}"
-    );
+    assert_eq!(i, rs.len() - 1, "a call after the first DeviceLost: {shown:?}");
+    assert_eq!(timeouts_in(&rs), 2, "two typed timeouts precede the loss: {shown:?}");
+    assert!(rs[..i].iter().all(|r| r.is_ok() || is_timeout(r)), "{shown:?}");
     assert!(lost, "tessl's runtime is not poisoned");
-    assert_eq!(
-        classified, 2,
-        "the third timeout is tessl's poison, not a typed one"
-    );
+    assert_eq!(classified, 2, "the third timeout is tessl's poison, not a typed one");
     assert_eq!(waits.total(), 0, "ojas made a wait of its own: {waits:?}");
     for (name, r) in &after {
         assert!(is_lost(r), "{name} after the loss: {}", show(r));

@@ -23,29 +23,26 @@ use ojas_core::{sdpa_scale, Budget, OjasError, MUON_NS5_A, MUON_NS5_B, MUON_NS5_
 use tessl::dispatch::{self, set_f32, set_gpu_buf_offset, set_u32, Binder};
 use tessl::embedgemma2::{encoder_attn, EncoderAttnDims};
 use tessl::gdn_train::{
-    gdn_train_backward, gdn_train_forward, gdn_train_forward_transient_bytes, GdnTrainDims,
-    GdnTrainGrads, GdnTrainInputs, GdnTrainWorkspace, GDN_TRAIN_DK,
+    gdn_train_backward, gdn_train_forward, gdn_train_forward_transient_bytes, GdnTrainDims, GdnTrainGrads,
+    GdnTrainInputs, GdnTrainWorkspace, GDN_TRAIN_DK,
 };
 use tessl::gemm::{transpose_f32_into, GemmOperands};
 use tessl::qwen35::{conv1d_silu, gated_rms_norm, Cols, OutCols, StateIn};
-use tessl::qwen35_bwd::{
-    conv1d_silu_bwd, conv1d_silu_bwd_part_len, gated_rms_norm_bwd, gated_rms_norm_bwd_part_len,
-};
+use tessl::qwen35_bwd::{conv1d_silu_bwd, conv1d_silu_bwd_part_len, gated_rms_norm_bwd, gated_rms_norm_bwd_part_len};
 use tessl::runtime::GpuRuntime;
 use tessl::sq_norm::{decode_sq_norm, SqNormPlan, SqWindow};
 use tessl::tensor::{gpu_copy, GpuBuffer, Tensor as TT};
-use tessl::{DType, OjasBudgetLedger};
+use tessl::{DType, OjasOjasBudgetLedger};
 
-use crate::layout::{CONV1D_BWD_ROWS, GATED_RMS_BWD_ROWS};
+use crate::layout::{BF16_GEMM_TILE, CONV1D_BWD_ROWS, GATED_RMS_BWD_ROWS};
 use crate::link::Conv2dTensorOps;
 #[cfg(test)]
 use crate::link::DequantFail;
 use crate::link::{
-    cached_attn_origin, cached_attn_part, cached_attn_splits, copied_at, device_lost, metal_err,
-    norm_chunks, reduce_groups, rms_w_chunks, Arg, AttnExtra, AttnGeom, BilinearGeom, Cmd,
-    Conv1dGeom, ConvGeom, DeviceInfo, EmbedRows, EncAttnGeom, FoldBox, GdnArgs, GroupNormGeom,
-    Lane, LceGeom, LendArg, LendOutcome, Msg, NewBuf, ReadAs, Reply, Res, RmsSide, RopeMode,
-    RunBox, SdpaGeom, SourceBox, SourceOutcome, UploadRoute, Wait, Waits, SQ_OUT_WORDS,
+    cached_attn_origin, cached_attn_part, cached_attn_splits, copied_at, device_lost, metal_err, norm_chunks,
+    reduce_groups, rms_w_chunks, Arg, AttnExtra, AttnGeom, BilinearGeom, Cmd, Conv1dGeom, ConvGeom, DeviceInfo,
+    EmbedRows, EncAttnGeom, FoldBox, GdnArgs, GroupNormGeom, Lane, LceGeom, LendArg, LendOutcome, Msg, NewBuf, ReadAs,
+    Reply, Res, RmsSide, RopeMode, RunBox, SdpaGeom, SourceBox, SourceOutcome, UploadRoute, Wait, Waits, SQ_OUT_WORDS,
 };
 use crate::permute::{self, Plan};
 
@@ -63,15 +60,7 @@ fn tops_precision(mode: Conv2dTensorOps, g: &ConvGeom) -> Option<tessl::conv::Co
     let [kh, kw] = g.kernel.map(|k| k as usize);
     let stride = (g.stride[0] as usize, g.stride[1] as usize);
     let covered = g.padding[0] == g.padding[1]
-        && tessl::conv::conv2d_tensorops_supports(
-            g.c as usize,
-            g.o as usize,
-            kh,
-            kw,
-            stride,
-            (1, 1),
-            1,
-        );
+        && tessl::conv::conv2d_tensorops_supports(g.c as usize, g.o as usize, kh, kw, stride, (1, 1), 1);
     covered.then_some(precision)
 }
 
@@ -138,10 +127,7 @@ const _: () = assert!(INLINE_UPLOAD_BYTES <= INLINE_ARENA_BYTES);
 /// Whether `len` upload bytes may ride inline after `used` inline bytes
 /// since the last wait: non-empty, whole words, and inside both caps.
 fn inline_upload_fits(len: usize, used: usize) -> bool {
-    len > 0
-        && len.is_multiple_of(4)
-        && len <= INLINE_UPLOAD_BYTES
-        && used.saturating_add(len) <= INLINE_ARENA_BYTES
+    len > 0 && len.is_multiple_of(4) && len <= INLINE_UPLOAD_BYTES && used.saturating_add(len) <= INLINE_ARENA_BYTES
 }
 
 /// Ceiling of the bytes allocated between waited commits; the default cap is
@@ -317,6 +303,10 @@ const KERNELS: &[&str] = &[
     "ojas_xattn_combine_d16",
     "ojas_xattn_part_d32",
     "ojas_xattn_combine_d32",
+    "ojas_xattn_part_d16_bf16",
+    "ojas_xattn_combine_d16_bf16",
+    "ojas_xattn_part_d32_bf16",
+    "ojas_xattn_combine_d32_bf16",
     "ojas_conv_nchw",
     "ojas_bilinear",
     "ojas_max_pool2d_fwd",
@@ -383,30 +373,17 @@ fn gdn_dims(batch: u32, seq: u32, heads: u32, v_dim: u32) -> GdnTrainDims {
 /// f32 values of tessl's backward workspace for these dims, from tessl's own
 /// `GdnTrainWorkspace::bytes_for`, so the backend's charge follows whichever
 /// kernel tessl routes production through.
-pub(crate) fn gdn_backward_workspace_elems(
-    batch: u32,
-    seq: u32,
-    heads: u32,
-    v_dim: u32,
-) -> Res<usize> {
+pub(crate) fn gdn_backward_workspace_elems(batch: u32, seq: u32, heads: u32, v_dim: u32) -> Res<usize> {
     Ok(GdnTrainWorkspace::bytes_for(gdn_dims(batch, seq, heads, v_dim)) / 4)
 }
 
 /// f32 values the forward allocates and frees inside one call, from tessl's
 /// `gdn_train_forward_transient_bytes`. That figure is pool-rounded, so the
 /// charge is at least the logical bytes.
-pub(crate) fn gdn_forward_transient_elems(
-    batch: u32,
-    seq: u32,
-    heads: u32,
-    v_dim: u32,
-) -> Res<usize> {
+pub(crate) fn gdn_forward_transient_elems(batch: u32, seq: u32, heads: u32, v_dim: u32) -> Res<usize> {
     let bytes = gdn_train_forward_transient_bytes(gdn_dims(batch, seq, heads, v_dim), heads);
-    usize::try_from(bytes.div_ceil(4)).map_err(|_| {
-        metal_err(format!(
-            "chunked_gdn_forward: {bytes} transient bytes overflow usize"
-        ))
-    })
+    usize::try_from(bytes.div_ceil(4))
+        .map_err(|_| metal_err(format!("chunked_gdn_forward: {bytes} transient bytes overflow usize")))
 }
 
 /// Start the device thread and wait until its runtime is up.
@@ -418,9 +395,7 @@ pub(crate) fn spawn(waits: Arc<Waits>, budget: Budget) -> Res<(mpsc::Sender<Msg>
 /// opener is joined before this returns, so the owner thread does not stay
 /// in the process. A successful opener is detached: it runs until its channel
 /// closes.
-fn spawn_with(
-    open: impl FnOnce() -> Res<Worker> + Send + 'static,
-) -> Res<(mpsc::Sender<Msg>, DeviceInfo)> {
+fn spawn_with(open: impl FnOnce() -> Res<Worker> + Send + 'static) -> Res<(mpsc::Sender<Msg>, DeviceInfo)> {
     let (tx, rx) = mpsc::channel::<Msg>();
     let (ready_tx, ready_rx) = mpsc::sync_channel::<Res<DeviceInfo>>(1);
     #[cfg(test)]
@@ -758,8 +733,7 @@ impl Worker {
         let ws = report(rt.memory_info().recommended_working_set);
         let device_budget = Budget::new(device_ledger_cap(ws));
         let ledger = OjasBudgetLedger::new(&device_budget, pool_cap);
-        rt.set_pool_ledger(Some(ledger.as_pool_ledger()))
-            .map_err(metal_err)?;
+        rt.set_pool_ledger(Some(ledger.as_pool_ledger())).map_err(metal_err)?;
 
         rt.set_async_encode(true).map_err(metal_err)?;
         let lib = include_bytes!(concat!(env!("OUT_DIR"), "/ojas_per_head_gate.metallib"));
@@ -777,9 +751,7 @@ impl Worker {
         for name in spatial_bwd::KERNELS {
             rt.pipeline(name).map_err(metal_err)?;
         }
-        let slab = rt
-            .alloc_internal_buffer(SLAB_SLOTS * ST_BYTES)
-            .map_err(metal_err)?;
+        let slab = rt.alloc_internal_buffer(SLAB_SLOTS * ST_BYTES).map_err(metal_err)?;
         slab.try_contents_u32().map_err(metal_err)?.fill(0);
         let mut fault_words = Vec::with_capacity(DEQUANT_FAULT_WORDS);
         for _ in 0..DEQUANT_FAULT_WORDS {
@@ -787,9 +759,7 @@ impl Worker {
             word.try_contents_u32().map_err(metal_err)?.fill(0);
             fault_words.push(word);
         }
-        let spare = rt
-            .alloc_internal_buffer(NORM_SLOTS * 4)
-            .map_err(metal_err)?;
+        let spare = rt.alloc_internal_buffer(NORM_SLOTS * 4).map_err(metal_err)?;
         let ws = report(rt.memory_info().recommended_working_set);
         let book = Book {
             used: 0,
@@ -858,9 +828,7 @@ impl Worker {
                     Ok(m) => Ok(Reply::Memory(m)),
                     Err(_) => {
                         self.poisoned = true;
-                        Err(metal_err(
-                            "the Metal memory query panicked; this backend is poisoned",
-                        ))
+                        Err(metal_err("the Metal memory query panicked; this backend is poisoned"))
                     }
                 };
                 if let Some(reply) = msg.reply {
@@ -884,9 +852,7 @@ impl Worker {
                     Ok(out) => out.map_err(|err| self.lost_if_poisoned(err)),
                     Err(_) => {
                         self.poisoned = true;
-                        Err(metal_err(
-                            "the Metal device thread panicked; this backend is poisoned",
-                        ))
+                        Err(metal_err("the Metal device thread panicked; this backend is poisoned"))
                     }
                 }
             };
@@ -904,11 +870,7 @@ impl Worker {
     #[cfg(test)]
     fn serve_wait_hook(&self, msg: &Msg) -> bool {
         let out = match &msg.cmd {
-            Cmd::SetEventWaitMs { ms } => self
-                .rt
-                .set_event_wait_ms(*ms)
-                .map(|()| Reply::Done)
-                .map_err(metal_err),
+            Cmd::SetEventWaitMs { ms } => self.rt.set_event_wait_ms(*ms).map(|()| Reply::Done).map_err(metal_err),
             Cmd::ForceWaitNext { budget_ms } => {
                 self.book.borrow_mut().force_wait = Some(*budget_ms);
                 Ok(Reply::Done)
@@ -1174,12 +1136,7 @@ impl Worker {
     fn settle(&self, scan: Scan, why: Wait) -> Res<()> {
         #[cfg(test)]
         {
-            let hit = self
-                .book
-                .borrow_mut()
-                .fail_settle
-                .take_if(|w| *w == why)
-                .is_some();
+            let hit = self.book.borrow_mut().fail_settle.take_if(|w| *w == why).is_some();
             if hit {
                 return Err(OjasError::wait_timeout(
                     ojas_core::BackendId::Metal,
@@ -1226,10 +1183,7 @@ impl Worker {
         }
         let current = book.cmd;
         #[cfg(test)]
-        let inject_unzero = book
-            .fail_dequant
-            .take_if(|at| *at == DequantFail::Unzero)
-            .is_some();
+        let inject_unzero = book.fail_dequant.take_if(|at| *at == DequantFail::Unzero).is_some();
         #[cfg(not(test))]
         let inject_unzero = false;
         // Ring words of the entries this scan drains. A mapping is an exclusive host lease on the
@@ -1258,10 +1212,7 @@ impl Worker {
                 continue;
             }
             let w = &words[e.slot * ST_WORDS..(e.slot + 1) * ST_WORDS];
-            if w[ST_IN as usize] != 0
-                || w[ST_OUT as usize] != 0
-                || e.fault_word.is_some_and(|w| raised.contains(&w))
-            {
+            if w[ST_IN as usize] != 0 || w[ST_OUT as usize] != 0 || e.fault_word.is_some_and(|w| raised.contains(&w)) {
                 withdrawn.extend(e.clean_of);
                 if fault.is_none() {
                     fault = Some(e.op);
@@ -1283,9 +1234,8 @@ impl Worker {
         // A frozen buffer whose check faulted is not known finite: its mark,
         // and its widened copies', go, so every later op scans it again.
         if !withdrawn.is_empty() {
-            book.clean.retain(|id, c| {
-                !withdrawn.contains(id) && !c.from.is_some_and(|from| withdrawn.contains(&from))
-            });
+            book.clean
+                .retain(|id, c| !withdrawn.contains(id) && !c.from.is_some_and(|from| withdrawn.contains(&from)));
         }
         // The drained words are zeroed, then free for the next dequant. A word that cannot be
         // zeroed (a stale flag would be a false fault) goes to `quarantine`, and every scan and
@@ -1525,9 +1475,7 @@ impl Worker {
 
     /// `n` four-byte elements, offset 0.
     fn fresh(&self, n: usize) -> Res<V> {
-        let bytes = n
-            .checked_mul(4)
-            .ok_or_else(|| metal_err("allocation size overflows"))?;
+        let bytes = n.checked_mul(4).ok_or_else(|| metal_err("allocation size overflows"))?;
         Ok(V {
             buf: self.alloc(bytes.max(4))?,
             off: 0,
@@ -1584,6 +1532,18 @@ impl Worker {
         self.tt(&dst, &[r, c])
     }
 
+    /// `v` as a 1D `[len]` vector for tessl's fused-bias GEMMs, copied first
+    /// when its offset is not 16-byte aligned ([`ReadAs::Matrix`]), into
+    /// memory the backend charged as scratch.
+    fn aligned_vec(&self, v: &V, len: usize) -> Res<TT> {
+        if !copied_at(v.off, ReadAs::Matrix) {
+            return self.tt(v, &[len]);
+        }
+        let dst = self.fresh(v.n)?;
+        self.copy(v, &dst)?;
+        self.tt(&dst, &[len])
+    }
+
     fn copy(&self, src: &V, dst: &V) -> Res<()> {
         gpu_copy(&self.tt(src, &[src.n])?, &self.tt(dst, &[dst.n])?).map_err(metal_err)
     }
@@ -1602,14 +1562,7 @@ impl Worker {
         dispatch::dispatch_2d(&self.rt, &p, nx, ny, f).map_err(metal_err)
     }
 
-    fn ktg(
-        &self,
-        name: &str,
-        gx: usize,
-        gy: usize,
-        threads: usize,
-        f: impl FnOnce(&mut Binder<'_>),
-    ) -> Res<()> {
+    fn ktg(&self, name: &str, gx: usize, gy: usize, threads: usize, f: impl FnOnce(&mut Binder<'_>)) -> Res<()> {
         let p = self.rt.pipeline(name).map_err(metal_err)?;
         self.waits.note_kernel(name);
         dispatch::dispatch_2d_tg(&self.rt, &p, gx, gy, threads, f).map_err(metal_err)
@@ -1681,17 +1634,13 @@ impl Worker {
     /// [`Self::check`] of a bf16 window, on its bits.
     fn check_half(&self, st: &St, h: &Half, word: u32) -> Res<()> {
         let (n, first) = (u32_of(h.n)?, u32_of(h.first)?);
-        self.k1(
-            "ojas_check_finite_bf16",
-            h.n.div_ceil(CHECK_PER_THREAD),
-            |b| {
-                set_gpu_buf_offset(b, &h.buf, h.base, 0);
-                bind_st(b, st, 1);
-                set_u32(b, n, 2);
-                set_u32(b, word, 3);
-                set_u32(b, first, 4);
-            },
-        )
+        self.k1("ojas_check_finite_bf16", h.n.div_ceil(CHECK_PER_THREAD), |b| {
+            set_gpu_buf_offset(b, &h.buf, h.base, 0);
+            bind_st(b, st, 1);
+            set_u32(b, n, 2);
+            set_u32(b, word, 3);
+            set_u32(b, first, 4);
+        })
     }
 
     /// Whether window `a` of `elem`-byte elements lies inside a range of its
@@ -1701,11 +1650,11 @@ impl Worker {
         let Some(end) = a.n.checked_mul(elem).and_then(|b| b.checked_add(a.off)) else {
             return false;
         };
-        self.book.borrow().clean.get(&a.id).is_some_and(|c| {
-            c.windows
-                .iter()
-                .any(|&(start, stop)| start <= a.off && end <= stop)
-        })
+        self.book
+            .borrow()
+            .clean
+            .get(&a.id)
+            .is_some_and(|c| c.windows.iter().any(|&(start, stop)| start <= a.off && end <= stop))
     }
 
     /// [`Self::check`] of `v`, the window `a` names, unless a clean mark
@@ -1756,12 +1705,11 @@ impl Worker {
         let Some(end) = a.n.checked_mul(elem).and_then(|b| b.checked_add(a.off)) else {
             return false;
         };
-        self.book.borrow().clean.get(&a.id).is_some_and(|c| {
-            c.from.is_none()
-                && c.windows
-                    .iter()
-                    .any(|&(start, stop)| start <= a.off && end <= stop)
-        })
+        self.book
+            .borrow()
+            .clean
+            .get(&a.id)
+            .is_some_and(|c| c.from.is_none() && c.windows.iter().any(|&(start, stop)| start <= a.off && end <= stop))
     }
 
     /// Check window `x` (bf16 when `half`) for NaN and infinity once, and
@@ -1826,16 +1774,12 @@ impl Worker {
 
     fn copy_if_clean(&self, st: &St, src: &V, dst: &V) -> Res<()> {
         let n = u32_of(dst.n)?;
-        self.k1(
-            "ojas_copy_if_clean",
-            dst.n.div_ceil(CHECK_PER_THREAD),
-            |b| {
-                bind(b, src, 0);
-                bind(b, dst, 1);
-                bind_st(b, st, 2);
-                set_u32(b, n, 3);
-            },
-        )
+        self.k1("ojas_copy_if_clean", dst.n.div_ceil(CHECK_PER_THREAD), |b| {
+            bind(b, src, 0);
+            bind(b, dst, 1);
+            bind_st(b, st, 2);
+            set_u32(b, n, 3);
+        })
     }
 
     /// `out = alpha x + beta y` through one of the three Muon combination
@@ -1867,14 +1811,7 @@ impl Worker {
 
     /// Reduce `src` into `out[slot]`. mode 0 sum, 1 max |x|, 2 sum of
     /// (x / scale)^2 with the scale read at `scale` (buffer, byte offset).
-    fn reduce(
-        &self,
-        src: &V,
-        mode: u32,
-        scale: Option<(&GpuBuffer, usize)>,
-        out: &GpuBuffer,
-        slot: u32,
-    ) -> Res<()> {
+    fn reduce(&self, src: &V, mode: u32, scale: Option<(&GpuBuffer, usize)>, out: &GpuBuffer, slot: u32) -> Res<()> {
         let groups = reduce_groups(src.n);
         let chunk = src.n.div_ceil(groups);
         let part = self.fresh(groups)?;
@@ -1968,9 +1905,7 @@ impl Worker {
             | Cmd::ForceWaitAt { .. }
             | Cmd::FillSlab
             | Cmd::SetFreed { .. }
-            | Cmd::GpuOutstanding => Err(metal_err(
-                "a wait test hook is served outside command, never run",
-            )),
+            | Cmd::GpuOutstanding => Err(metal_err("a wait test hook is served outside command, never run")),
             #[cfg(test)]
             Cmd::Tune {
                 overlap,
@@ -2106,19 +2041,16 @@ impl Worker {
             } => {
                 if pointwise {
                     self.conv2d_pointwise(op, [x, w], bias, geom, lane)
-                } else if let Some(precision) = tops_precision(tops, &geom) {
+                } else if let Some(precision) = (lane != Lane::FixedOrder)
+                    .then(|| tops_precision(tops, &geom))
+                    .flatten()
+                {
                     self.conv2d_tops(op, [x, w], bias, geom, precision)
                 } else {
                     self.conv2d(op, [x, w], bias, geom, lane)
                 }
             }
-            Cmd::ConvTranspose2d {
-                op,
-                x,
-                w,
-                bias,
-                geom,
-            } => self.conv_transpose2d(op, [x, w], bias, geom),
+            Cmd::ConvTranspose2d { op, x, w, bias, geom } => self.conv_transpose2d(op, [x, w], bias, geom),
             Cmd::EncoderAttn {
                 op,
                 q,
@@ -2127,13 +2059,7 @@ impl Worker {
                 lens,
                 geom,
             } => self.encoder_attn(op, [q, k, v], lens, geom),
-            Cmd::DepthwiseConv2d {
-                op,
-                x,
-                w,
-                bias,
-                geom,
-            } => self.depthwise_conv2d(op, [x, w], bias, geom),
+            Cmd::DepthwiseConv2d { op, x, w, bias, geom } => self.depthwise_conv2d(op, [x, w], bias, geom),
             Cmd::Bilinear { x, geom } => self.bilinear(x, geom),
             Cmd::MaxPool2d { x, geom } => self.max_pool2d(x, geom),
             Cmd::MaxPool2dBwd { x, dy, geom } => self.max_pool2d_bwd(x, dy, geom),
@@ -2143,13 +2069,7 @@ impl Worker {
                 g,
                 dims: [outer, inner, axis_len, start, len],
             } => self.slice_bwd(g, [outer, inner, axis_len, start, len]),
-            Cmd::BilinearBwd {
-                x,
-                dy,
-                geom,
-                ys,
-                xs,
-            } => self.bilinear_bwd(x, dy, geom, ys, xs),
+            Cmd::BilinearBwd { x, dy, geom, ys, xs } => self.bilinear_bwd(x, dy, geom, ys, xs),
             Cmd::AvgPool2dBwd { dy, geom } => self.avg_pool2d_bwd(dy, geom),
             Cmd::BatchNorm {
                 args,
@@ -2158,11 +2078,7 @@ impl Worker {
                 momentum,
                 eps,
             } => self.batch_norm(args, geom, training, momentum, eps),
-            Cmd::BatchNormBwd {
-                args,
-                geom,
-                training,
-            } => self.batch_norm_bwd(args, geom, training),
+            Cmd::BatchNormBwd { args, geom, training } => self.batch_norm_bwd(args, geom, training),
             Cmd::Concat {
                 xs,
                 outer,
@@ -2226,20 +2142,9 @@ impl Worker {
             Cmd::Vres { v, v0, lam } => self.vres(v, v0, lam, None),
             Cmd::VresBwd { v, v0, lam, gy } => self.vres(v, v0, lam, Some(gy)),
             Cmd::Gdn { x } => self.gdn(x),
-            Cmd::GdnBwd {
-                x,
-                ckpt,
-                d_o,
-                d_fin,
-            } => self.gdn_bwd(x, ckpt, d_o, d_fin),
+            Cmd::GdnBwd { x, ckpt, d_o, d_fin } => self.gdn_bwd(x, ckpt, d_o, d_fin),
             Cmd::Conv1d { x, w, geom } => self.conv1d(x, w, geom),
-            Cmd::Conv1dBwd {
-                x,
-                w,
-                gy,
-                geom,
-                part,
-            } => self.conv1d_bwd([x, w, gy], geom, part),
+            Cmd::Conv1dBwd { x, w, gy, geom, part } => self.conv1d_bwd([x, w, gy], geom, part),
             Cmd::GatedRms {
                 x,
                 z,
@@ -2324,12 +2229,7 @@ impl Worker {
                 cap,
                 kv_len,
                 window,
-            } => self.cached_attn(
-                q,
-                k,
-                v,
-                [batch, tq, heads, kv_heads, d, cap, kv_len, window],
-            ),
+            } => self.cached_attn(q, k, v, [batch, tq, heads, kv_heads, d, cap, kv_len, window]),
             Cmd::KvWrite {
                 cache,
                 src,
@@ -2339,13 +2239,7 @@ impl Worker {
                 row,
                 at,
             } => self.kv_write(cache, src, batch, tn, cap, row, at),
-            Cmd::AdamW {
-                p,
-                g,
-                m,
-                v,
-                scalars,
-            } => self.adamw(p, g, m, v, &scalars),
+            Cmd::AdamW { p, g, m, v, scalars } => self.adamw(p, g, m, v, &scalars),
             Cmd::Muon {
                 p,
                 g,
@@ -2382,22 +2276,8 @@ impl Worker {
                 gy,
                 geom,
             } => self.conv_transpose2d_bwd(op, [x, w, gy], bias, geom),
-            Cmd::LnBwd {
-                x,
-                w,
-                b,
-                gy,
-                geom,
-                eps,
-            } => self.ln_bwd([x, w, b, gy], geom, eps),
-            Cmd::ClnBwd {
-                x,
-                w,
-                b,
-                gy,
-                geom,
-                eps,
-            } => self.cln_bwd([x, w, b, gy], geom, eps),
+            Cmd::LnBwd { x, w, b, gy, geom, eps } => self.ln_bwd([x, w, b, gy], geom, eps),
+            Cmd::ClnBwd { x, w, b, gy, geom, eps } => self.cln_bwd([x, w, b, gy], geom, eps),
             Cmd::GeluErfBwd { x, gy } => self.gelu_erf_bwd(x, gy),
             Cmd::SoftmaxBwd { y, gy, rows, dim } => self.softmax_bwd(y, gy, rows, dim),
             Cmd::BcastGrad {
@@ -2465,15 +2345,13 @@ impl Worker {
             }
             #[cfg(feature = "metal")]
             if let Some(shared) = mbuf.as_any().downcast_ref::<tessl::shared_buf::SharedBuf>() {
-                let gpu = shared.to_gpu_buffer().ok_or_else(|| {
-                    metal_err("Worker::upload: SharedBuf is not backed by a pooled buffer")
-                })?;
+                let gpu = shared
+                    .to_gpu_buffer()
+                    .ok_or_else(|| metal_err("Worker::upload: SharedBuf is not backed by a pooled buffer"))?;
                 self.waits.note_upload(UploadRoute::Adopted, len);
                 return Ok(self.adopt(gpu, len));
             }
-            return Err(metal_err(
-                "Worker::upload: mapped buffer is not a tessl SharedBuf",
-            ));
+            return Err(metal_err("Worker::upload: mapped buffer is not a tessl SharedBuf"));
         }
         self.note_dispatches();
         let behind = {
@@ -2537,12 +2415,7 @@ impl Worker {
     /// source is dropped here under `catch_unwind` too. A failed allocation
     /// or map is this command's error. Either way an unfilled buffer is
     /// dropped on this thread.
-    fn upload_from(
-        &mut self,
-        n: usize,
-        dtype: ojas_core::DType,
-        mut source: SourceBox,
-    ) -> Res<Reply> {
+    fn upload_from(&mut self, n: usize, dtype: ojas_core::DType, mut source: SourceBox) -> Res<Reply> {
         let mut source = source
             .take()
             .ok_or_else(|| metal_err("upload_from: the source is missing"))?;
@@ -2560,10 +2433,7 @@ impl Worker {
                 let id = self.next_id;
                 self.next_id += 1;
                 self.bufs.insert(id, buf);
-                Ok(Reply::Sourced(SourceOutcome::Done(NewBuf {
-                    id,
-                    bytes: len,
-                })))
+                Ok(Reply::Sourced(SourceOutcome::Done(NewBuf { id, bytes: len })))
             }
             Err(outcome) => Ok(Reply::Sourced(outcome)),
         }
@@ -2604,9 +2474,7 @@ impl Worker {
                 let window = map
                     .get_mut(..n)
                     .ok_or_else(|| metal_err("upload_from: the mapping is short"))?;
-                catch_unwind(AssertUnwindSafe(|| {
-                    ojas_core::fill_half(source, dtype, window)
-                }))
+                catch_unwind(AssertUnwindSafe(|| ojas_core::fill_half(source, dtype, window)))
             }
         };
         Ok(match written {
@@ -2670,11 +2538,7 @@ impl Worker {
     /// [`Self::lend`]'s work. The fold stays in `slot` until it is handed back
     /// in [`LendOutcome::Done`], so every other path leaves it for `lend` to
     /// drop.
-    fn lend_windows(
-        &mut self,
-        args: Vec<LendArg>,
-        slot: &mut Option<Box<dyn ojas_core::HostFold>>,
-    ) -> Res<Reply> {
+    fn lend_windows(&mut self, args: Vec<LendArg>, slot: &mut Option<Box<dyn ojas_core::HostFold>>) -> Res<Reply> {
         let mut windows = Vec::new();
         windows
             .try_reserve_exact(args.len())
@@ -2702,9 +2566,7 @@ impl Worker {
         }
         self.settle(Scan::All, Wait::Lend)?;
         self.report()?;
-        let fold = slot
-            .as_mut()
-            .ok_or_else(|| metal_err("lend: the fold is missing"))?;
+        let fold = slot.as_mut().ok_or_else(|| metal_err("lend: the fold is missing"))?;
         for (index, (buf, range, dtype)) in windows.into_iter().enumerate() {
             use ojas_core::{DType as D, HostSlice as S};
             let folded = match dtype {
@@ -2734,9 +2596,7 @@ impl Worker {
                 Err(payload) => return Ok(Reply::Lent(LendOutcome::Panicked(payload))),
             }
         }
-        let fold = slot
-            .take()
-            .ok_or_else(|| metal_err("lend: the fold is missing"))?;
+        let fold = slot.take().ok_or_else(|| metal_err("lend: the fold is missing"))?;
         Ok(Reply::Lent(LendOutcome::Done(FoldBox::new(fold))))
     }
 
@@ -2745,14 +2605,7 @@ impl Worker {
     /// so it needs no check of its own. The row-copy and transpose kernels
     /// test each word they read for the finite check; the generic kernel has
     /// a scan dispatch before it, as it always had.
-    fn permute(
-        &mut self,
-        x: Arg,
-        rank: u32,
-        oshape: &[u32],
-        istride: &[u32],
-        generic: bool,
-    ) -> Res<Reply> {
+    fn permute(&mut self, x: Arg, rank: u32, oshape: &[u32], istride: &[u32], generic: bool) -> Res<Reply> {
         const OP: &str = "permute";
         let xv = self.view(x)?;
         let y = self.fresh(xv.n)?;
@@ -2774,15 +2627,7 @@ impl Worker {
 
     /// A permute into `y` for a caller that has scanned `xv` itself: the
     /// kernel [`permute::plan`] picks, flagging nothing.
-    fn permute_into(
-        &self,
-        xv: &V,
-        y: &V,
-        rank: u32,
-        oshape: &[u32],
-        istride: &[u32],
-        st: &St,
-    ) -> Res<()> {
+    fn permute_into(&self, xv: &V, y: &V, rank: u32, oshape: &[u32], istride: &[u32], st: &St) -> Res<()> {
         let plan = permute::plan(rank as usize, oshape, istride, xv.off, y.off);
         self.permute_planned(xv, y, rank, oshape, istride, plan, (st, PERMUTE_NO_CHECK))
     }
@@ -2844,32 +2689,24 @@ impl Worker {
                 col_stride,
                 outer,
             } => {
-                let (row_tiles, col_tiles) =
-                    (rows.div_ceil(permute::TILE), cols.div_ceil(permute::TILE));
+                let (row_tiles, col_tiles) = (rows.div_ceil(permute::TILE), cols.div_ceil(permute::TILE));
                 let groups = permute::transpose_groups(rows, cols, outer.count());
-                let groups = u32::try_from(groups)
-                    .map_err(|_| metal_err("permute: transpose grid overflows"))?;
+                let groups = u32::try_from(groups).map_err(|_| metal_err("permute: transpose grid overflows"))?;
                 let (shape_bytes, stride_bytes) = (words(&outer.extent), words(&outer.stride));
-                self.ktg(
-                    "ojas_permute_tile",
-                    groups as usize,
-                    1,
-                    PERMUTE_TILE_THREADS,
-                    |b| {
-                        bind(b, xv, 0);
-                        bind(b, y, 1);
-                        set_u32(b, rows, 2);
-                        set_u32(b, cols, 3);
-                        set_u32(b, col_stride, 4);
-                        set_u32(b, col_tiles, 5);
-                        set_u32(b, outer.len as u32, 6);
-                        b.bind_bytes(&shape_bytes, 7);
-                        b.bind_bytes(&stride_bytes, 8);
-                        bind_st(b, st, 9);
-                        set_u32(b, word, 10);
-                        set_u32(b, row_tiles, 11);
-                    },
-                )
+                self.ktg("ojas_permute_tile", groups as usize, 1, PERMUTE_TILE_THREADS, |b| {
+                    bind(b, xv, 0);
+                    bind(b, y, 1);
+                    set_u32(b, rows, 2);
+                    set_u32(b, cols, 3);
+                    set_u32(b, col_stride, 4);
+                    set_u32(b, col_tiles, 5);
+                    set_u32(b, outer.len as u32, 6);
+                    b.bind_bytes(&shape_bytes, 7);
+                    b.bind_bytes(&stride_bytes, 8);
+                    bind_st(b, st, 9);
+                    set_u32(b, word, 10);
+                    set_u32(b, row_tiles, 11);
+                })
             }
         }
     }
@@ -2962,14 +2799,7 @@ impl Worker {
     /// wait): row `v` sums its tokens' gradient rows in ascending token
     /// order, as the CPU reference adds them; a row with no token is 0.
     /// The table is only scanned (a `half` one on its bits).
-    fn embed_bwd(
-        &mut self,
-        table: Arg,
-        half: bool,
-        grad: Arg,
-        rows: &EmbedRows,
-        dim: u32,
-    ) -> Res<Reply> {
+    fn embed_bwd(&mut self, table: Arg, half: bool, grad: Arg, rows: &EmbedRows, dim: u32) -> Res<Reply> {
         const OP: &str = "embedding_backward";
         let g = self.view(grad)?;
         let v = rows.counts.len();
@@ -3014,9 +2844,7 @@ impl Worker {
             // A caller that still asks maps to the f32 operand lane only so
             // the match stays total; `gemm_nn` / `gemm_nt` / `gemm_tn` do
             // not reach here for it.
-            Lane::Bf16 | Lane::ExactF32 | Lane::Bf16Accum | Lane::FixedOrder => {
-                GemmOperands::ExactF32
-            }
+            Lane::Bf16 | Lane::ExactF32 | Lane::Bf16Accum | Lane::FixedOrder => GemmOperands::ExactF32,
         }
     }
 
@@ -3064,141 +2892,88 @@ impl Worker {
         let (m_u, n_u, k_u) = (u32_of(m)?, u32_of(n)?, u32_of(k)?);
         let mode_flags = mode | if bias.is_some() { 4 } else { 0 };
         let bias_buf = bias.unwrap_or(c);
-        self.k2("ojas_gemm_bf16_accum", n, m, |bd| {
-            bind(bd, a, 0);
-            bind(bd, b, 1);
-            bind(bd, bias_buf, 2);
-            bind(bd, c, 3);
-            set_u32(bd, m_u, 4);
-            set_u32(bd, n_u, 5);
-            set_u32(bd, k_u, 6);
-            set_u32(bd, mode_flags, 7);
-        })
+        self.ktg(
+            "ojas_gemm_bf16_accum",
+            n.div_ceil(BF16_GEMM_TILE),
+            m.div_ceil(BF16_GEMM_TILE),
+            BF16_GEMM_TILE * BF16_GEMM_TILE,
+            |bd| {
+                bind(bd, a, 0);
+                bind(bd, b, 1);
+                bind(bd, bias_buf, 2);
+                bind(bd, c, 3);
+                set_u32(bd, m_u, 4);
+                set_u32(bd, n_u, 5);
+                set_u32(bd, k_u, 6);
+                set_u32(bd, mode_flags, 7);
+            },
+        )
     }
 
     /// `C [m, n] = A [m, k] @ B [n, k]^T`.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn gemm_nt(
-        &self,
-        lane: Lane,
-        a: &V,
-        b: &V,
-        c: &V,
-        m: usize,
-        k: usize,
-        n: usize,
-    ) -> Res<()> {
+    pub(super) fn gemm_nt(&self, lane: Lane, a: &V, b: &V, c: &V, m: usize, k: usize, n: usize) -> Res<()> {
         if lane == Lane::FixedOrder {
             // No empty-shape early return: tessl's fixed-order entry runs the
             // same `validate_gemm` as the exact-f32 lane, so both lanes refuse
             // the same calls (an empty dimension, a buffer smaller than its
             // shape).
             return self.fixed_order("matmul_fixed_order_nt_f32", || {
-                tessl::gemm::gemm_fixed_order_nt(
-                    &self.mat(a, m, k)?,
-                    &self.mat(b, n, k)?,
-                    &self.tt(c, &[m, n])?,
-                )
-                .map_err(metal_err)
+                tessl::gemm::gemm_fixed_order_nt(&self.mat(a, m, k)?, &self.mat(b, n, k)?, &self.tt(c, &[m, n])?)
+                    .map_err(metal_err)
             });
         }
         if lane == Lane::Bf16Accum || self.bf16_accum() {
             return self.gemm_bf16_accum(a, b, None, c, m, n, k, 2);
         }
         self.gemm_lane(lane)
-            .nt(
-                &self.mat(a, m, k)?,
-                &self.mat(b, n, k)?,
-                &self.tt(c, &[m, n])?,
-            )
+            .nt(&self.mat(a, m, k)?, &self.mat(b, n, k)?, &self.tt(c, &[m, n])?)
             .map_err(metal_err)
     }
 
     /// `C [m, n] = A [m, k] @ B [k, n]`.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn gemm_nn(
-        &self,
-        lane: Lane,
-        a: &V,
-        b: &V,
-        c: &V,
-        m: usize,
-        k: usize,
-        n: usize,
-    ) -> Res<()> {
+    pub(super) fn gemm_nn(&self, lane: Lane, a: &V, b: &V, c: &V, m: usize, k: usize, n: usize) -> Res<()> {
         if lane == Lane::FixedOrder {
             // No empty-shape early return: tessl's fixed-order entry runs the
             // same `validate_gemm` as the exact-f32 lane, so both lanes refuse
             // the same calls (an empty dimension, a buffer smaller than its
             // shape).
             return self.fixed_order("matmul_fixed_order_nn_f32", || {
-                tessl::gemm::gemm_fixed_order_nn(
-                    &self.mat(a, m, k)?,
-                    &self.mat(b, k, n)?,
-                    &self.tt(c, &[m, n])?,
-                )
-                .map_err(metal_err)
+                tessl::gemm::gemm_fixed_order_nn(&self.mat(a, m, k)?, &self.mat(b, k, n)?, &self.tt(c, &[m, n])?)
+                    .map_err(metal_err)
             });
         }
         if lane == Lane::Bf16Accum || self.bf16_accum() {
             return self.gemm_bf16_accum(a, b, None, c, m, n, k, 0);
         }
         self.gemm_lane(lane)
-            .nn(
-                &self.mat(a, m, k)?,
-                &self.mat(b, k, n)?,
-                &self.tt(c, &[m, n])?,
-            )
+            .nn(&self.mat(a, m, k)?, &self.mat(b, k, n)?, &self.tt(c, &[m, n])?)
             .map_err(metal_err)
     }
 
     /// `C [m, n] = A [k, m]^T @ B [k, n]`.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn gemm_tn(
-        &self,
-        lane: Lane,
-        a: &V,
-        b: &V,
-        c: &V,
-        m: usize,
-        k: usize,
-        n: usize,
-    ) -> Res<()> {
+    pub(super) fn gemm_tn(&self, lane: Lane, a: &V, b: &V, c: &V, m: usize, k: usize, n: usize) -> Res<()> {
         if lane == Lane::FixedOrder {
             // No empty-shape early return: tessl's fixed-order entry runs the
             // same `validate_gemm` as the exact-f32 lane, so both lanes refuse
             // the same calls (an empty dimension, a buffer smaller than its
             // shape).
             return self.fixed_order("matmul_fixed_order_tn_f32", || {
-                tessl::gemm::gemm_fixed_order_tn(
-                    &self.mat(a, k, m)?,
-                    &self.mat(b, k, n)?,
-                    &self.tt(c, &[m, n])?,
-                )
-                .map_err(metal_err)
+                tessl::gemm::gemm_fixed_order_tn(&self.mat(a, k, m)?, &self.mat(b, k, n)?, &self.tt(c, &[m, n])?)
+                    .map_err(metal_err)
             });
         }
         if lane == Lane::Bf16Accum || self.bf16_accum() {
             return self.gemm_bf16_accum(a, b, None, c, m, n, k, 1);
         }
         self.gemm_lane(lane)
-            .tn(
-                &self.mat(a, k, m)?,
-                &self.mat(b, k, n)?,
-                &self.tt(c, &[m, n])?,
-            )
+            .tn(&self.mat(a, k, m)?, &self.mat(b, k, n)?, &self.tt(c, &[m, n])?)
             .map_err(metal_err)
     }
 
-    fn linear(
-        &mut self,
-        x: Arg,
-        w: Arg,
-        rows: usize,
-        kin: usize,
-        nout: usize,
-        lane: Lane,
-    ) -> Res<Reply> {
+    fn linear(&mut self, x: Arg, w: Arg, rows: usize, kin: usize, nout: usize, lane: Lane) -> Res<Reply> {
         const OP: &str = "linear_forward";
         let xv = self.view(x)?;
         let wv = self.view(w)?;
@@ -3237,13 +3012,19 @@ impl Worker {
             let a = self.mat(&xv, rows, kin)?;
             let b = self.mat(&wv, nout, kin)?;
             let c = self.tt(&y, &[rows, nout])?;
-            let bias_t = self.tt(&bv, &[nout])?;
+            let bias_t = self.aligned_vec(&bv, nout)?;
             tessl::gemm::gemm_nt_bf16_bias(&a, &b, &c, &bias_t, false).map_err(metal_err)?;
+        } else if lane == Lane::ExactF32 && self.rt.has_tensorops() {
+            let a = self.mat(&xv, rows, kin)?;
+            let b = self.mat(&wv, nout, kin)?;
+            let c = self.tt(&y, &[rows, nout])?;
+            let bias_t = self.aligned_vec(&bv, nout)?;
+            tessl::gemm::gemm_nt_f32_bias(&a, &b, &c, &bias_t).map_err(metal_err)?;
         } else {
-            // f32: the exact-f32 GEMM, then the bias added in place by a pass
-            // that checks each sum (`ojas_bias_rows`), so no output scan and
-            // no second buffer. Bit for bit `linear_forward` followed by
-            // `broadcast_add_forward`.
+            // FixedOrder or non-TensorOps f32: run the GEMM, then add bias in
+            // place (`ojas_bias_rows`), which checks each sum so no output scan
+            // and no second buffer are needed. Bit for bit `linear_forward`
+            // followed by `broadcast_add_forward`.
             self.gemm_nt(lane, &xv, &wv, &y, rows, kin, nout)?;
             let (r, c) = (u32_of(rows)?, u32_of(nout)?);
             self.k2("ojas_bias_rows", nout, rows, |b| {
@@ -3564,9 +3345,7 @@ impl Worker {
         let q_n = g.bh as usize * plane;
         let kv_n = (g.bh / g.rep) as usize * plane;
         let rows_n = g.bh as usize * g.t as usize;
-        let fits = q.iter().all(|v| v.n == q_n)
-            && kv.iter().all(|v| v.n == kv_n)
-            && rows.iter().all(|v| v.n == rows_n);
+        let fits = q.iter().all(|v| v.n == q_n) && kv.iter().all(|v| v.n == kv_n) && rows.iter().all(|v| v.n == rows_n);
         if !fits {
             return Err(metal_err(format!(
                 "{op}: buffers do not hold {} query and {} kv planes of [{}, {}]",
@@ -3674,9 +3453,7 @@ impl Worker {
         let planes = g.bh as usize;
         let q_n = planes * q_len * d;
         let kv_n = (planes / g.rep as usize) * kv_len * d;
-        let bias_n = g
-            .bias
-            .map(|[b, h, t]| b as usize * h as usize * t as usize * kv_len);
+        let bias_n = g.bias.map(|[b, h, t]| b as usize * h as usize * t as usize * kv_len);
         let batches = planes / g.heads as usize;
         let fits = qv.n == q_n
             && kv.n == kv_n
@@ -3707,19 +3484,20 @@ impl Worker {
             )));
         }
         // The flash kernel runs the same call split-K or scalar would, but only
-        // where the TensorOps body covers it: head dim 32, non-causal, no
-        // window, bias or key lengths, and planes the matrix-unit views address.
+        // where the TensorOps body covers it: a head dim in
+        // `FLASH_CROSS_HEAD_DIMS` (the dispatcher's own list), non-causal, no
+        // window or key lengths, and planes the matrix-unit views address.
         if g.flash {
             if tiled
                 || g.causal
                 || g.window != 0
                 || extra.scalar_only()
-                || !matches!(g.d, 32 | 64 | 128 | 256)
+                || !crate::backend::FLASH_CROSS_HEAD_DIMS.contains(&g.d)
                 || g.has_lens
                 || g.kv_len == 0
             {
                 return Err(metal_err(format!(
-                    "{op}: the flash kernel runs non-causal head dims 32, 64, 128, 256 with no window or key lengths, not causal {} window {} d {} bias {} lens {} splits {}",
+                    "{op}: the flash kernel runs non-causal head dims 16, 32, 64, 128, 256 with no window or key lengths, not causal {} window {} d {} bias {} lens {} splits {}",
                     g.causal,
                     g.window,
                     g.d,
@@ -3784,13 +3562,22 @@ impl Worker {
                 })?;
             }
         } else if let (true, Some(part)) = (qv.n > 0, part.as_ref()) {
-            let flags =
-                (u32::from(g.bias.is_some()) << 1) | (u32::from(g.has_lens) << 2) | bf16_flag;
+            let flags = (u32::from(g.bias.is_some()) << 1) | (u32::from(g.has_lens) << 2);
             let [bias_b, bias_h, bias_q] = g.bias.unwrap_or([1, 1, 1]);
             let (bias_buf, lens_buf) = (bv.as_ref().unwrap_or(&qv), lv.as_ref().unwrap_or(&qv));
             let rows = u32_of(planes * q_len)?;
+            let part_kernel = if self.bf16_accum() {
+                format!("ojas_xattn_part_d{}_bf16", g.d)
+            } else {
+                format!("ojas_xattn_part_d{}", g.d)
+            };
+            let combine_kernel = if self.bf16_accum() {
+                format!("ojas_xattn_combine_d{}_bf16", g.d)
+            } else {
+                format!("ojas_xattn_combine_d{}", g.d)
+            };
             self.ktg(
-                &format!("ojas_xattn_part_d{}", g.d),
+                &part_kernel,
                 q_len.div_ceil(XA_ROWS),
                 planes * g.splits as usize,
                 XA_ROWS,
@@ -3816,18 +3603,13 @@ impl Worker {
                     set_f32(b, scale, 18);
                 },
             )?;
-            let splits_flag = g.splits | if self.bf16_accum() { 0x8000_0000 } else { 0 };
-            self.k1(
-                &format!("ojas_xattn_combine_d{}", g.d),
-                rows as usize,
-                |b| {
-                    bind(b, part, 0);
-                    bind(b, &o, 1);
-                    bind(b, &lse, 2);
-                    set_u32(b, rows, 3);
-                    set_u32(b, splits_flag, 4);
-                },
-            )?;
+            self.k1(&combine_kernel, rows as usize, |b| {
+                bind(b, part, 0);
+                bind(b, &o, 1);
+                bind(b, &lse, 2);
+                set_u32(b, rows, 3);
+                set_u32(b, g.splits, 4);
+            })?;
         } else if qv.n > 0 {
             let flags = u32::from(g.causal)
                 | (u32::from(g.bias.is_some()) << 1)
@@ -3881,14 +3663,7 @@ impl Worker {
     /// and the output after, all under `op`; the im2col matrix and the
     /// product hold only scanned finite values or their finite sums, and the
     /// output scan catches an overflow.
-    fn conv2d(
-        &mut self,
-        op: &'static str,
-        [x, w]: [Arg; 2],
-        bias: Option<Arg>,
-        g: ConvGeom,
-        lane: Lane,
-    ) -> Res<Reply> {
+    fn conv2d(&mut self, op: &'static str, [x, w]: [Arg; 2], bias: Option<Arg>, g: ConvGeom, lane: Lane) -> Res<Reply> {
         let xv = self.view(x)?;
         let wv = self.view(w)?;
         let bv = bias.map(|a| self.view(a)).transpose()?;
@@ -3906,9 +3681,7 @@ impl Worker {
             .checked_mul(width)
             .ok_or_else(|| metal_err(format!("{op}: im2col extent overflows")))?;
         let out_c = g.o as usize;
-        if xv.n != big(&[g.batch, g.c, g.h, g.w])?
-            || wv.n != out_c * width
-            || bv.as_ref().is_some_and(|b| b.n != out_c)
+        if xv.n != big(&[g.batch, g.c, g.h, g.w])? || wv.n != out_c * width || bv.as_ref().is_some_and(|b| b.n != out_c)
         {
             return Err(metal_err(format!(
                 "{op}: buffers do not hold a [{}, {}, {}, {}] input, a [{}, {}, {kh}, {kw}] weight and the bias asked for",
@@ -3989,12 +3762,8 @@ impl Worker {
         let w_shape = [o, c, us(kh), us(kw)];
         let y_shape = [b, o, us(g.oh), us(g.ow)];
         let numel = |s: &[usize]| s.iter().try_fold(1usize, |acc, &d| acc.checked_mul(d));
-        let out_n = numel(&y_shape)
-            .ok_or_else(|| metal_err(format!("{op}: convolution extent overflows")))?;
-        if Some(xv.n) != numel(&x_shape)
-            || Some(wv.n) != numel(&w_shape)
-            || bv.as_ref().is_some_and(|b| b.n != o)
-        {
+        let out_n = numel(&y_shape).ok_or_else(|| metal_err(format!("{op}: convolution extent overflows")))?;
+        if Some(xv.n) != numel(&x_shape) || Some(wv.n) != numel(&w_shape) || bv.as_ref().is_some_and(|b| b.n != o) {
             return Err(metal_err(format!(
                 "{op}: buffers do not hold a {x_shape:?} input, a {w_shape:?} weight and the bias asked for"
             )));
@@ -4046,10 +3815,7 @@ impl Worker {
         let (batch, c, o) = (g.batch as usize, g.c as usize, g.o as usize);
         let pixels = big(&[g.oh, g.ow])?;
         let out_n = big(&[g.batch, g.o, g.oh, g.ow])?;
-        if xv.n != big(&[g.batch, g.c, g.h, g.w])?
-            || wv.n != o * c
-            || bv.as_ref().is_some_and(|b| b.n != o)
-        {
+        if xv.n != big(&[g.batch, g.c, g.h, g.w])? || wv.n != o * c || bv.as_ref().is_some_and(|b| b.n != o) {
             return Err(metal_err(format!(
                 "{op}: buffers do not hold a [{}, {}, {}, {}] input, a [{}, {}, 1, 1] weight and the bias asked for",
                 g.batch, g.c, g.h, g.w, g.o, g.c
@@ -4102,8 +3868,7 @@ impl Worker {
         if let Some(b) = bv.as_ref() {
             // y [batch, o, pixels] + bias [1, o, 1]; each thread reads and
             // writes its own element, so the add is safe in place.
-            let words =
-                |v: [u32; 3]| -> Vec<u8> { v.iter().flat_map(|w| w.to_ne_bytes()).collect() };
+            let words = |v: [u32; 3]| -> Vec<u8> { v.iter().flat_map(|w| w.to_ne_bytes()).collect() };
             let image = u32_of(o * pixels)?;
             let (shape, y_stride, bias_stride) = (
                 words([g.batch, g.o, u32_of(pixels)?]),
@@ -4131,13 +3896,7 @@ impl Worker {
     /// A depthwise convolution on `ojas_dwconv`, one thread per output
     /// element. The operands are scanned here and the output after, all
     /// under `op`.
-    fn depthwise_conv2d(
-        &mut self,
-        op: &'static str,
-        [x, w]: [Arg; 2],
-        bias: Option<Arg>,
-        g: ConvGeom,
-    ) -> Res<Reply> {
+    fn depthwise_conv2d(&mut self, op: &'static str, [x, w]: [Arg; 2], bias: Option<Arg>, g: ConvGeom) -> Res<Reply> {
         let xv = self.view(x)?;
         let wv = self.view(w)?;
         let bv = bias.map(|a| self.view(a)).transpose()?;
@@ -4238,60 +3997,42 @@ impl Worker {
         self.check_operand(&st, b, &bv, ST_IN)?;
         let (width, chunks, chunk_len) = (g.width, g.chunks, g.chunk_len);
         let bf16 = u32::from(self.bf16_accum());
-        self.ktg(
-            "ojas_gn_sum",
-            chunks as usize,
-            g.rows as usize,
-            GN_THREADS,
-            |bd| {
-                bind(bd, &xv, 0);
-                bind(bd, &sums, 1);
-                set_u32(bd, width, 2);
-                set_u32(bd, chunks, 3);
-                set_u32(bd, chunk_len, 4);
-                set_u32(bd, bf16, 5);
-            },
-        )?;
-        self.ktg(
-            "ojas_gn_sq",
-            chunks as usize,
-            g.rows as usize,
-            GN_THREADS,
-            |bd| {
-                bind(bd, &xv, 0);
-                bind(bd, &sums, 1);
-                bind(bd, &devs, 2);
-                bind(bd, &squares, 3);
-                set_u32(bd, width, 4);
-                set_u32(bd, chunks, 5);
-                set_u32(bd, chunk_len, 6);
-                set_u32(bd, bf16, 7);
-            },
-        )?;
-        self.ktg(
-            "ojas_gn_apply",
-            chunks as usize,
-            g.rows as usize,
-            GN_THREADS,
-            |bd| {
-                bind(bd, &xv, 0);
-                bind(bd, &wv, 1);
-                bind(bd, &bv, 2);
-                bind(bd, &sums, 3);
-                bind(bd, &devs, 4);
-                bind(bd, &squares, 5);
-                bind(bd, &y, 6);
-                bind_st(bd, &st, 7);
-                set_u32(bd, width, 8);
-                set_u32(bd, chunks, 9);
-                set_u32(bd, chunk_len, 10);
-                set_u32(bd, g.spatial, 11);
-                set_u32(bd, g.per_group, 12);
-                set_u32(bd, g.groups, 13);
-                set_f32(bd, eps, 14);
-                set_u32(bd, bf16, 15);
-            },
-        )?;
+        self.ktg("ojas_gn_sum", chunks as usize, g.rows as usize, GN_THREADS, |bd| {
+            bind(bd, &xv, 0);
+            bind(bd, &sums, 1);
+            set_u32(bd, width, 2);
+            set_u32(bd, chunks, 3);
+            set_u32(bd, chunk_len, 4);
+            set_u32(bd, bf16, 5);
+        })?;
+        self.ktg("ojas_gn_sq", chunks as usize, g.rows as usize, GN_THREADS, |bd| {
+            bind(bd, &xv, 0);
+            bind(bd, &sums, 1);
+            bind(bd, &devs, 2);
+            bind(bd, &squares, 3);
+            set_u32(bd, width, 4);
+            set_u32(bd, chunks, 5);
+            set_u32(bd, chunk_len, 6);
+            set_u32(bd, bf16, 7);
+        })?;
+        self.ktg("ojas_gn_apply", chunks as usize, g.rows as usize, GN_THREADS, |bd| {
+            bind(bd, &xv, 0);
+            bind(bd, &wv, 1);
+            bind(bd, &bv, 2);
+            bind(bd, &sums, 3);
+            bind(bd, &devs, 4);
+            bind(bd, &squares, 5);
+            bind(bd, &y, 6);
+            bind_st(bd, &st, 7);
+            set_u32(bd, width, 8);
+            set_u32(bd, chunks, 9);
+            set_u32(bd, chunk_len, 10);
+            set_u32(bd, g.spatial, 11);
+            set_u32(bd, g.per_group, 12);
+            set_u32(bd, g.groups, 13);
+            set_f32(bd, eps, 14);
+            set_u32(bd, bf16, 15);
+        })?;
         // `ojas_gn_apply` flags a non-finite output and a non-finite mean or
         // variance itself: no scan of `y` follows.
         Ok(self.keep(vec![y]))
@@ -4349,11 +4090,7 @@ impl Worker {
 
     /// `slice`: the whole input is scanned (the CPU refuses a non-finite value
     /// wherever it sits), then `ojas_slice` copies the rows.
-    fn slice(
-        &mut self,
-        [x]: [Arg; 1],
-        [outer, inner, axis_len, start, len]: [u32; 5],
-    ) -> Res<Reply> {
+    fn slice(&mut self, [x]: [Arg; 1], [outer, inner, axis_len, start, len]: [u32; 5]) -> Res<Reply> {
         const OP: &str = "slice";
         let xv = self.view(x)?;
         let row_out = len
@@ -4404,11 +4141,7 @@ impl Worker {
                 .ok_or_else(|| metal_err("fill size overflows"))?
                 .max(4),
         )?;
-        let y = V {
-            buf,
-            off: 0,
-            n: words,
-        };
+        let y = V { buf, off: 0, n: words };
         self.k1("ojas_fill_words", words, |b| {
             bind(b, &y, 0);
             set_u32(b, n, 1);
@@ -4462,13 +4195,7 @@ impl Worker {
     /// by the `[c, o kh kw]` weight, and `ojas_convt_nchw` places each
     /// product value at its output pixel and adds the bias last. Scans and
     /// faults as [`Self::conv2d`].
-    fn conv_transpose2d(
-        &mut self,
-        op: &'static str,
-        [x, w]: [Arg; 2],
-        bias: Option<Arg>,
-        g: ConvGeom,
-    ) -> Res<Reply> {
+    fn conv_transpose2d(&mut self, op: &'static str, [x, w]: [Arg; 2], bias: Option<Arg>, g: ConvGeom) -> Res<Reply> {
         let xv = self.view(x)?;
         let wv = self.view(w)?;
         let bv = bias.map(|a| self.view(a)).transpose()?;
@@ -4506,14 +4233,7 @@ impl Worker {
         }
         // NCHW -> [n, h, w, c] reads the input at (c h w, w, 1, h w).
         let (c, h, wd) = (g.c, g.h, g.w);
-        self.permute_into(
-            &xv,
-            &xp,
-            4,
-            &[g.batch, h, wd, c],
-            &[c * h * wd, wd, 1, h * wd],
-            &st,
-        )?;
+        self.permute_into(&xv, &xp, 4, &[g.batch, h, wd, c], &[c * h * wd, wd, 1, h * wd], &st)?;
         self.gemm_nn(Lane::ExactF32, &xp, &wv, &prod, rows, g.c as usize, okk)?;
         // Bound even when the kernel does not read it: every declared
         // argument is set.
@@ -4545,13 +4265,7 @@ impl Worker {
     /// nothing, so the operands and the output are checked here; the output
     /// of a non-finite input is flagged under `op`. `lens` is U32 and needs
     /// no finite check; a length past `seq` is clamped by the kernel.
-    fn encoder_attn(
-        &mut self,
-        op: &'static str,
-        args: [Arg; 3],
-        lens: Option<Arg>,
-        g: EncAttnGeom,
-    ) -> Res<Reply> {
+    fn encoder_attn(&mut self, op: &'static str, args: [Arg; 3], lens: Option<Arg>, g: EncAttnGeom) -> Res<Reply> {
         let [qv, kv, vv] = self.wholes(args)?;
         let lens_v = lens.map(|a| self.wholes([a])).transpose()?;
         let elems = |heads: u32, rows: u32| {
@@ -4742,15 +4456,7 @@ impl Worker {
     /// the sigmoid `[rows, heads]`; a saved backward reads it in place of
     /// forming `pre` and reading `bias`. `dims` is rows, d_model, heads,
     /// head_dim.
-    fn gate(
-        &mut self,
-        x: Arg,
-        w: Arg,
-        bias: Arg,
-        attn: Arg,
-        mode: GateMode,
-        dims: [u32; 4],
-    ) -> Res<Reply> {
+    fn gate(&mut self, x: Arg, w: Arg, bias: Arg, attn: Arg, mode: GateMode, dims: [u32; 4]) -> Res<Reply> {
         let [rows, din, heads, dh] = dims;
         let (gy, saved) = match mode {
             GateMode::Forward | GateMode::ForwardSaving => (None, None),
@@ -4762,12 +4468,7 @@ impl Worker {
         } else {
             "per_head_sigmoid_gate_forward"
         };
-        let (xv, wv, bv, av) = (
-            self.view(x)?,
-            self.view(w)?,
-            self.view(bias)?,
-            self.view(attn)?,
-        );
+        let (xv, wv, bv, av) = (self.view(x)?, self.view(w)?, self.view(bias)?, self.view(attn)?);
         let gv = gy.map(|g| self.view(g)).transpose()?;
         let sv = saved.map(|s| self.view(s)).transpose()?;
         let (r, di, h) = (rows as usize, din as usize, heads as usize);
@@ -4978,12 +4679,7 @@ impl Worker {
 
     /// `[B, T, H]`, `[B, T, H, 128]`, `[B, T, H, Dv]`, `[B, H, 128, Dv]`.
     fn gdn_shapes(d: &GdnTrainDims) -> ([usize; 3], [usize; 4], [usize; 4], [usize; 4]) {
-        let (b, t, h, dv) = (
-            d.batch as usize,
-            d.seq as usize,
-            d.heads as usize,
-            d.v_dim as usize,
-        );
+        let (b, t, h, dv) = (d.batch as usize, d.seq as usize, d.heads as usize, d.v_dim as usize);
         let dk = GDN_TRAIN_DK as usize;
         ([b, t, h], [b, t, h, dk], [b, t, h, dv], [b, h, dk, dv])
     }
@@ -5036,11 +4732,7 @@ impl Worker {
         }
         let (tok, key, val, state) = Self::gdn_shapes(&dims);
         let n = |s: &[usize]| s.iter().product::<usize>();
-        let (dq, dk, dv) = (
-            self.fresh(n(&key))?,
-            self.fresh(n(&key))?,
-            self.fresh(n(&val))?,
-        );
+        let (dq, dk, dv) = (self.fresh(n(&key))?, self.fresh(n(&key))?, self.fresh(n(&val))?);
         let (dg, dbeta) = (self.fresh(n(&tok))?, self.fresh(n(&tok))?);
         let ds0 = s0.as_ref().map(|_| self.fresh(n(&state))).transpose()?;
         let ws = self.gdn_workspace(dims)?;
@@ -5101,8 +4793,7 @@ impl Worker {
                 out.push(v);
             }
         }
-        out.try_into()
-            .map_err(|_| metal_err("operand count changed"))
+        out.try_into().map_err(|_| metal_err("operand count changed"))
     }
 
     /// Weight-gradient scratch of `need` values, refused unless the backend
@@ -5178,21 +4869,16 @@ impl Worker {
                 set_u32(b, g.channels, 6);
                 set_u32(b, g.width, 7);
             })?;
-            self.k2(
-                "ojas_conv1d_silu_bwd_dw",
-                dk as usize,
-                chunks as usize,
-                |b| {
-                    bind(b, &xv, 0);
-                    bind(b, &wv, 1);
-                    bind(b, &gv, 2);
-                    bind(b, &scratch, 3);
-                    set_u32(b, g.batch, 4);
-                    set_u32(b, g.seq, 5);
-                    set_u32(b, g.channels, 6);
-                    set_u32(b, g.width, 7);
-                },
-            )?;
+            self.k2("ojas_conv1d_silu_bwd_dw", dk as usize, chunks as usize, |b| {
+                bind(b, &xv, 0);
+                bind(b, &wv, 1);
+                bind(b, &gv, 2);
+                bind(b, &scratch, 3);
+                set_u32(b, g.batch, 4);
+                set_u32(b, g.seq, 5);
+                set_u32(b, g.channels, 6);
+                set_u32(b, g.width, 7);
+            })?;
             self.k1("ojas_rms_bwd_w_sum", dk as usize, |b| {
                 bind(b, &scratch, 0);
                 bind(b, &dw, 1);
@@ -5265,13 +4951,7 @@ impl Worker {
         Ok(self.keep(vec![y]))
     }
 
-    fn gated_rms_bwd(
-        &mut self,
-        args: [Arg; 4],
-        [rows, dim]: [u32; 2],
-        eps: f32,
-        part: usize,
-    ) -> Res<Reply> {
+    fn gated_rms_bwd(&mut self, args: [Arg; 4], [rows, dim]: [u32; 2], eps: f32, part: usize) -> Res<Reply> {
         const OP: &str = "gated_rms_norm_backward";
         let [xv, zv, wv, gv] = self.wholes(args)?;
         let scratch = self.part(OP, part, gated_rms_norm_bwd_part_len(rows, 1, dim))?;
@@ -5376,11 +5056,7 @@ impl Worker {
             xv.n.checked_mul(2)
                 .ok_or_else(|| metal_err("allocation size overflows"))?;
         let buf = self.alloc(bytes.next_multiple_of(4))?;
-        let y = V {
-            buf,
-            off: 0,
-            n: xv.n,
-        };
+        let y = V { buf, off: 0, n: xv.n };
         self.k1("ojas_f32_to_bf16", xv.n, |b| {
             bind(b, &xv, 0);
             bind(b, &y, 1);
@@ -5444,8 +5120,7 @@ impl Worker {
         let ojas_core::AffineGeometry {
             groups: groups_per_row,
             words: words_per_row,
-        } = ojas_core::AffineSpec::new(bits.bits(), ojas_core::AFFINE_GROUP_SIZE)?
-            .geometry(OP, rows_n, cols_n)?;
+        } = ojas_core::AffineSpec::new(bits.bits(), ojas_core::AFFINE_GROUP_SIZE)?.geometry(OP, rows_n, cols_n)?;
         let sizes = [
             (packed, 4, rows_n.checked_mul(words_per_row)),
             (scales, 2, rows_n.checked_mul(groups_per_row)),
@@ -5465,10 +5140,7 @@ impl Worker {
                 .bufs
                 .get(&a.id)
                 .ok_or_else(|| metal_err(format!("unknown device buffer {}", a.id)))?;
-            if want
-                .checked_mul(elem)
-                .is_none_or(|bytes| bytes > buf.nbytes())
-            {
+            if want.checked_mul(elem).is_none_or(|bytes| bytes > buf.nbytes()) {
                 return Err(metal_err(format!(
                     "{OP}: device buffer {} of {} bytes is shorter than its {want} elements",
                     a.id,
@@ -5536,18 +5208,11 @@ impl Worker {
                 from: Some(packed.id),
             },
         );
-        Ok(Reply::Bufs(vec![NewBuf {
-            id,
-            bytes: out_bytes,
-        }]))
+        Ok(Reply::Bufs(vec![NewBuf { id, bytes: out_bytes }]))
     }
 
     fn silu(&mut self, x: Arg, gy: Option<Arg>) -> Res<Reply> {
-        let op = if gy.is_some() {
-            "silu_backward"
-        } else {
-            "silu_forward"
-        };
+        let op = if gy.is_some() { "silu_backward" } else { "silu_forward" };
         let xv = self.view(x)?;
         let gv = gy.map(|g| self.view(g)).transpose()?;
         let n = u32_of(xv.n)?;
@@ -5678,11 +5343,7 @@ impl Worker {
     }
 
     fn mul(&mut self, a: Arg, b_arg: Arg, gy: Option<Arg>) -> Res<Reply> {
-        let op = if gy.is_some() {
-            "mul_backward"
-        } else {
-            "mul_forward"
-        };
+        let op = if gy.is_some() { "mul_backward" } else { "mul_forward" };
         let (av, bv) = (self.view(a)?, self.view(b_arg)?);
         let gv = gy.map(|g| self.view(g)).transpose()?;
         let n = u32_of(av.n)?;
@@ -5753,8 +5414,7 @@ impl Worker {
                 set_f32(b, eps, 6);
             })?;
         } else {
-            tessl::bert::layer_norm(&self.rt, &xv.buf, &wv.buf, &bv.buf, &y.buf, rows, dim, eps)
-                .map_err(metal_err)?;
+            tessl::bert::layer_norm(&self.rt, &xv.buf, &wv.buf, &bv.buf, &y.buf, rows, dim, eps).map_err(metal_err)?;
         }
         self.check(&st, &y, ST_OUT)?;
         Ok(self.keep(vec![y]))
@@ -5942,10 +5602,7 @@ impl Worker {
     /// are this worker's scratch, charged by the caller.
     fn clip_norm(&mut self, grads: &[Arg]) -> Res<Reply> {
         const OP: &str = "clip_grad_norm";
-        let views = grads
-            .iter()
-            .map(|a| self.view(*a))
-            .collect::<Res<Vec<_>>>()?;
+        let views = grads.iter().map(|a| self.view(*a)).collect::<Res<Vec<_>>>()?;
         // The backend refused empty gradients and an empty list
         // (`clip_grad_norm_dims`), and tessl refuses an empty window, so
         // there is at least one piece: `out` is always written.
@@ -5984,10 +5641,7 @@ impl Worker {
     /// Every gradient times `scale` in place, `NORM_SLOTS` gradients per
     /// dispatch; a non-finite product is flagged by the same kernel.
     fn scale(&mut self, op: &'static str, grads: &[Arg], scale: f32) -> Res<Reply> {
-        let views = grads
-            .iter()
-            .map(|a| self.view(*a))
-            .collect::<Res<Vec<_>>>()?;
+        let views = grads.iter().map(|a| self.view(*a)).collect::<Res<Vec<_>>>()?;
         for a in grads {
             self.writable(op, *a)?;
         }
@@ -6016,14 +5670,7 @@ impl Worker {
     /// the view itself when its start is 16-byte aligned, otherwise a copy in
     /// `stage`, which the caller allocated when [`LceGeom`] said some tile
     /// would need it.
-    fn rows_operand(
-        &self,
-        m: &V,
-        row0: usize,
-        rows: usize,
-        cols: usize,
-        stage: Option<&V>,
-    ) -> Res<TT> {
+    fn rows_operand(&self, m: &V, row0: usize, rows: usize, cols: usize, stage: Option<&V>) -> Res<TT> {
         let view = sub(m, row0 * cols, rows * cols);
         if view.off.is_multiple_of(16) {
             return self.tt(&view, &[rows, cols]);
@@ -6058,15 +5705,7 @@ impl Worker {
     /// `geom.w_half` (bf16) weight is scanned on its bits, and each `[ct, d]`
     /// weight tile is widened into the stage buffer when it is used, so no
     /// f32 copy of the whole table exists.
-    fn linear_ce(
-        &mut self,
-        x: Arg,
-        w: Arg,
-        t: Arg,
-        g: LceGeom,
-        ignore: Option<u32>,
-        valid: u32,
-    ) -> Res<Reply> {
+    fn linear_ce(&mut self, x: Arg, w: Arg, t: Arg, g: LceGeom, ignore: Option<u32>, valid: u32) -> Res<Reply> {
         const OP: &str = "linear_cross_entropy_mean";
         let (xv, tv) = (self.view(x)?, self.view(t)?);
         let wv = if g.w_half {
@@ -6076,9 +5715,7 @@ impl Worker {
         };
         let (n, d, v) = (g.n, g.d, g.v);
         if xv.n != n * d || wv.n() != v * d || tv.n != n {
-            return Err(metal_err(format!(
-                "{OP}: windows do not match the dimensions"
-            )));
+            return Err(metal_err(format!("{OP}: windows do not match the dimensions")));
         }
         let vocab = u32_of(v)?;
         let (has_ignore, ignore_id) = (u32::from(ignore.is_some()), ignore.unwrap_or(0));
@@ -6091,16 +5728,8 @@ impl Worker {
         let sum = self.fresh(1)?;
         let gx_tmp = g.grads.input.then(|| self.fresh(g.rt * d)).transpose()?;
         let gw_tmp = g.grads.weight.then(|| self.fresh(g.ct * d)).transpose()?;
-        let stage_x = if g.stage_x {
-            Some(self.fresh(g.rt * d)?)
-        } else {
-            None
-        };
-        let stage_w = if g.stage_w {
-            Some(self.fresh(g.ct * d)?)
-        } else {
-            None
-        };
+        let stage_x = if g.stage_x { Some(self.fresh(g.rt * d)?) } else { None };
+        let stage_w = if g.stage_w { Some(self.fresh(g.ct * d)?) } else { None };
         let st = self.status(OP)?;
         self.check(&st, &xv, ST_IN)?;
         match &wv {
@@ -6127,9 +5756,7 @@ impl Worker {
                         // vocabulary tile the first widening serves every
                         // row tile and both passes.
                         LceWeight::Half(wh) => {
-                            let stage = stage_w
-                                .as_ref()
-                                .ok_or_else(|| metal_err("unstaged bf16 weight tile"))?;
+                            let stage = stage_w.as_ref().ok_or_else(|| metal_err("unstaged bf16 weight tile"))?;
                             let dst = sub(stage, 0, cc * d);
                             if !one_col_tile || (pass == 0 && row0 == 0) {
                                 self.widen_into(wh, col0 * d, &dst)?;
@@ -6146,9 +5773,7 @@ impl Worker {
                         if self.bf16_accum() {
                             self.gemm_nt(Lane::Bf16Accum, &x_v, &w_v, &tile_v, rr, d, cc)?;
                         } else {
-                            GemmOperands::ExactF32
-                                .nt(&x_t, &w_t, &tile_t)
-                                .map_err(metal_err)?;
+                            GemmOperands::ExactF32.nt(&x_t, &w_t, &tile_t).map_err(metal_err)?;
                         }
                     }
                     if pass == 0 {
@@ -6239,9 +5864,7 @@ impl Worker {
         const OP: &str = "cached_attention_forward";
         let [batch, tq, heads, kv_heads, d, cap, kv_len, window] = dims;
         if tq == 0 || tq > kv_len {
-            return Err(metal_err(format!(
-                "{OP}: {tq} queries over kv_len {kv_len}"
-            )));
+            return Err(metal_err(format!("{OP}: {tq} queries over kv_len {kv_len}")));
         }
         let origin = cached_attn_origin(tq, kv_len, window);
         let span = (kv_len - origin) as usize;
@@ -6295,50 +5918,31 @@ impl Worker {
             },
         )?;
         if splits > 1 {
-            self.ktg(
-                "ojas_cached_attn_merge",
-                groups,
-                batch as usize,
-                d as usize,
-                |b| {
-                    bind(b, &part, 0);
-                    bind(b, &out, 1);
-                    bind_st(b, &st, 2);
-                    set_u32(b, d, 3);
-                    set_u32(b, splits_flag, 4);
-                },
-            )?;
+            self.ktg("ojas_cached_attn_merge", groups, batch as usize, d as usize, |b| {
+                bind(b, &part, 0);
+                bind(b, &out, 1);
+                bind_st(b, &st, 2);
+                set_u32(b, d, 3);
+                set_u32(b, splits_flag, 4);
+            })?;
         }
         Ok(self.keep(vec![out]))
     }
 
     /// Check `src`, then `ojas_kv_write` copies it in only if it was finite.
     #[allow(clippy::too_many_arguments)]
-    fn kv_write(
-        &mut self,
-        cache: Arg,
-        src: Arg,
-        batch: u32,
-        tn: u32,
-        cap: u32,
-        row: u32,
-        at: u32,
-    ) -> Res<Reply> {
+    fn kv_write(&mut self, cache: Arg, src: Arg, batch: u32, tn: u32, cap: u32, row: u32, at: u32) -> Res<Reply> {
         const OP: &str = "kv_cache_write";
         self.writable(OP, cache)?;
         let (cv, sv) = (self.view(cache)?, self.view(src)?);
         let span = u32_of(tn as usize * row as usize)?;
         let cap_span = u32_of(cap as usize * row as usize)?;
         if tn > cap || cap == 0 {
-            return Err(metal_err(format!(
-                "{OP}: {tn} positions over a {cap}-slot ring"
-            )));
+            return Err(metal_err(format!("{OP}: {tn} positions over a {cap}-slot ring")));
         }
         let at_slot = at % cap;
         if sv.n != batch as usize * span as usize || cv.n != batch as usize * cap_span as usize {
-            return Err(metal_err(format!(
-                "{OP}: windows do not match the dimensions"
-            )));
+            return Err(metal_err(format!("{OP}: windows do not match the dimensions")));
         }
         let n = u32_of(sv.n)?;
         let st = self.status(OP)?;
@@ -6384,11 +5988,7 @@ impl Worker {
                 set_u32(b, n_flag, 3);
             })?;
         }
-        Ok(if in_place {
-            Reply::Done
-        } else {
-            self.keep(vec![target])
-        })
+        Ok(if in_place { Reply::Done } else { self.keep(vec![target]) })
     }
 
     /// `ojas_adamw_check` decides the whole step (inputs and every new p, m,
@@ -6449,11 +6049,7 @@ impl Worker {
         let (pv, gv, mv) = (self.view(p)?, self.view(g)?, self.view(m)?);
         let n = pv.n;
         let transposed = rows > cols;
-        let (r, c) = if transposed {
-            (cols, rows)
-        } else {
-            (rows, cols)
-        };
+        let (r, c) = if transposed { (cols, rows) } else { (rows, cols) };
         let st = self.status(OP)?;
         for x in [&pv, &gv, &mv] {
             self.check(&st, x, ST_IN)?;
@@ -6478,8 +6074,7 @@ impl Worker {
             }
         };
         if transposed {
-            transpose_f32_into(&self.tt(&update, &[rows, cols])?, &self.tt(&x, &[r, c])?)
-                .map_err(metal_err)?;
+            transpose_f32_into(&self.tt(&update, &[rows, cols])?, &self.tt(&x, &[r, c])?).map_err(metal_err)?;
         } else {
             self.copy(&update, &x)?;
         }
@@ -6487,11 +6082,7 @@ impl Worker {
         let stats = self.fresh(3)?;
         self.reduce(&x, 1, None, &stats.buf, 0)?;
         self.reduce(&x, 2, Some((&stats.buf, 0)), &stats.buf, 1)?;
-        let denom = if bf16 {
-            "ojas_ns_denom_bf16"
-        } else {
-            "ojas_ns_denom"
-        };
+        let denom = if bf16 { "ojas_ns_denom_bf16" } else { "ojas_ns_denom" };
         self.k1(denom, 1, |b| {
             bind(b, &stats, 0);
             bind_st(b, &st, 1);
@@ -6519,11 +6110,7 @@ impl Worker {
         // Each GEMM output is rounded under bf16 before the combination
         // reads it: B = r(r(b A) + r(c r(A A))), X = r(r(a X) + r(B X)); the
         // 1.0 multiple of a bf16 value is exact.
-        let comb = if bf16 {
-            "ojas_axpby_bf16"
-        } else {
-            "ojas_axpby"
-        };
+        let comb = if bf16 { "ojas_axpby_bf16" } else { "ojas_axpby" };
         for _ in 0..5 {
             if self.bf16_accum() {
                 self.gemm_nt(Lane::Bf16Accum, &x, &x, &a, r, c, r)?;
@@ -6670,11 +6257,7 @@ mod tests {
             v_dim: 7,
         };
         let r = w.gdn_workspace(bad);
-        assert!(
-            matches!(&r, Err(OjasError::Backend { .. })),
-            "{:?}",
-            r.map(|_| ())
-        );
+        assert!(matches!(&r, Err(OjasError::Backend { .. })), "{:?}", r.map(|_| ()));
     }
 
     /// The matcher against tessl's three real allocation failures and
@@ -6683,10 +6266,7 @@ mod tests {
     fn classify_alloc_reads_tessls_failures() {
         let _lease = crate::gauge::lease();
         let rt = GpuRuntime::new().expect("Metal device");
-        let real = rt
-            .alloc_buffer(usize::MAX)
-            .map(|_| ())
-            .expect_err("past any device");
+        let real = rt.alloc_buffer(usize::MAX).map(|_| ()).expect_err("past any device");
         assert_eq!(classify_alloc(&real), AllocFailure::Limit, "{real}");
         for e in [
             "rounded buffer size exceeds device limit",
@@ -6694,10 +6274,7 @@ mod tests {
         ] {
             assert_eq!(classify_alloc(e), AllocFailure::Limit, "{e}");
         }
-        assert_eq!(
-            classify_alloc("newBuffer(4096) failed"),
-            AllocFailure::Exhausted
-        );
+        assert_eq!(classify_alloc("newBuffer(4096) failed"), AllocFailure::Exhausted);
         for e in [
             "",
             "newBuffer failed",
@@ -6822,11 +6399,7 @@ mod tests {
             (0, 1024, 16),
             (12, 0, 1),
         ] {
-            assert_eq!(
-                cached_attn_splits(rows, kv_len),
-                want,
-                "rows {rows}, kv_len {kv_len}"
-            );
+            assert_eq!(cached_attn_splits(rows, kv_len), want, "rows {rows}, kv_len {kv_len}");
         }
     }
 
@@ -6870,8 +6443,7 @@ mod tests {
     /// `(0, 100, 4)` names a `[4, 100]` weight the buffer cannot hold.
     #[test]
     fn the_fixed_order_gemm_lane_refuses_what_the_fast_lane_refuses() {
-        let mut w =
-            Worker::open(Arc::new(Waits::default()), Budget::new(8 << 30)).expect("Metal device");
+        let mut w = Worker::open(Arc::new(Waits::default()), Budget::new(8 << 30)).expect("Metal device");
         let x = upload(&mut w, &pattern(64, 1));
         let wt = upload(&mut w, &pattern(64, 2));
         let gy = upload(&mut w, &pattern(64, 3));
@@ -6980,17 +6552,10 @@ mod tests {
     /// CPU Exact's four products of `c`, each `Err` where the CPU backend
     /// refuses it (it refuses a non-finite input to `linear_backward`).
     fn cpu_exact_linear(c: &LinearCase) -> Result<[Result<Vec<f32>, String>; 4], String> {
-        let cpu = ojas_cpu::CpuBackend::new(Budget::new(1 << 30))
-            .with_numerics(ojas_core::Numerics::Exact);
+        let cpu = ojas_cpu::CpuBackend::new(Budget::new(1 << 30)).with_numerics(ojas_core::Numerics::Exact);
         let host = Budget::new(1 << 30);
-        let t = |v: &[f32], shape: &[usize]| {
-            Tensor::from_f32(v, shape, &host).map_err(|e| format!("{e:?}"))
-        };
-        let (x, w, gy) = (
-            t(&c.x, &[c.m, c.k])?,
-            t(&c.w, &[c.n, c.k])?,
-            t(&c.gy, &[c.m, c.n])?,
-        );
+        let t = |v: &[f32], shape: &[usize]| Tensor::from_f32(v, shape, &host).map_err(|e| format!("{e:?}"));
+        let (x, w, gy) = (t(&c.x, &[c.m, c.k])?, t(&c.w, &[c.n, c.k])?, t(&c.gy, &[c.m, c.n])?);
         let values = |r: Result<Tensor, OjasError>| -> Result<Vec<f32>, String> {
             r.and_then(|t| t.to_f32_vec()).map_err(|e| format!("{e:?}"))
         };
@@ -7015,14 +6580,8 @@ mod tests {
             .expect("Metal device")
             .with_numerics(ojas_core::Numerics::Exact);
         let run = || -> Result<(), OjasError> {
-            let up = |v: &[f32], shape: &[usize]| {
-                m.upload(&Tensor::from_f32(v, shape, &host).expect("host"))
-            };
-            let (x, w, gy) = (
-                up(&c.x, &[c.m, c.k])?,
-                up(&c.w, &[c.n, c.k])?,
-                up(&c.gy, &[c.m, c.n])?,
-            );
+            let up = |v: &[f32], shape: &[usize]| m.upload(&Tensor::from_f32(v, shape, &host).expect("host"));
+            let (x, w, gy) = (up(&c.x, &[c.m, c.k])?, up(&c.w, &[c.n, c.k])?, up(&c.gy, &[c.m, c.n])?);
             match product {
                 0 => m.linear_forward(&x, &w).map(drop),
                 1 => m.linear_backward_input(&x, &w, &gy).map(drop),
@@ -7122,13 +6681,8 @@ mod tests {
                 t.flushed += 1;
             } else {
                 t.unexplained += 1;
-                t.first_unexplained.get_or_insert_with(|| {
-                    format!(
-                        "idx {i}: metal {:#010x} cpu {:#010x}",
-                        m.to_bits(),
-                        c.to_bits()
-                    )
-                });
+                t.first_unexplained
+                    .get_or_insert_with(|| format!("idx {i}: metal {:#010x} cpu {:#010x}", m.to_bits(), c.to_bits()));
             }
         }
         t
@@ -7185,8 +6739,7 @@ mod tests {
             }
             v
         };
-        let mut dev =
-            Worker::open(Arc::new(Waits::default()), Budget::new(8 << 30)).expect("Metal device");
+        let mut dev = Worker::open(Arc::new(Waits::default()), Budget::new(8 << 30)).expect("Metal device");
         let mut out = Vec::new();
         // `(class, has subnormal operands, case)`. Single-term products
         // (n = 1, m = 1) put a subnormal operand alone in an output; the wider
@@ -7255,8 +6808,7 @@ mod tests {
         for (name, has_subnormals, case) in cases {
             {
                 let (m, k, n) = (case.m, case.k, case.n);
-                let cpu = cpu_exact_linear(&case)
-                    .unwrap_or_else(|e| panic!("{name} {m}x{k}x{n}: CPU tensors: {e}"));
+                let cpu = cpu_exact_linear(&case).unwrap_or_else(|e| panic!("{name} {m}x{k}x{n}: CPU tensors: {e}"));
                 let metal = metal_fixed_order_linear(&mut dev, &case)
                     .unwrap_or_else(|e| panic!("{name} {m}x{k}x{n}: device refused: {e}"));
                 let flushed: Vec<[Result<Vec<f32>, String>; 4]> = if has_subnormals {
@@ -7280,10 +6832,7 @@ mod tests {
                     let label = format!("{name:<11} {product:<22} m{m} k{k} n{n}");
                     let tally = match &cpu[p] {
                         Ok(cpu_values) => {
-                            let alts: Vec<&[f32]> = flushed
-                                .iter()
-                                .filter_map(|f| f[p].as_deref().ok())
-                                .collect();
+                            let alts: Vec<&[f32]> = flushed.iter().filter_map(|f| f[p].as_deref().ok()).collect();
                             classify(&metal[p], cpu_values, &alts)
                         }
                         // The CPU oracle refuses this product, so there are no
@@ -7370,8 +6919,7 @@ mod tests {
     }
 
     fn upload(w: &mut Worker, v: &[f32]) -> Arg {
-        let src =
-            ojas_core::Tensor::from_f32(v, &[v.len()], &ojas_core::Budget::new(1 << 30)).unwrap();
+        let src = ojas_core::Tensor::from_f32(v, &[v.len()], &ojas_core::Budget::new(1 << 30)).unwrap();
         match w.run(Cmd::Upload { src }) {
             Ok(Reply::Bufs(b)) if b.len() == 1 => Arg {
                 id: b[0].id,
@@ -7383,17 +6931,8 @@ mod tests {
     }
 
     fn read(w: &mut Worker, id: u64, n: usize) -> Vec<f32> {
-        match w.run(Cmd::Read {
-            id,
-            off: 0,
-            len: n * 4,
-        }) {
-            Ok(Reply::Bytes(b)) => b
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|c| f32::from_ne_bytes(*c))
-                .collect(),
+        match w.run(Cmd::Read { id, off: 0, len: n * 4 }) {
+            Ok(Reply::Bytes(b)) => b.as_chunks::<4>().0.iter().map(|c| f32::from_ne_bytes(*c)).collect(),
             other => panic!("read: {other:?}"),
         }
     }
@@ -7406,17 +6945,9 @@ mod tests {
         assert!(attn_plane_fits(OP, 1 << 23, 128).is_ok());
         assert!(attn_plane_fits(OP, (1 << 24) - 1, 128).is_ok());
         assert!(attn_plane_fits(OP, i32::MAX as u32, 1).is_ok());
-        for (t, d) in [
-            (1u32 << 24, 128u32),
-            (u32::MAX, 1),
-            (1 << 31, 1),
-            (u32::MAX, 128),
-        ] {
+        for (t, d) in [(1u32 << 24, 128u32), (u32::MAX, 1), (1 << 31, 1), (u32::MAX, 128)] {
             assert!(
-                matches!(
-                    attn_plane_fits(OP, t, d),
-                    Err(OjasError::Unsupported { op: OP, .. })
-                ),
+                matches!(attn_plane_fits(OP, t, d), Err(OjasError::Unsupported { op: OP, .. })),
                 "t {t} d {d}"
             );
         }
@@ -7427,10 +6958,8 @@ mod tests {
     /// parity tests' tolerance. One past the compiled width is refused.
     #[test]
     fn tiled_backward_matches_cpu_at_head_dims_up_to_256() {
-        let mut w =
-            Worker::open(Arc::new(Waits::default()), Budget::new(8 << 30)).expect("Metal device");
-        let cpu = ojas_cpu::CpuBackend::new(Budget::new(8 << 30))
-            .with_numerics(ojas_core::Numerics::Exact);
+        let mut w = Worker::open(Arc::new(Waits::default()), Budget::new(8 << 30)).expect("Metal device");
+        let cpu = ojas_cpu::CpuBackend::new(Budget::new(8 << 30)).with_numerics(ojas_core::Numerics::Exact);
         for (bh, t, d) in [
             (2usize, 67usize, 128usize),
             (1, 300, 128),
@@ -7481,11 +7010,7 @@ mod tests {
                 other => panic!("sdpa bwd d{d}: {other:?}"),
             };
             let atol = 2e-5 * (t as f32).sqrt();
-            for (buf, want, what) in [
-                (&bufs[0], &wq, "dq"),
-                (&bufs[1], &wk, "dk"),
-                (&bufs[2], &wv, "dv"),
-            ] {
+            for (buf, want, what) in [(&bufs[0], &wq, "dq"), (&bufs[1], &wk, "dk"), (&bufs[2], &wv, "dv")] {
                 let got = read(&mut w, buf.id, n);
                 let want = want.to_f32_vec().expect("cpu values");
                 for (i, (g, e)) in got.iter().zip(&want).enumerate() {
@@ -7524,10 +7049,7 @@ mod tests {
     #[test]
     fn attention_width_buckets_and_limits_agree_with_core() {
         assert_eq!(ATTN_MAX_HEAD_DIM, ojas_core::METAL_MAX_HEAD_DIM);
-        assert_eq!(
-            ATTN_MAX_GENERAL_HEAD_DIM,
-            ojas_core::METAL_MAX_GENERAL_HEAD_DIM
-        );
+        assert_eq!(ATTN_MAX_GENERAL_HEAD_DIM, ojas_core::METAL_MAX_GENERAL_HEAD_DIM);
         for (d, want) in [
             (1u32, 16u32),
             (16, 16),
@@ -7633,10 +7155,8 @@ mod tests {
     /// the parity tests' tolerance.
     #[test]
     fn forward_matches_cpu_at_head_dims_up_to_256() {
-        let mut w =
-            Worker::open(Arc::new(Waits::default()), Budget::new(8 << 30)).expect("Metal device");
-        let cpu = ojas_cpu::CpuBackend::new(Budget::new(8 << 30))
-            .with_numerics(ojas_core::Numerics::Exact);
+        let mut w = Worker::open(Arc::new(Waits::default()), Budget::new(8 << 30)).expect("Metal device");
+        let cpu = ojas_cpu::CpuBackend::new(Budget::new(8 << 30)).with_numerics(ojas_core::Numerics::Exact);
         for (bh, t, d) in [
             (2usize, 67usize, 128usize),
             (1, 300, 128),
@@ -7715,14 +7235,10 @@ mod tests {
                 let err = if i == 3 {
                     spawn_with(|| panic!("injected open panic")).expect_err("panic opener")
                 } else {
-                    spawn_with(|| Err(metal_err("injected open failure")))
-                        .expect_err("failed opener")
+                    spawn_with(|| Err(metal_err("injected open failure"))).expect_err("failed opener")
                 };
                 let msg = err.to_string();
-                assert!(
-                    msg.contains("injected") || msg.contains("panicked"),
-                    "{msg}"
-                );
+                assert!(msg.contains("injected") || msg.contains("panicked"), "{msg}");
             }
             let after = extra_threads();
             assert!(
@@ -7739,10 +7255,7 @@ mod tests {
             .expect("spawn isolated child");
         let stdout = String::from_utf8_lossy(&out.stdout);
         let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(
-            out.status.success(),
-            "refused-open child failed:\n{stdout}\n{stderr}"
-        );
+        assert!(out.status.success(), "refused-open child failed:\n{stdout}\n{stderr}");
         assert!(
             stdout.contains("1 passed") || stderr.contains("1 passed"),
             "child ran no test:\n{stdout}\n{stderr}"
@@ -7764,8 +7277,7 @@ mod adv_ws {
         assert_eq!(device_ledger_cap(0), u64::MAX);
         assert_eq!(device_ledger_cap(48 << 30), 48 << 30);
         assert_eq!(device_ledger_cap(1), 1);
-        let w = Worker::open_reporting(Arc::new(Waits::default()), Budget::new(1 << 30), |_| 0)
-            .expect("Metal device");
+        let w = Worker::open_reporting(Arc::new(Waits::default()), Budget::new(1 << 30), |_| 0).expect("Metal device");
         assert_eq!(w.book.borrow().ws_limit, None);
         w.alloc(1 << 20)
             .expect("an allocation on a device that reports no working set");

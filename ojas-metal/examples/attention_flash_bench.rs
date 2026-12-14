@@ -97,10 +97,7 @@ mod bench {
             .output()
             .expect("sysctl vm.loadavg");
         let text = String::from_utf8_lossy(&out.stdout).into_owned();
-        let v: Vec<f64> = text
-            .split_whitespace()
-            .filter_map(|t| t.parse().ok())
-            .collect();
+        let v: Vec<f64> = text.split_whitespace().filter_map(|t| t.parse().ok()).collect();
         assert!(v.len() >= 3, "unparsable vm.loadavg: {text:?}");
         [v[0], v[1], v[2]]
     }
@@ -257,12 +254,16 @@ mod bench {
 
     fn snapshot(m: &MetalBackend) -> Ran {
         Ran {
-            flash: m.kernel_dispatches("ojas_attn_fwd_d32"),
+            flash: m.kernel_dispatches("ojas_attn_fwd_d32") + m.kernel_dispatches("ojas_attn_fwd_d16"),
             scalar: m.kernel_dispatches("ojas_attn_gen_fwd"),
             part: m.kernel_dispatches("ojas_xattn_part_d32")
-                + m.kernel_dispatches("ojas_xattn_part_d16"),
+                + m.kernel_dispatches("ojas_xattn_part_d16")
+                + m.kernel_dispatches("ojas_xattn_part_d32_bf16")
+                + m.kernel_dispatches("ojas_xattn_part_d16_bf16"),
             combine: m.kernel_dispatches("ojas_xattn_combine_d32")
-                + m.kernel_dispatches("ojas_xattn_combine_d16"),
+                + m.kernel_dispatches("ojas_xattn_combine_d16")
+                + m.kernel_dispatches("ojas_xattn_combine_d32_bf16")
+                + m.kernel_dispatches("ojas_xattn_combine_d16_bf16"),
         }
     }
 
@@ -281,12 +282,7 @@ mod bench {
 
     /// Every round: each arm once, then each again; odd rounds reverse the
     /// arm order. Returns the samples per arm.
-    fn run_arms(
-        metal: &MetalBackend,
-        arms: &[Arm<'_>],
-        warmups: usize,
-        runs: usize,
-    ) -> Vec<Samples> {
+    fn run_arms(metal: &MetalBackend, arms: &[Arm<'_>], warmups: usize, runs: usize) -> Vec<Samples> {
         let count = arms.len();
         let mut out: Vec<Samples> = (0..count)
             .map(|_| Samples {
@@ -299,11 +295,7 @@ mod bench {
             #[allow(clippy::needless_range_loop)]
             for pass in 0..2 {
                 for step in 0..count {
-                    let i = if round % 2 == 0 {
-                        step
-                    } else {
-                        count - 1 - step
-                    };
+                    let i = if round % 2 == 0 { step } else { count - 1 - step };
                     metal.sync().expect("sync");
                     let start = Instant::now();
                     (arms[i].1)();
@@ -401,17 +393,14 @@ mod bench {
         let metal = MetalBackend::new(budget.clone()).expect("Metal device");
         assert!(metal.has_tensorops(), "the pad-q arm needs TensorOps");
         let cpu = CpuBackend::new(Budget::new(24 << 30)).with_numerics(Numerics::Exact);
-        let host =
-            |data: &[f32], shape: &[usize]| Tensor::from_f32(data, shape, &budget).expect("host");
+        let host = |data: &[f32], shape: &[usize]| Tensor::from_f32(data, shape, &budget).expect("host");
         let up = |t: &Tensor| metal.upload(t).expect("upload");
         let start_load = load();
         println!(
             "# load_start {:.2} {:.2} {:.2}",
             start_load[0], start_load[1], start_load[2]
         );
-        println!(
-            "row\tarm\tp10_ms\tmedian_ms\tp90_ms\tmedian_ms_A'\tgap_ms\tspread_ms\tpair\tnote"
-        );
+        println!("row\tarm\tp10_ms\tmedian_ms\tp90_ms\tmedian_ms_A'\tgap_ms\tspread_ms\tpair\tnote");
         let mut noisy_total = 0;
         let mut failed = false;
 
@@ -426,12 +415,9 @@ mod bench {
             )];
             let flops = 2.0 * cm as f64 * ck as f64 * cn as f64;
             let samples = run_arms(&metal, &arms, warmups, runs);
-            let (stats, noisy) = report(
-                "control fc1 [5184,1024]x[4736,1024]",
-                &arms,
-                &samples,
-                |ms| format!("{:.2} TFLOP/s", flops / (ms * 1e-3) / 1e12),
-            );
+            let (stats, noisy) = report("control fc1 [5184,1024]x[4736,1024]", &arms, &samples, |ms| {
+                format!("{:.2} TFLOP/s", flops / (ms * 1e-3) / 1e12)
+            });
             noisy_total += noisy;
             let tflops = flops / (stats[0].0 * 1e-3) / 1e12;
             if !(CONTROL_TFLOPS.0..=CONTROL_TFLOPS.1).contains(&tflops) {
@@ -447,11 +433,7 @@ mod bench {
         // (flash groups, tk, flash won) of every sweep row timed.
         let mut sweep_results: Vec<(u64, usize, bool)> = Vec::new();
         let sweep_rows = table.iter().filter(|r| r.sweep).count();
-        for (ri, r) in table
-            .iter()
-            .enumerate()
-            .filter(|(_, r)| r.name.contains(&only))
-        {
+        for (ri, r) in table.iter().enumerate().filter(|(_, r)| r.name.contains(&only)) {
             let (b, h, tq, tk, d) = (1usize, r.h, r.tq, r.tk, r.d);
             let seed = 10 + 7 * ri as u64;
             let qd = values(b * h * tq * d, seed, 1.0);
@@ -482,9 +464,7 @@ mod bench {
                 d == 32 && groups >= MetalBackend::flash_min_groups()
             };
             // Correctness and dispatch counts before any timing.
-            let (s2, s2_lse) = metal
-                .attention_forward_saving(&q, &k, &v, opts())
-                .expect("dispatcher");
+            let (s2, s2_lse) = metal.attention_forward_saving(&q, &k, &v, opts()).expect("dispatcher");
             let (sk, sk_lse) = metal
                 .attention_forward_saving_splitk(&q, &k, &v, opts())
                 .expect("split-K");
@@ -493,21 +473,9 @@ mod bench {
                 let t = s2.to_host(&budget).expect("host");
                 t.to_f32_vec().expect("f32")
             };
-            let skv = sk
-                .to_host(&budget)
-                .expect("host")
-                .to_f32_vec()
-                .expect("f32");
-            let s2l = s2_lse
-                .to_host(&budget)
-                .expect("host")
-                .to_f32_vec()
-                .expect("f32");
-            let skl = sk_lse
-                .to_host(&budget)
-                .expect("host")
-                .to_f32_vec()
-                .expect("f32");
+            let skv = sk.to_host(&budget).expect("host").to_f32_vec().expect("f32");
+            let s2l = s2_lse.to_host(&budget).expect("host").to_f32_vec().expect("f32");
+            let skl = sk_lse.to_host(&budget).expect("host").to_f32_vec().expect("f32");
             let (d_out, d_lse) = (max_abs(&s2v, &skv), max_abs(&s2l, &skl));
             let mut note = format!("dispatcher-vs-splitK max abs out {d_out:.2e} lse {d_lse:.2e}");
             if d_out > 1e-5 || d_lse > 1e-4 {
@@ -521,16 +489,8 @@ mod bench {
                     .attention_forward_saving_scalar(&q, &k, &v, opts())
                     .expect("scalar");
                 metal.sync().expect("sync");
-                let scv = sc
-                    .to_host(&budget)
-                    .expect("host")
-                    .to_f32_vec()
-                    .expect("f32");
-                let scl = sc_lse
-                    .to_host(&budget)
-                    .expect("host")
-                    .to_f32_vec()
-                    .expect("f32");
+                let scv = sc.to_host(&budget).expect("host").to_f32_vec().expect("f32");
+                let scl = sc_lse.to_host(&budget).expect("host").to_f32_vec().expect("f32");
                 note.push_str(&format!(
                     " vs scalar out {:.2e} lse {:.2e}",
                     max_abs(&s2v, &scv),
@@ -558,30 +518,17 @@ mod bench {
                     .attention_forward_saving_flash(&q, &k, &v, opts())
                     .expect("forced flash");
                 metal.sync().expect("sync");
-                let flv = fl
-                    .to_host(&budget)
-                    .expect("host")
-                    .to_f32_vec()
-                    .expect("f32");
-                let fll = fl_lse
-                    .to_host(&budget)
-                    .expect("host")
-                    .to_f32_vec()
-                    .expect("f32");
+                let flv = fl.to_host(&budget).expect("host").to_f32_vec().expect("f32");
+                let fll = fl_lse.to_host(&budget).expect("host").to_f32_vec().expect("f32");
                 let (fo, fl_l) = (max_abs(&flv, &skv), max_abs(&fll, &skl));
-                note.push_str(&format!(
-                    " forced-flash-vs-splitK out {fo:.2e} lse {fl_l:.2e}"
-                ));
+                note.push_str(&format!(" forced-flash-vs-splitK out {fo:.2e} lse {fl_l:.2e}"));
                 if fo > 1e-5 || fl_l > 1e-4 {
                     println!("# CORRECTNESS FAIL {}: {note}", r.name);
                     failed = true;
                 }
                 for (what, got, w) in [("output", &flv, &s2v), ("lse", &fll, &s2l)] {
                     if let Err(e) = cpu_agrees(got, w, tk) {
-                        println!(
-                            "# CORRECTNESS FAIL {} forced flash vs dispatcher {what}: {e}",
-                            r.name
-                        );
+                        println!("# CORRECTNESS FAIL {} forced flash vs dispatcher {what}: {e}", r.name);
                         failed = true;
                     }
                 }
@@ -594,22 +541,10 @@ mod bench {
                     let (bo, bl) = got.expect("bf16 flash");
                     metal.sync().expect("sync");
                     let now = snapshot(&metal);
-                    let bov = bo
-                        .to_host(&budget)
-                        .expect("host")
-                        .to_f32_vec()
-                        .expect("f32");
-                    let blv = bl
-                        .to_host(&budget)
-                        .expect("host")
-                        .to_f32_vec()
-                        .expect("f32");
+                    let bov = bo.to_host(&budget).expect("host").to_f32_vec().expect("f32");
+                    let blv = bl.to_host(&budget).expect("host").to_f32_vec().expect("f32");
                     let mean_abs = |a: &[f32], b: &[f32]| {
-                        a.iter()
-                            .zip(b)
-                            .map(|(x, y)| f64::from((x - y).abs()))
-                            .sum::<f64>()
-                            / a.len().max(1) as f64
+                        a.iter().zip(b).map(|(x, y)| f64::from((x - y).abs())).sum::<f64>() / a.len().max(1) as f64
                     };
                     println!(
                         "# bf16 {} | bf16-accum flash vs f32 flash: out max abs {:.3e} mean abs {:.3e} rel to peak {:.3e}; lse max abs {:.3e} mean abs {:.3e}; kernels encoded {:?}",
@@ -630,15 +565,9 @@ mod bench {
                 }
             }
             if r.padq {
-                let pq = metal
-                    .attention_forward_padq(&q, &k, &v, opts())
-                    .expect("pad-q");
+                let pq = metal.attention_forward_padq(&q, &k, &v, opts()).expect("pad-q");
                 metal.sync().expect("sync");
-                let pqv = pq
-                    .to_host(&budget)
-                    .expect("host")
-                    .to_f32_vec()
-                    .expect("f32");
+                let pqv = pq.to_host(&budget).expect("host").to_f32_vec().expect("f32");
                 let dp = max_abs(&s2v, &pqv);
                 note.push_str(&format!(" vs pad-q {dp:.2e}"));
                 if dp > 1e-5 {
@@ -688,59 +617,49 @@ mod bench {
             }
             // Dispatch counts and the kernels encoded, observed on fresh
             // uploads: `kernel_dispatches` by pipeline name, not the planner.
-            let count =
-                |which: &str| -> (u64, Ran) {
-                    metal.sync().expect("sync");
-                    let fresh = (
-                        up(&host(&qd, &[b, h, tq, d])),
-                        up(&host(&kd, &[b, h, tk, d])),
-                        up(&host(&vd, &[b, h, tk, d])),
-                    );
-                    let fresh_bias = bd.as_ref().map(|x| up(&host(x, &[b, h, tq, tk])));
-                    let o = AttentionOpts {
-                        causal: false,
-                        window: None,
-                        bias: fresh_bias.as_ref(),
-                        key_lens: None,
-                        ..Default::default()
-                    };
-                    metal.sync().expect("sync");
-                    let (before, kernels) = (metal.dispatches(), snapshot(&metal));
-                    let out =
-                        match which {
-                            "splitk" => metal
-                                .attention_forward_saving_splitk(&fresh.0, &fresh.1, &fresh.2, o),
-                            "scalar" => metal
-                                .attention_forward_saving_scalar(&fresh.0, &fresh.1, &fresh.2, o),
-                            "flash" => metal
-                                .attention_forward_saving_flash(&fresh.0, &fresh.1, &fresh.2, o),
-                            _ => metal.attention_forward_saving(&fresh.0, &fresh.1, &fresh.2, o),
-                        }
-                        .expect("count");
-                    metal.sync().expect("sync");
-                    drop(out);
-                    let now = snapshot(&metal);
-                    (
-                        metal.dispatches() - before,
-                        Ran {
-                            flash: now.flash - kernels.flash,
-                            scalar: now.scalar - kernels.scalar,
-                            part: now.part - kernels.part,
-                            combine: now.combine - kernels.combine,
-                        },
-                    )
+            let count = |which: &str| -> (u64, Ran) {
+                metal.sync().expect("sync");
+                let fresh = (
+                    up(&host(&qd, &[b, h, tq, d])),
+                    up(&host(&kd, &[b, h, tk, d])),
+                    up(&host(&vd, &[b, h, tk, d])),
+                );
+                let fresh_bias = bd.as_ref().map(|x| up(&host(x, &[b, h, tq, tk])));
+                let o = AttentionOpts {
+                    causal: false,
+                    window: None,
+                    bias: fresh_bias.as_ref(),
+                    key_lens: None,
+                    ..Default::default()
                 };
+                metal.sync().expect("sync");
+                let (before, kernels) = (metal.dispatches(), snapshot(&metal));
+                let out = match which {
+                    "splitk" => metal.attention_forward_saving_splitk(&fresh.0, &fresh.1, &fresh.2, o),
+                    "scalar" => metal.attention_forward_saving_scalar(&fresh.0, &fresh.1, &fresh.2, o),
+                    "flash" => metal.attention_forward_saving_flash(&fresh.0, &fresh.1, &fresh.2, o),
+                    _ => metal.attention_forward_saving(&fresh.0, &fresh.1, &fresh.2, o),
+                }
+                .expect("count");
+                metal.sync().expect("sync");
+                drop(out);
+                let now = snapshot(&metal);
+                (
+                    metal.dispatches() - before,
+                    Ran {
+                        flash: now.flash - kernels.flash,
+                        scalar: now.scalar - kernels.scalar,
+                        part: now.part - kernels.part,
+                        combine: now.combine - kernels.combine,
+                    },
+                )
+            };
             let ((n_auto, k_auto), (n_splitk, k_splitk), (n_scalar, k_scalar)) =
                 (count("auto"), count("splitk"), count("scalar"));
             note.push_str(&format!(
                 " dispatches dispatcher {n_auto} split-K {n_splitk} scalar {n_scalar}; kernels dispatcher {k_auto:?} split-K {k_splitk:?} scalar {k_scalar:?}"
             ));
-            let mut dispatch_ok = k_auto
-                == if dispatcher_flash {
-                    Ran::FLASH
-                } else {
-                    Ran::SPLITK
-                }
+            let mut dispatch_ok = k_auto == if dispatcher_flash { Ran::FLASH } else { Ran::SPLITK }
                 && k_splitk == Ran::SPLITK
                 && k_scalar == Ran::SCALAR
                 && n_splitk == n_scalar + 1
@@ -802,51 +721,23 @@ mod bench {
                 if r.sweep || r.forced {
                     (
                         "flash (forced)",
-                        Box::new(|| {
-                            drop(
-                                metal
-                                    .attention_forward_saving_flash(&q, &k, &v, opts())
-                                    .expect("flash"),
-                            )
-                        }),
+                        Box::new(|| drop(metal.attention_forward_saving_flash(&q, &k, &v, opts()).expect("flash"))),
                     )
                 } else {
                     (
-                        if dispatcher_flash {
-                            "flash"
-                        } else {
-                            "dispatcher"
-                        },
-                        Box::new(|| {
-                            drop(
-                                metal
-                                    .attention_forward_saving(&q, &k, &v, opts())
-                                    .expect("s2"),
-                            )
-                        }),
+                        if dispatcher_flash { "flash" } else { "dispatcher" },
+                        Box::new(|| drop(metal.attention_forward_saving(&q, &k, &v, opts()).expect("s2"))),
                     )
                 },
                 (
                     "split-K",
-                    Box::new(|| {
-                        drop(
-                            metal
-                                .attention_forward_saving_splitk(&q, &k, &v, opts())
-                                .expect("sk"),
-                        )
-                    }),
+                    Box::new(|| drop(metal.attention_forward_saving_splitk(&q, &k, &v, opts()).expect("sk"))),
                 ),
             ];
             if r.sweep || r.forced {
                 arms.push((
                     "dispatcher",
-                    Box::new(|| {
-                        drop(
-                            metal
-                                .attention_forward_saving(&q, &k, &v, opts())
-                                .expect("s2"),
-                        )
-                    }),
+                    Box::new(|| drop(metal.attention_forward_saving(&q, &k, &v, opts()).expect("s2"))),
                 ));
             }
             if r.bf16 {
@@ -863,13 +754,7 @@ mod bench {
             if r.padq {
                 arms.push((
                     "pad-q",
-                    Box::new(|| {
-                        drop(
-                            metal
-                                .attention_forward_padq(&q, &k, &v, opts())
-                                .expect("pq"),
-                        )
-                    }),
+                    Box::new(|| drop(metal.attention_forward_padq(&q, &k, &v, opts()).expect("pq"))),
                 ));
             }
             // The bias rows' baseline, timed in the same interleaved rounds.
@@ -892,10 +777,7 @@ mod bench {
             let encoded = snapshot(&metal);
             let flops = 4.0 * (h * tq * tk * d) as f64;
             let (stats, noisy) = report(&r.name, &arms, &samples, |ms| {
-                format!(
-                    "{:.2} TFLOP/s on the useful work",
-                    flops / (ms * 1e-3) / 1e12
-                )
+                format!("{:.2} TFLOP/s on the useful work", flops / (ms * 1e-3) / 1e12)
             });
             noisy_total += noisy;
             if r.sweep {
@@ -1129,10 +1011,7 @@ mod bench {
             );
         }
         let end_load = load();
-        println!(
-            "# load_end {:.2} {:.2} {:.2}",
-            end_load[0], end_load[1], end_load[2]
-        );
+        println!("# load_end {:.2} {:.2} {:.2}", end_load[0], end_load[1], end_load[2]);
         let loads_ok = start_load[0] <= MAX_LOAD && end_load[0] <= MAX_LOAD;
         println!("# noisy_pairs {noisy_total}");
         println!(

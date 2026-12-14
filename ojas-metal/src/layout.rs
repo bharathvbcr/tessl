@@ -48,30 +48,33 @@ mod tessl_owned {
     /// Flattened rows per weight-gradient block of tessl's conv backward.
     pub(crate) const CONV1D_BWD_ROWS: usize = tessl::qwen35_bwd::CONV_ROWS_PER_BLOCK as usize;
     /// Widest row tessl's gated-norm backward takes.
-    pub(crate) const GATED_RMS_BWD_MAX_DIM: usize =
-        tessl::qwen35_bwd::GATED_RMS_BWD_MAX_DIM as usize;
+    pub(crate) const GATED_RMS_BWD_MAX_DIM: usize = tessl::qwen35_bwd::GATED_RMS_BWD_MAX_DIM as usize;
     /// Rows per weight-gradient block of tessl's gated-norm backward.
     pub(crate) const GATED_RMS_BWD_ROWS: usize = tessl::qwen35_bwd::GATED_UNITS_PER_BLOCK as usize;
 }
 
 #[cfg(all(target_os = "macos", feature = "metal"))]
 pub(crate) use tessl_owned::{
-    CONV1D_BWD_ROWS, CONV1D_WIDTHS, GATED_RMS_BWD_MAX_DIM, GATED_RMS_BWD_ROWS, SQ_OUT_WORDS,
-    SQ_PIECE,
+    CONV1D_BWD_ROWS, CONV1D_WIDTHS, GATED_RMS_BWD_MAX_DIM, GATED_RMS_BWD_ROWS, SQ_OUT_WORDS, SQ_PIECE,
 };
 
 #[cfg(not(all(target_os = "macos", feature = "metal")))]
 pub(crate) use literal::{
-    CONV1D_BWD_ROWS, CONV1D_WIDTHS, GATED_RMS_BWD_MAX_DIM, GATED_RMS_BWD_ROWS, SQ_OUT_WORDS,
-    SQ_PIECE,
+    CONV1D_BWD_ROWS, CONV1D_WIDTHS, GATED_RMS_BWD_MAX_DIM, GATED_RMS_BWD_ROWS, SQ_OUT_WORDS, SQ_PIECE,
 };
+
+/// Output and K-slice tile side of `ojas_gemm_bf16_accum` (`16 x 16` tile,
+/// `256` threads per threadgroup). Pinned to `#define BF16_GEMM_TILE` in
+/// `kernels/ojas_backend.metal` by [`source_pins`].
+#[cfg_attr(not(all(target_os = "macos", feature = "metal")), allow(dead_code))]
+pub(crate) const BF16_GEMM_TILE: usize = 16;
 
 /// The Metal source repeats three of these numbers as `#define`s. A Rust
 /// constant cannot reach it, so each line is looked up in the source text: a
 /// change on either side fails here, not as a wrong reduction on a device.
 #[cfg(test)]
 mod source_pins {
-    use super::{CONV1D_BWD_ROWS, GATED_RMS_BWD_ROWS, SQ_PIECE};
+    use super::{BF16_GEMM_TILE, CONV1D_BWD_ROWS, GATED_RMS_BWD_ROWS, SQ_PIECE};
     use crate::backend::GROUP_NORM_THREADS;
     use crate::link::RMS_W_CHUNK;
 
@@ -84,17 +87,16 @@ mod source_pins {
         let gn_threads = GROUP_NORM_THREADS;
         let gated_rms_bwd_rows = GATED_RMS_BWD_ROWS;
         let conv1d_bwd_rows = CONV1D_BWD_ROWS;
+        let bf16_gemm_tile = BF16_GEMM_TILE;
         for line in [
             format!("#define NORM_CHUNK {norm_chunk}u"),
             format!("#define RMS_W_CHUNK {rms_w_chunk}u"),
             format!("#define GN_THREADS {gn_threads}u"),
             format!("#define GATED_RMS_BWD_ROWS {gated_rms_bwd_rows}u"),
             format!("#define CONV1D_BWD_ROWS {conv1d_bwd_rows}u"),
+            format!("#define BF16_GEMM_TILE {bf16_gemm_tile}u"),
         ] {
-            assert!(
-                SOURCE.contains(&line),
-                "ojas_backend.metal no longer has `{line}`"
-            );
+            assert!(SOURCE.contains(&line), "ojas_backend.metal no longer has `{line}`");
         }
     }
 }
@@ -112,10 +114,7 @@ mod tests {
     #[test]
     fn tessl_numbers_survive_the_conversion() {
         assert_eq!(*CONV1D_WIDTHS.start(), 2);
-        assert_eq!(
-            *CONV1D_WIDTHS.end(),
-            tessl::qwen35_bwd::CONV_MAX_KW as usize
-        );
+        assert_eq!(*CONV1D_WIDTHS.end(), tessl::qwen35_bwd::CONV_MAX_KW as usize);
         const { assert!(CONV1D_BWD_ROWS > 0 && GATED_RMS_BWD_ROWS > 0) };
         assert_eq!(SQ_PIECE, tessl::sq_norm::SQ_PIECE);
         assert_eq!(SQ_OUT_WORDS, tessl::sq_norm::SQ_OUT_WORDS);
@@ -153,12 +152,7 @@ mod tests {
             };
             assert_eq!(
                 conv1d_part_elems("t", &d).unwrap(),
-                tessl::qwen35_bwd::conv1d_silu_bwd_part_len(
-                    batch as u32,
-                    time as u32,
-                    channels as u32,
-                    width as u32
-                ),
+                tessl::qwen35_bwd::conv1d_silu_bwd_part_len(batch as u32, time as u32, channels as u32, width as u32),
                 "conv {d:?}"
             );
         }

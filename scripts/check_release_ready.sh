@@ -160,13 +160,15 @@ fail_log() {
 # dependencies nor the Metal toolchain, and it runs before either is built.
 rustc --edition 2021 -O -o "$RUN_DIR/release_check" src/bin/release_check.rs
 
+# ${arr[@]+"${arr[@]}"}: bash 3.2 (macOS /bin/bash) treats an empty array as
+# unbound under set -u.
 rc_flags=()
 if [[ "$release_mode" -eq 1 ]]; then
   rc_flags+=(--release)
 fi
 
-"$RUN_DIR/release_check" "${rc_flags[@]}" readme README.md "$version"
-"$RUN_DIR/release_check" "${rc_flags[@]}" changelog CHANGELOG.md "$version"
+"$RUN_DIR/release_check" ${rc_flags[@]+"${rc_flags[@]}"} readme README.md "$version"
+"$RUN_DIR/release_check" ${rc_flags[@]+"${rc_flags[@]}"} changelog CHANGELOG.md "$version"
 
 footer_ver="$version"
 if [[ "$is_dev" -eq 1 ]]; then

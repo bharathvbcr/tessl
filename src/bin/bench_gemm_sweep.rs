@@ -19,7 +19,8 @@ mod common;
 
 use common::{env_usize, fill, fill_dist, median, Dist};
 use std::path::Path;
-use std::sync::Arc;
+use std::process::Command;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use tessl::gemm::{cast_f32_to_bf16, gemm, GemmBackend};
 use tessl::npy::write_npy_f32;
@@ -375,12 +376,235 @@ fn main() -> Result<(), String> {
     outcome
 }
 
+/// Unit roundoff of f32, which every lane accumulates in.
+const U_F32: f64 = 1.0 / 16_777_216.0; // 2^-24
+/// Unit roundoff of bf16 operands (and upper bound for tf32-class relaxed precision).
+const U_BF16: f64 = 1.0 / 256.0; // 2^-8
+
+/// Operand unit roundoff for each timed lane of `bench_gemm_sweep`.
+/// Matches `LANE_PRECISION` in `src/bin/common/parity.rs`; unknown lanes fail closed.
+fn lane_operand_u(lane: &str) -> Result<f64, String> {
+    match lane {
+        "tensorops-f32" | "simdgroup-f32" => Ok(0.0),
+        "tensorops-bf16" | "tensorops-tf32" => Ok(U_BF16),
+        other => Err(format!(
+            "lane {other:?} has no inline f64 parity precision budget; refusing to report GFLOP/s"
+        )),
+    }
+}
+
+/// Classical Higham dot-product factor `gamma_n = n*u / (1 - n*u)`.
+fn gamma(n: usize, u: f64) -> Result<f64, String> {
+    let nu = n as f64 * u;
+    if nu >= 1.0 {
+        return Err(format!(
+            "inline parity error bound degenerate at K={n}: n*u = {nu} >= 1"
+        ));
+    }
+    Ok(nu / (1.0 - nu))
+}
+
+/// Deterministic multi-threaded float64 reference: `(C = A @ B, S = |A| @ |B|)`.
+///
+/// Runs once per shape outside the timed GPU loop so inline verification never
+/// perturbs GFLOP/s timings.
+fn reference_gemm_f64(a: &[f32], b: &[f32], m: usize, k: usize, n: usize) -> (Vec<f64>, Vec<f64>) {
+    assert_eq!(a.len(), m * k);
+    assert_eq!(b.len(), k * n);
+    let a64: Vec<f64> = a.iter().map(|&v| f64::from(v)).collect();
+    let b64: Vec<f64> = b.iter().map(|&v| f64::from(v)).collect();
+    let mut c = vec![0.0f64; m * n];
+    let mut s = vec![0.0f64; m * n];
+    if m == 0 || n == 0 || k == 0 {
+        return (c, s);
+    }
+    const ROWS: usize = 4;
+    const NB: usize = 512;
+    const KB: usize = 256;
+    type Band<'a> = (usize, (&'a mut [f64], &'a mut [f64]));
+    let bands: Vec<Band<'_>> = c
+        .chunks_mut(ROWS * n)
+        .zip(s.chunks_mut(ROWS * n))
+        .enumerate()
+        .map(|(i, cs)| (i * ROWS, cs))
+        .collect();
+    let queue = Mutex::new(bands.into_iter());
+    let workers = std::thread::available_parallelism()
+        .map_or(1, |p| p.get())
+        .min(m.div_ceil(ROWS));
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| loop {
+                let next = queue.lock().unwrap_or_else(|p| p.into_inner()).next();
+                let Some((row0, (cb, sb))) = next else { break };
+                let rows = cb.len() / n;
+                for jb in (0..n).step_by(NB) {
+                    let jn = NB.min(n - jb);
+                    for kb in (0..k).step_by(KB) {
+                        for kk in kb..(kb + KB).min(k) {
+                            let brow = &b64[kk * n + jb..kk * n + jb + jn];
+                            for r in 0..rows {
+                                let av = a64[(row0 + r) * k + kk];
+                                let aa = av.abs();
+                                let cr = &mut cb[r * n + jb..r * n + jb + jn];
+                                let sr = &mut sb[r * n + jb..r * n + jb + jn];
+                                for ((&bv, crj), srj) in brow.iter().zip(cr.iter_mut()).zip(sr.iter_mut()) {
+                                    *crj = av.mul_add(bv, *crj);
+                                    *srj = aa.mul_add(bv.abs(), *srj);
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+        }
+    });
+    (c, s)
+}
+
+/// Verify a timed lane's read-back `C` against the float64 reference using the
+/// Higham per-element error budget (`err / ((gamma_{K+8} + 2*u_in) * sum|a*b|)`).
+///
+/// Returns the worst per-element budget ratio (`<= 1.0`) on success, or an error
+/// on any non-finite element, length mismatch, or budget breach.
+#[allow(clippy::too_many_arguments)]
+fn verify_inline_parity(
+    label: &str,
+    lane: &str,
+    out: &[f32],
+    m: usize,
+    n: usize,
+    k: usize,
+    ref_c: &[f64],
+    ref_mag: &[f64],
+) -> Result<f64, String> {
+    let expected = m * n;
+    if expected == 0 || out.len() != expected || ref_c.len() != expected || ref_mag.len() != expected {
+        return Err(format!(
+            "{label}/{lane}: inline f64 parity shape mismatch (got {} elements, expected {expected})",
+            out.len()
+        ));
+    }
+    let operand_u = lane_operand_u(lane)?;
+    let bound = gamma(k + 8, U_F32)? + 2.0 * operand_u;
+    let mut worst = 0.0f64;
+    let mut breach: Option<(usize, f64, f64, f64)> = None;
+    for (i, ((&got_f32, &rv), &mv)) in out.iter().zip(ref_c).zip(ref_mag).enumerate() {
+        if !got_f32.is_finite() {
+            return Err(format!(
+                "{label}/{lane}: inline f64 parity failed: non-finite output {got_f32} at element {i}"
+            ));
+        }
+        let got = f64::from(got_f32);
+        let err = (got - rv).abs();
+        let budget = bound * mv;
+        let ratio = if budget > 0.0 {
+            err / budget.max(f64::MIN_POSITIVE)
+        } else if err == 0.0 {
+            0.0
+        } else {
+            f64::INFINITY
+        };
+        if ratio > worst || ratio.is_nan() {
+            worst = ratio;
+        }
+        if (ratio > 1.0 || ratio.is_nan()) && breach.is_none_or(|(_, br, _, _)| ratio.is_nan() || ratio > br) {
+            breach = Some((i, ratio, got, rv));
+        }
+    }
+    if let Some((i, ratio, got, rv)) = breach {
+        return Err(format!(
+            "{label}/{lane}: inline f64 parity failed (higham ratio {ratio:.3}x > 1.0x at element {i}: \
+             got {got}, ref {rv})"
+        ));
+    }
+    Ok(worst)
+}
+
+/// Runtime and host provenance stamped on every emitted JSON row.
+struct SweepMetadata {
+    git_sha: String,
+    torch_version: String,
+    mlx_version: String,
+    macos_version: String,
+    device_name: String,
+}
+
+fn json_quote(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn probe_command_stdout(program: &str, args: &[&str]) -> Option<String> {
+    let out = Command::new(program).args(args).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (!text.is_empty()).then_some(text)
+}
+
+fn probe_python_package(pkg: &str) -> String {
+    let code = format!("import importlib.metadata as m; print(m.version({pkg:?}))");
+    probe_command_stdout("python3", &["-I", "-c", &code]).unwrap_or_else(|| "unavailable".to_string())
+}
+
+fn collect_metadata(device_name: String) -> SweepMetadata {
+    let git_sha = probe_command_stdout("git", &["rev-parse", "HEAD"]).unwrap_or_else(|| "unknown".to_string());
+    let torch_version = probe_python_package("torch");
+    let mlx_version = probe_python_package("mlx");
+    let macos_version =
+        probe_command_stdout("sw_vers", &["-productVersion"]).unwrap_or_else(|| std::env::consts::OS.to_string());
+    let trimmed_device = device_name.trim();
+    let device_name = if trimmed_device.is_empty() {
+        "unknown".to_string()
+    } else {
+        trimmed_device.to_string()
+    };
+    SweepMetadata {
+        git_sha,
+        torch_version,
+        mlx_version,
+        macos_version,
+        device_name,
+    }
+}
+
+fn backend_suffix_from_env() -> Result<String, String> {
+    match std::env::var("BENCH_BACKEND_SUFFIX") {
+        Ok(v) => {
+            if !v.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+                return Err(format!(
+                    "BENCH_BACKEND_SUFFIX={v:?} may contain only ASCII letters, digits, '_' and '-'"
+                ));
+            }
+            Ok(v)
+        }
+        Err(std::env::VarError::NotPresent) => Ok(String::new()),
+        Err(e) => Err(format!("BENCH_BACKEND_SUFFIX: {e}")),
+    }
+}
+
 /// What the timing sweep needs, resolved before the GPU exists: a malformed
 /// count must not cost a device init, and must not silently run the default.
 struct SweepPlan {
     warmup: usize,
     iters: usize,
     shapes: Vec<Shape>,
+    backend_suffix: String,
 }
 
 impl SweepPlan {
@@ -391,7 +615,13 @@ impl SweepPlan {
             Some(v) => v,
             None => SHAPES.iter().map(|&(m, n, k, l)| (m, n, k, l.to_string())).collect(),
         };
-        Ok(SweepPlan { warmup, iters, shapes })
+        let backend_suffix = backend_suffix_from_env()?;
+        Ok(SweepPlan {
+            warmup,
+            iters,
+            shapes,
+            backend_suffix,
+        })
     }
 }
 
@@ -429,15 +659,25 @@ fn run() -> Result<(), String> {
     if let Some(plan) = dump {
         return dump_parity(&rt, &plan, &backends);
     }
-    let SweepPlan { warmup, iters, shapes } = sweep.ok_or("internal: no sweep plan")?;
+    let SweepPlan {
+        warmup,
+        iters,
+        shapes,
+        backend_suffix,
+    } = sweep.ok_or("internal: no sweep plan")?;
+    let meta = collect_metadata(rt.device_name());
 
     let mut rows: Vec<String> = Vec::new();
     for (m, n, k, label) in shapes.iter().map(|(m, n, k, l)| (*m, *n, *k, l.as_str())) {
         let a = rt.alloc_tensor_f32(&[m, k])?;
         let b = rt.alloc_tensor_f32(&[k, n])?;
         let c = rt.alloc_tensor_f32(&[m, n])?;
-        a.buffer.write_f32(&fill(m * k, 1));
-        b.buffer.write_f32(&fill(k * n, 2));
+        let a_host = fill(m * k, 1);
+        let b_host = fill(k * n, 2);
+        a.buffer.write_f32(&a_host);
+        b.buffer.write_f32(&b_host);
+        let (ref_c, ref_mag) = reference_gemm_f64(&a_host, &b_host, m, k, n);
+        let poison = vec![f32::NAN; m * n];
 
         // 2*M*N*K FLOP per GEMM.
         let flop = 2.0 * m as f64 * n as f64 * k as f64;
@@ -448,7 +688,20 @@ fn run() -> Result<(), String> {
             // The tf32-class path is opt-in at runtime, so it is invisible to a
             // sweep that only toggles dtype.
             rt.set_relaxed_precision(relaxed_for(bname));
+            // Poison C before the timed loop so a kernel that skips elements
+            // cannot inherit the prior lane's output.
+            c.buffer.write_f32(&poison);
             let samples = time_backend(&rt, la, lb, &c, backend, warmup, iters)?;
+            // Inline f64 parity runs strictly outside the timed loop so
+            // verification overhead never distorts GFLOP/s.
+            let out = c.buffer.read_f32()[..m * n].to_vec();
+            let parity_higham = match verify_inline_parity(label, bname, &out, m, n, k, &ref_c, &ref_mag) {
+                Ok(v) => v,
+                Err(e) => {
+                    rt.set_relaxed_precision(false);
+                    return Err(e);
+                }
+            };
             let med = median(samples.clone())?;
             if med <= 0.0 {
                 rt.set_relaxed_precision(false);
@@ -459,13 +712,77 @@ fn run() -> Result<(), String> {
             }
             let best = samples.iter().cloned().fold(f64::INFINITY, f64::min);
             let gflops = flop / (med * 1e6);
-            eprintln!("{label:<12} {bname:<10} M={m} N={n} K={k}  {med:8.3} ms  {gflops:8.1} GFLOP/s");
+            let reported_backend = format!("{bname}{backend_suffix}");
+            eprintln!(
+                "{label:<12} {reported_backend:<16} M={m} N={n} K={k}  {med:8.3} ms  {gflops:8.1} GFLOP/s  parity={parity_higham:.3}x"
+            );
             rows.push(format!(
-                r#"{{"shape":"{label}","backend":"{bname}","runtime":"metal-native","m":{m},"n":{n},"k":{k},"median_ms":{med:.6},"best_ms":{best:.6},"gflops":{gflops:.3}}}"#
+                r#"{{"shape":{},"backend":{},"runtime":"metal-native","m":{m},"n":{n},"k":{k},"median_ms":{med:.6},"best_ms":{best:.6},"gflops":{gflops:.3},"parity_checked":true,"parity_higham":{parity_higham:.6},"git_sha":{},"torch_version":{},"mlx_version":{},"macos_version":{},"device_name":{}}}"#,
+                json_quote(label),
+                json_quote(&reported_backend),
+                json_quote(&meta.git_sha),
+                json_quote(&meta.torch_version),
+                json_quote(&meta.mlx_version),
+                json_quote(&meta.macos_version),
+                json_quote(&meta.device_name),
             ));
         }
     }
     rt.set_relaxed_precision(false);
     println!("[{}]", rows.join(","));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inline_f64_parity_passes_exact_and_bf16_within_budget() {
+        let (m, n, k) = (8, 6, 12);
+        let a = fill(m * k, 1);
+        let b = fill(k * n, 2);
+        let (ref_c, ref_mag) = reference_gemm_f64(&a, &b, m, k, n);
+        let c_exact: Vec<f32> = ref_c.iter().map(|&v| v as f32).collect();
+        let ratio = verify_inline_parity("tiny", "tensorops-f32", &c_exact, m, n, k, &ref_c, &ref_mag).unwrap();
+        assert!(ratio <= 1.0, "exact f32 ratio {ratio}");
+        let ratio_bf16 = verify_inline_parity("tiny", "tensorops-bf16", &c_exact, m, n, k, &ref_c, &ref_mag).unwrap();
+        assert!(ratio_bf16 <= 1.0, "bf16 ratio {ratio_bf16}");
+        let ratio_tf32 = verify_inline_parity("tiny", "tensorops-tf32", &c_exact, m, n, k, &ref_c, &ref_mag).unwrap();
+        assert!(ratio_tf32 <= 1.0, "tf32 ratio {ratio_tf32}");
+    }
+
+    #[test]
+    fn inline_f64_parity_refuses_corrupted_nan_and_unknown_lane() {
+        let (m, n, k) = (4, 4, 8);
+        let a = fill(m * k, 1);
+        let b = fill(k * n, 2);
+        let (ref_c, ref_mag) = reference_gemm_f64(&a, &b, m, k, n);
+        let mut corrupted: Vec<f32> = ref_c.iter().map(|&v| v as f32).collect();
+        corrupted[3] += 1.0;
+        let err = verify_inline_parity("tiny", "tensorops-f32", &corrupted, m, n, k, &ref_c, &ref_mag).unwrap_err();
+        assert!(err.contains("inline f64 parity failed"), "{err}");
+
+        let mut poisoned: Vec<f32> = ref_c.iter().map(|&v| v as f32).collect();
+        poisoned[0] = f32::NAN;
+        let err = verify_inline_parity("tiny", "tensorops-bf16", &poisoned, m, n, k, &ref_c, &ref_mag).unwrap_err();
+        assert!(err.contains("non-finite"), "{err}");
+
+        let exact: Vec<f32> = ref_c.iter().map(|&v| v as f32).collect();
+        let err = verify_inline_parity("tiny", "unknown-lane", &exact, m, n, k, &ref_c, &ref_mag).unwrap_err();
+        assert!(err.contains("no inline f64 parity precision budget"), "{err}");
+    }
+
+    #[test]
+    fn sweep_metadata_fields_are_always_non_empty_and_json_escaped() {
+        let meta = collect_metadata("Apple \"M5\" Pro".to_string());
+        assert!(!meta.git_sha.is_empty());
+        assert!(!meta.torch_version.is_empty());
+        assert!(!meta.mlx_version.is_empty());
+        assert!(!meta.macos_version.is_empty());
+        assert_eq!(meta.device_name, "Apple \"M5\" Pro");
+        assert_eq!(json_quote(&meta.device_name), "\"Apple \\\"M5\\\" Pro\"");
+        let fallback = collect_metadata("   ".to_string());
+        assert_eq!(fallback.device_name, "unknown");
+    }
 }

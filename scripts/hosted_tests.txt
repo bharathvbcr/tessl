@@ -13,7 +13,7 @@ ignored hosted_selection hosted_selection_has_no_device
 bin audit_gemm_tiles 19
 bin bench_clip_2048_result 11
 bin bench_env_validation 2
-bin bench_paired_cli 35
+bin bench_paired_cli 36
 bin bench_attn_cli 1
 bin build_artifact_contract 2
 bin capi_contract 81
@@ -75,7 +75,7 @@ bin strip_bitcode_script 9
 bin icb_flag_env 4
 bin bench_gemm_sweep_metallib 5
 bin ci_workflow_gates 6
-bin bench_gemm_sweep_cli 5
+bin bench_gemm_sweep_cli 6
 bin gemm_parity 43
 bin kernel_coverage 64
 bin attn_tune 26
@@ -121,7 +121,7 @@ exact empirical_challenge_m2 challenge_adamw_scalar_bit_identity_across_boundary
 
 # Unit tests of the src/bin targets (bench drivers, probes, and bench common::tests):
 # every one of them is device-free. One cargo invocation, counted as a total.
-bins 533
+bins 536
 
 # Library tests.
 lib ab_flags::tests:: 15

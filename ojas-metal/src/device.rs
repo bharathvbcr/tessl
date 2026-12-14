@@ -32,7 +32,7 @@ use tessl::qwen35_bwd::{conv1d_silu_bwd, conv1d_silu_bwd_part_len, gated_rms_nor
 use tessl::runtime::GpuRuntime;
 use tessl::sq_norm::{decode_sq_norm, SqNormPlan, SqWindow};
 use tessl::tensor::{gpu_copy, GpuBuffer, Tensor as TT};
-use tessl::{DType, OjasOjasBudgetLedger};
+use tessl::{DType, OjasBudgetLedger};
 
 use crate::layout::{BF16_GEMM_TILE, CONV1D_BWD_ROWS, GATED_RMS_BWD_ROWS};
 use crate::link::Conv2dTensorOps;

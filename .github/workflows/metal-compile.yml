@@ -60,6 +60,24 @@ jobs:
           repository: bharathvbcr/ojas
           ref: ${{ env.OJAS_REF }}
           path: code/research/ojas
+      - name: Patch unreleased ojas crates from sibling checkout
+        run: |
+          mkdir -p ../.cargo
+          cat <<'EOF' > ../.cargo/config.toml
+          [patch.crates-io]
+          ojas-core = { path = "${{ github.workspace }}/code/research/ojas/ojas-core" }
+          ojas-io = { path = "${{ github.workspace }}/code/research/ojas/ojas-io" }
+          ojas-device = { path = "${{ github.workspace }}/code/research/ojas/ojas-device" }
+          ojas-kernels = { path = "${{ github.workspace }}/code/research/ojas/ojas-kernels" }
+          ojas-cpu = { path = "${{ github.workspace }}/code/research/ojas/ojas-cpu" }
+          ojas-autograd = { path = "${{ github.workspace }}/code/research/ojas/ojas-autograd" }
+          ojas-data = { path = "${{ github.workspace }}/code/research/ojas/ojas-data" }
+          ojas-train = { path = "${{ github.workspace }}/code/research/ojas/ojas-train" }
+          ojas-model = { path = "${{ github.workspace }}/code/research/ojas/ojas-model" }
+          ojas-oracle = { path = "${{ github.workspace }}/code/research/ojas/ojas-oracle" }
+          ojas-cluster = { path = "${{ github.workspace }}/code/research/ojas/ojas-cluster" }
+          ojas-qwen35 = { path = "${{ github.workspace }}/code/research/ojas/ojas-qwen35" }
+          EOF
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy

@@ -81,7 +81,12 @@ fn a_real_timeout_text_is_wait_timeout_and_everything_else_keeps_its_kind() {
 
     for typed in [
         OjasError::Poisoned,
-        OjasError::capacity_exceeded(1, 1, 1),
+        AllocError::OverBudget {
+            requested: 1,
+            cap: 1,
+            live: 1,
+        }
+        .into(),
         OjasError::wait_timeout(BackendId::Metal, 9, "already typed"),
     ] {
         let kept = format!("{typed:?}");

@@ -19,7 +19,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{mpsc, Arc};
 use std::thread;
 
-use ojas_core::{sdpa_scale, Budget, OjasError, MUON_NS5_A, MUON_NS5_B, MUON_NS5_C, MUON_NS_EPS};
+use ojas_core::{sdpa_scale, AllocError, Budget, OjasError, MUON_NS5_A, MUON_NS5_B, MUON_NS5_C, MUON_NS_EPS};
 use tessl::dispatch::{self, set_f32, set_gpu_buf_offset, set_u32, Binder};
 use tessl::embedgemma2::{encoder_attn, EncoderAttnDims};
 use tessl::gdn_train::{
@@ -1401,14 +1401,21 @@ impl Worker {
         if let Some(err) = OjasBudgetLedger::capacity_error(&failed) {
             return Err(err);
         }
-        if classify_alloc(&failed) == AllocFailure::Other {
-            return Err(metal_err(failed));
+        match classify_alloc(&failed) {
+            AllocFailure::Other => Err(metal_err(failed)),
+            AllocFailure::Limit => Err(AllocError::TooLarge {
+                requested: bytes as u64,
+                cap: self.rt.memory_info().recommended_working_set,
+                live: self.rt.current_allocated_bytes(),
+            }
+            .into()),
+            AllocFailure::Exhausted => Err(AllocError::Exhausted {
+                requested: bytes as u64,
+                cap: self.rt.memory_info().recommended_working_set,
+                live: self.rt.current_allocated_bytes(),
+            }
+            .into()),
         }
-        Err(OjasError::capacity_exceeded(
-            bytes as u64,
-            self.rt.memory_info().recommended_working_set,
-            self.rt.current_allocated_bytes(),
-        ))
     }
 
     /// gdn backward's scratch, retried like any device allocation.

@@ -18,7 +18,7 @@ ojas-core = "0.1.0"
 ojas-device = "0.1.0"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-tessl = { version = "0.2.0", path = "..", optional = true }
+tessl = { version = "0.3.0", path = "..", optional = true }
 
 [dev-dependencies]
 ojas-autograd = "0.1.0"

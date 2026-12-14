@@ -6,8 +6,25 @@ All notable changes to `tessl` are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] — 2026-12-13
+
+Breaking Rust API, C-ABI, and toolchain-floor release. The minor version moves
+because this release raises `rust-version` from `1.82` to `1.100`, removes
+retired training and duplicate IO public Rust items, marks
+`Tensor::from_mtl_buffer` and `Binder::bind_addr` `unsafe`, changes
+`GpuRuntime::set_wired_fraction` to return `Result<(), String>`, bumps
+`TESSL_ABI_VERSION` from `13` to `14`, and updates the internal workspace
+adapter pins (`ojas-metal`, `ojas-cluster-metal`, `ojas-qwen35-metal`) to
+`0.3.0`.
+
 ### Added
 
+- **CI SemVer, ABI, and floor-drift gate (`scripts/check_semver_drift.sh`,
+  `.github/workflows/ci.yml`).** Runs on `macos-26` (where `objc2-metal` and the
+  Metal toolchain are available), compares `HEAD` against the latest `v*` tag,
+  and fails pull requests that raise `rust-version`, change `TESSL_ABI_VERSION`,
+  or introduce breaking Rust public API changes (via `cargo-semver-checks`)
+  while `Cargo.toml` still declares the latest tag's version.
 - **The fence's bind and map cost, measured** (`bench/results/bind_fence_m5pro/`). A paired run
   of `bench_bind_fence` (before the w11 fence merge, after it, and an after-binary control, 8
   rounds) puts a plain bind at +0.47 ns (1.146x to 1.187x, control 0.978x to 1.023x) and a fenced
@@ -3525,7 +3542,8 @@ test, and the reasoning is the useful part.
   that existed alongside it.
 
 
-[Unreleased]: https://github.com/bharathvbcr/tessl/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/bharathvbcr/tessl/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/bharathvbcr/tessl/releases/tag/v0.3.0
 [0.2.0]: https://github.com/bharathvbcr/tessl/releases/tag/v0.2.0
 [0.1.4]: https://github.com/bharathvbcr/tessl/releases/tag/v0.1.4
 [0.1.3]: https://github.com/bharathvbcr/tessl/releases/tag/v0.1.3

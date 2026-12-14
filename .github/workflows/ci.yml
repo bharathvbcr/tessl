@@ -619,6 +619,49 @@ jobs:
         run: cargo check --locked --features quant-prep
 
   # ---------------------------------------------------------------------------
+  # SemVer, C-ABI, and toolchain-floor drift gate.
+  #
+  # Runs on macos-26 because tessl depends unconditionally on objc2-metal and
+  # Apple silicon Metal targets (Cargo.toml). Compares HEAD against the latest
+  # v* tag and blocks unversioned breaking Rust API, TESSL_ABI_VERSION, or
+  # rust-version changes while Cargo.toml still equals the published tag.
+  # ---------------------------------------------------------------------------
+  semver-gate:
+    name: SemVer, ABI & floor drift gate
+    runs-on: macos-26
+    defaults:
+      run:
+        working-directory: code/research/tessl
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: code/research/tessl
+          fetch-depth: 0
+      - uses: actions/checkout@v4
+        with:
+          repository: bharathvbcr/ojas
+          ref: ${{ env.OJAS_REF }}
+          path: code/research/ojas
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Sibling checkouts resolve (ojas)
+        run: ./scripts/check_siblings.sh --network
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: code/research/tessl
+      - name: Install the Metal Toolchain
+        run: |
+          if xcrun --find metal >/dev/null 2>&1; then
+            echo "Metal compiler already present: $(xcrun --find metal)"
+          else
+            xcodebuild -downloadComponent MetalToolchain
+          fi
+          xcrun metal --version
+      - name: Install cargo-semver-checks
+        run: cargo install cargo-semver-checks --locked --version 0.52.0
+      - name: Check SemVer, TESSL_ABI_VERSION, and rust-version drift against latest v* tag
+        run: ./scripts/check_semver_drift.sh
+
+  # ---------------------------------------------------------------------------
   # Bare-metal measurement, for numbers rather than coverage.
   #
   # A hosted runner is virtualised and shared, so timings from one describe the

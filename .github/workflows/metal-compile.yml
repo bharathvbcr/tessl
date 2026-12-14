@@ -68,6 +68,10 @@ jobs:
           repository: bharathvbcr/ojas
           ref: ${{ env.OJAS_REF }}
           path: code/research/ojas
+      - name: Configure sibling ojas patch overrides
+        run: |
+          mkdir -p ../.cargo
+          sed 's|"\.\./ojas/|"ojas/|g' .cargo/config.local.toml.example > ../.cargo/config.toml
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy

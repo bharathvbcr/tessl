@@ -102,8 +102,8 @@ use ojas_model::lora::{LoraConfig, LoraSite};
 use ojas_model::preflight::{Calibration, Point};
 use ojas_model::qwen35::adapters::BaseIdentity;
 use ojas_model::qwen35::{
-    load_hf, lora_targets, DeviceHooks, LoraInit, LoraTarget, OpenConfig, Qwen35Lora, Qwen35Spec,
-    TapeStepProvider, LORA_KINDS,
+    load_hf, lora_targets, DeviceHooks, LoraInit, LoraTarget, OpenConfig, Qwen35Lora, Qwen35Spec, TapeStepProvider,
+    LORA_KINDS,
 };
 use ojas_model::{ActivationCheckpoint, DEFAULT_CE_CHUNK};
 use ojas_qwen35::Snapshot;
@@ -231,14 +231,8 @@ fn tiny_adapters(t: &Tiny) -> Qwen35Lora<LoraSite<Tensor>> {
     let mut lora = Qwen35Lora::empty(&t.spec);
     for target in &t.targets {
         let m = target.module();
-        let a = file
-            .read_f32_widened(&format!("init.{m}.lora_A.weight"))
-            .unwrap()
-            .1;
-        let fused_b = file
-            .read_f32_widened(&format!("bnz.{m}.lora_B.weight"))
-            .unwrap()
-            .1;
+        let a = file.read_f32_widened(&format!("init.{m}.lora_A.weight")).unwrap().1;
+        let fused_b = file.read_f32_widened(&format!("bnz.{m}.lora_B.weight")).unwrap().1;
         let a = Tensor::from_f32(&a, &[RANK, target.in_features], &budget).unwrap();
         let b = target
             .split_b(&t.spec, &fused_b, RANK)
@@ -315,8 +309,7 @@ fn metal_provider() -> Option<P<MetalBackend>> {
     )
     .unwrap();
     let tokens = TINY_WIDEST as u64;
-    p.preflight(&calibration, TINY_WIDEST, &[tokens], GIB, 0)
-        .unwrap();
+    p.preflight(&calibration, TINY_WIDEST, &[tokens], GIB, 0).unwrap();
     Some(p)
 }
 
@@ -346,14 +339,9 @@ impl Job {
 /// `t` tokens, rows at the second half, next-token targets, and (optionally)
 /// the outside loss reading the first and last position.
 fn job(t: usize, salt: usize, scale: f32, with_hidden: bool) -> Job {
-    let tokens: Vec<u32> = (0..t)
-        .map(|i| ((i * 37 + salt * 101 + 11) % 8000) as u32)
-        .collect();
+    let tokens: Vec<u32> = (0..t).map(|i| ((i * 37 + salt * 101 + 11) % 8000) as u32).collect();
     let positions: Vec<u32> = (t / 2..t).map(|p| p as u32).collect();
-    let targets = positions
-        .iter()
-        .map(|&p| tokens[(p as usize + 1) % t])
-        .collect();
+    let targets = positions.iter().map(|&p| tokens[(p as usize + 1) % t]).collect();
     Job {
         tokens,
         positions,
@@ -384,9 +372,7 @@ fn hyper(grad_scale: f64) -> AdamWHyper {
 fn per_entry(n: usize) -> (Vec<f64>, Vec<f64>) {
     (
         (0..n).map(|i| if i % 2 == 0 { 1.0 } else { 0.5 }).collect(),
-        (0..n)
-            .map(|i| if i % 3 == 0 { 0.01 } else { 0.0 })
-            .collect(),
+        (0..n).map(|i| if i % 3 == 0 { 0.01 } else { 0.0 }).collect(),
     )
 }
 
@@ -404,9 +390,7 @@ fn run_steps<B: Backend>(p: &mut P<B>, from: u64, to: u64) -> Vec<f64> {
         let a = job(8 + (s as usize % 3), s as usize, 1.0, true);
         let b = job(12, s as usize + 50, 0.5, false);
         let mut ext = outside;
-        let la = p
-            .accumulate(&a.view(), BankMode::Overwrite, Some(&mut ext))
-            .unwrap();
+        let la = p.accumulate(&a.view(), BankMode::Overwrite, Some(&mut ext)).unwrap();
         let lb = p.accumulate(&b.view(), BankMode::Add, None).unwrap();
         losses.push(la + lb);
         let next = p.step_count() + 1;
@@ -463,10 +447,7 @@ fn gpu_the_open_sources_the_base_and_copies_only_the_leaves_and_tables() {
     assert!(p.leaf_count() >= leaves.len());
     assert_eq!(
         since.copied(),
-        (
-            p.leaf_count() as u64 + 4,
-            leaves.iter().sum::<u64>() + tables
-        ),
+        (p.leaf_count() as u64 + 4, leaves.iter().sum::<u64>() + tables),
         "the open copies exactly the {} leaf parts and the 4 tables: {since:?}",
         p.leaf_count()
     );
@@ -483,17 +464,11 @@ fn gpu_a_clipped_step_leaves_gradients_read_before_it_unscaled_and_the_bank_empt
         return;
     };
     let mut ext = outside;
-    p.accumulate(
-        &job(10, 3, 1.0, true).view(),
-        BankMode::Overwrite,
-        Some(&mut ext),
-    )
-    .unwrap();
+    p.accumulate(&job(10, 3, 1.0, true).view(), BankMode::Overwrite, Some(&mut ext))
+        .unwrap();
     p.accumulate(&job(12, 7, 0.5, false).view(), BankMode::Add, None)
         .unwrap();
-    let held: Vec<Tensor> = (0..p.bank().len())
-        .map(|i| p.bank().grad(i).unwrap())
-        .collect();
+    let held: Vec<Tensor> = (0..p.bank().len()).map(|i| p.bank().grad(i).unwrap()).collect();
     let held_bits = |p: &P<MetalBackend>| -> Vec<Vec<u32>> {
         held.iter()
             .map(|t| bits(&p.backend().download(t).unwrap().to_f32_vec().unwrap()))
@@ -513,22 +488,12 @@ fn gpu_a_clipped_step_leaves_gradients_read_before_it_unscaled_and_the_bank_empt
         params,
         "the step moved nothing"
     );
-    assert_eq!(
-        held_bits(&p),
-        before,
-        "the step scaled a gradient a reader held"
-    );
+    assert_eq!(held_bits(&p), before, "the step scaled a gradient a reader held");
     assert!(!p.bank().is_complete());
     for i in 0..p.bank().len() {
-        assert!(
-            p.bank().grad(i).is_err(),
-            "entry {i} still holds a gradient"
-        );
+        assert!(p.bank().grad(i).is_err(), "entry {i} still holds a gradient");
     }
-    assert!(
-        p.read_gradients().is_err(),
-        "the emptied bank answered a read"
-    );
+    assert!(p.read_gradients().is_err(), "the emptied bank answered a read");
 }
 
 // ---- (a) ---------------------------------------------------------------------
@@ -573,9 +538,7 @@ fn gpu_three_row_accumulate_matches_the_torch_fixture() {
     let Some(mut p) = metal_provider() else {
         return;
     };
-    let path = fixtures()
-        .join("qwen35_tiny_accum")
-        .join("accum.safetensors");
+    let path = fixtures().join("qwen35_tiny_accum").join("accum.safetensors");
     let file = SafeTensors::open(&path).unwrap_or_else(|e| {
         panic!(
             "{} is missing or unreadable ({}): generate the torch accumulation fixture described \
@@ -620,19 +583,12 @@ fn gpu_three_row_accumulate_matches_the_torch_fixture() {
             calls += 1;
             Ok(dh.clone())
         };
-        let mode = if i == 0 {
-            BankMode::Overwrite
-        } else {
-            BankMode::Add
-        };
+        let mode = if i == 0 { BankMode::Overwrite } else { BankMode::Add };
         let got = p.accumulate(&job, mode, Some(&mut ext)).unwrap();
         assert_eq!(calls, 1, "the outside loss is asked once per sequence");
         let want = f64::from(file.read_f32(&format!("loss.{i}")).unwrap().1[0]);
         let rel = (got - want).abs() / want.abs();
-        assert!(
-            rel <= METAL_LOSS_BOUND,
-            "loss.{i}: {got} vs {want}, {rel:.3e}"
-        );
+        assert!(rel <= METAL_LOSS_BOUND, "loss.{i}: {got} vs {want}, {rel:.3e}");
         total += got;
         want_total += want;
     }
@@ -641,10 +597,7 @@ fn gpu_three_row_accumulate_matches_the_torch_fixture() {
         "the fixture's rows must have unequal widths: {widths:?}"
     );
     let rel = (total - want_total).abs() / want_total.abs();
-    assert!(
-        rel <= METAL_LOSS_BOUND,
-        "summed loss {total} vs {want_total}"
-    );
+    assert!(rel <= METAL_LOSS_BOUND, "summed loss {total} vs {want_total}");
 
     let grads = p.read_gradients().unwrap();
     let specs: Vec<_> = p.parameters().iter().filter(|s| s.trainable).collect();
@@ -654,11 +607,7 @@ fn gpu_three_row_accumulate_matches_the_torch_fixture() {
         let want = file.read_f32(&format!("grad.{}", s.name)).unwrap().1;
         let ratio = peak_ratio(g, &want, &s.name);
         eprintln!("{}: {ratio:.3e} of peak", s.name);
-        assert!(
-            ratio <= METAL_GRAD_BOUND,
-            "{}: {ratio:.3e} of its peak",
-            s.name
-        );
+        assert!(ratio <= METAL_GRAD_BOUND, "{}: {ratio:.3e} of its peak", s.name);
         worst = worst.max(ratio);
     }
     eprintln!("worst gradient ratio {worst:.3e}");
@@ -691,9 +640,7 @@ fn gpu_a_non_finite_gradient_leaves_every_tensor_and_moment_unchanged() {
     let device = p.backend().clone();
     let host = Tensor::from_f32(&vec![f32::NAN; n], &shape, &Budget::new(GIB)).unwrap();
     let nan = device.upload(&host).unwrap();
-    p.bank_mut()
-        .accumulate(&device, 1, BankMode::Overwrite, nan)
-        .unwrap();
+    p.bank_mut().accumulate(&device, 1, BankMode::Overwrite, nan).unwrap();
     let (lr_scale, wd) = per_entry(n_trainable(&p));
     let err = p.adamw_step(&hyper(1.0), 1, &lr_scale, &wd).unwrap_err();
     assert!(err.to_string().contains("no tensor was stepped"), "{err}");
@@ -762,8 +709,7 @@ fn open_2b(tokens: usize) -> P<MetalBackend> {
     let (targets, adapters) = {
         let file = SafeTensors::open(&base_path).unwrap();
         let targets = lora_targets(&spec, &file, &prefix, &LORA_KINDS).unwrap();
-        let adapters =
-            Qwen35Lora::init(&spec, &targets, &config, KR_LORA_SEED, &host_budget).unwrap();
+        let adapters = Qwen35Lora::init(&spec, &targets, &config, KR_LORA_SEED, &host_budget).unwrap();
         (targets, adapters)
     };
     let backend = MetalBackend::new(Budget::new(KR_DEVICE_BUDGET)).unwrap();
@@ -885,10 +831,7 @@ fn gpu_tape_provider_kill_resume_child() {
         let ckpt = checkpoint_dir(&dir, done);
         std::fs::create_dir_all(&ckpt).unwrap();
         p.save_state_with(&ckpt, &kr_context(done)).unwrap();
-        let body: String = losses
-            .iter()
-            .map(|l| format!("{:016x}\n", l.to_bits()))
-            .collect();
+        let body: String = losses.iter().map(|l| format!("{:016x}\n", l.to_bits())).collect();
         let tmp = dir.join(format!("step-{done}.done.tmp"));
         std::fs::write(&tmp, body).unwrap();
         std::fs::rename(&tmp, marker(&dir, done)).unwrap();
@@ -924,9 +867,7 @@ fn reap(child: &mut Child, deadline: Duration) -> Result<ExitStatus, String> {
     loop {
         match child.try_wait() {
             Ok(Some(status)) => return Ok(status),
-            Ok(None) if Instant::now() >= until => {
-                return Err(format!("not reaped within {deadline:?}"))
-            }
+            Ok(None) if Instant::now() >= until => return Err(format!("not reaped within {deadline:?}")),
             Ok(None) => std::thread::sleep(POLL),
             Err(e) => return Err(format!("try_wait: {e}")),
         }
@@ -959,9 +900,7 @@ fn gpu_tape_provider_survives_kill_9_at_the_2b_shape() {
     // child opens its own.
     let (reference, ref_params) = {
         let mut p = open_2b(tokens);
-        let losses: Vec<u64> = (0..steps)
-            .map(|s| kr_step(&mut p, s, tokens).to_bits())
-            .collect();
+        let losses: Vec<u64> = (0..steps).map(|s| kr_step(&mut p, s, tokens).to_bits()).collect();
         (losses, bits_all(&p.read_parameters().unwrap()))
     };
     assert!(
@@ -973,13 +912,7 @@ fn gpu_tape_provider_survives_kill_9_at_the_2b_shape() {
     let exe = std::env::current_exe().unwrap();
     let mut guard = ChildGuard(Some(
         Command::new(exe)
-            .args([
-                "--ignored",
-                "--exact",
-                CHILD_TEST,
-                "--test-threads=1",
-                "--nocapture",
-            ])
+            .args(["--ignored", "--exact", CHILD_TEST, "--test-threads=1", "--nocapture"])
             .env(ROLE_ENV, "child")
             .env(DIR_ENV, &tmp.0)
             .env(STEPS_ENV, steps.to_string())

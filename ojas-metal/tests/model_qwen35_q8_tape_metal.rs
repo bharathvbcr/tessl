@@ -32,10 +32,7 @@ fn bits(v: &[f32]) -> Vec<u32> {
 }
 
 fn fixed(run: &LoraRun) -> Vec<Vec<u32>> {
-    run.grads
-        .iter()
-        .flat_map(|(_, a, b)| [bits(a), bits(b)])
-        .collect()
+    run.grads.iter().flat_map(|(_, a, b)| [bits(a), bits(b)]).collect()
 }
 
 /// Metal over the fq8 dense base against Metal over the packed q8 base, both on the one device,
@@ -111,16 +108,9 @@ fn every_frozen_weight_dequantises_to_the_fq8_field_metal() {
             panic!("{name} is not packed");
         };
         assert_eq!(q.backend(), BackendId::Metal, "{name}");
-        assert!(
-            q.packed().device().is_some(),
-            "{name}: parts are on the device"
-        );
+        assert!(q.packed().device().is_some(), "{name}: parts are on the device");
         assert_eq!([q.rows(), q.cols()], want.shape(), "{name}");
-        assert_eq!(
-            host_bits(&m, &dequant(&m, q)),
-            want.bf16_slice().unwrap(),
-            "{name}"
-        );
+        assert_eq!(host_bits(&m, &dequant(&m, q)), want.bf16_slice().unwrap(), "{name}");
     }
 }
 
@@ -137,11 +127,7 @@ fn a_step_dequantises_per_linear_use_on_metal() {
     );
     let blocks = counted_step(m.clone(), &base, ActivationCheckpoint::Blocks, false);
     assert_eq!(
-        (
-            blocks.after_bind,
-            blocks.after_forward,
-            blocks.after_backward
-        ),
+        (blocks.after_bind, blocks.after_forward, blocks.after_backward),
         (0, WRAPPED_PARTS, 3 * WRAPPED_PARTS)
     );
     // The control: dequantising at bind counts at the bind and never again.
@@ -188,11 +174,7 @@ fn host_placed_parts_on_a_metal_tape_are_a_placement_refusal() {
     let host_base = load_q8(&cpu());
     let mut tape = Tape::new(m.clone());
     match bind_frozen_base(&mut tape, &host_base) {
-        Err(OjasError::Placement {
-            op,
-            expected,
-            found,
-        }) => {
+        Err(OjasError::Placement { op, expected, found }) => {
             assert_eq!(op, "qwen35::bind_frozen_base");
             assert_eq!((expected, found), (Some(BackendId::Metal), None));
         }

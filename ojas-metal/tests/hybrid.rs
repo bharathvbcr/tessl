@@ -11,10 +11,7 @@
 mod common;
 
 use common::*;
-use ojas_core::{
-    mrope_text_tables, BackendCore, BackendFloat, BackendModule, Budget, MropeSection, OjasError,
-    Tensor,
-};
+use ojas_core::{mrope_text_tables, BackendCore, BackendFloat, BackendModule, Budget, MropeSection, OjasError, Tensor};
 
 /// `max |metal - cpu| / max |cpu|` per tensor.
 const BOUND: f32 = 1e-5;
@@ -133,25 +130,16 @@ fn gated_rms_norm_matches_cpu_forward_and_backward() {
     let (m, c) = (metal(), cpu());
     // Qwen3.5's head of 128, an odd row, a leading-axis stack, more rows than
     // one weight-gradient block (64), and the backward's widest row.
-    for (i, shape) in [
-        vec![3, 128],
-        vec![4, 7],
-        vec![2, 5, 4, 64],
-        vec![70, 128],
-        vec![2, 512],
-    ]
-    .iter()
-    .enumerate()
+    for (i, shape) in [vec![3, 128], vec![4, 7], vec![2, 5, 4, 64], vec![70, 128], vec![2, 512]]
+        .iter()
+        .enumerate()
     {
         let seed = 100 + 10 * i as u64;
         let dim = shape[shape.len() - 1];
         let x = rand(shape, seed, 2.0);
         let z = rand(shape, seed + 1, 2.0);
         let w = host(
-            &values(dim, seed + 2, 0.5)
-                .iter()
-                .map(|v| 1.0 + v)
-                .collect::<Vec<_>>(),
+            &values(dim, seed + 2, 0.5).iter().map(|v| 1.0 + v).collect::<Vec<_>>(),
             &[dim],
         );
         let gy = rand(shape, seed + 3, 1.0);
@@ -175,10 +163,7 @@ fn a_gated_rms_backward_row_wider_than_the_kernel_is_refused() {
     let shape = [2, 513];
     let t = up(&m, &rand(&shape, 1, 1.0));
     let w = up(&m, &rand(&[513], 2, 1.0));
-    ok(
-        "forward takes any row",
-        m.gated_rms_norm_forward(&t, &t, &w, EPS),
-    );
+    ok("forward takes any row", m.gated_rms_norm_forward(&t, &t, &w, EPS));
     ok("sync", m.sync());
     let r = m.gated_rms_norm_backward(&t, &t, &w, &t, EPS);
     assert!(
@@ -262,23 +247,14 @@ fn operands_at_unaligned_byte_offsets_give_the_same_bits() {
 
     let p = |t: &Tensor| up(&m, t);
     let y = ok("conv", m.causal_conv1d_silu_forward(&p(&x), &p(&w)));
-    let (dx, dw) = ok(
-        "conv bwd",
-        m.causal_conv1d_silu_backward(&p(&x), &p(&w), &p(&gy)),
-    );
-    let n = ok(
-        "norm",
-        m.gated_rms_norm_forward(&p(&x), &p(&z), &p(&nw), EPS),
-    );
+    let (dx, dw) = ok("conv bwd", m.causal_conv1d_silu_backward(&p(&x), &p(&w), &p(&gy)));
+    let n = ok("norm", m.gated_rms_norm_forward(&p(&x), &p(&z), &p(&nw), EPS));
     let ng = ok(
         "norm bwd",
         m.gated_rms_norm_backward(&p(&x), &p(&z), &p(&nw), &p(&gy), EPS),
     );
     let r = ok("rope", m.rope_partial_forward(&p(&x4), &p(&cos), &p(&sin)));
-    let rb = ok(
-        "rope bwd",
-        m.rope_partial_backward(&p(&x4), &p(&cos), &p(&sin)),
-    );
+    let rb = ok("rope bwd", m.rope_partial_backward(&p(&x4), &p(&cos), &p(&sin)));
 
     // A different odd lead per operand, so no two share an alignment.
     let s = |t: &Tensor, lead: usize| offset_view(&m, t, lead, lead as u64);
@@ -295,10 +271,7 @@ fn operands_at_unaligned_byte_offsets_give_the_same_bits() {
         "norm bwd",
         m.gated_rms_norm_backward(&s(&x, 19), &s(&z, 21), &s(&nw, 23), &s(&gy, 25), EPS),
     );
-    let sr = ok(
-        "rope",
-        m.rope_partial_forward(&s(&x4, 27), &s(&cos, 29), &s(&sin, 31)),
-    );
+    let sr = ok("rope", m.rope_partial_forward(&s(&x4, 27), &s(&cos, 29), &s(&sin, 31)));
     let srb = ok(
         "rope bwd",
         m.rope_partial_backward(&s(&x4, 33), &s(&cos, 35), &s(&sin, 37)),
@@ -315,10 +288,7 @@ fn operands_at_unaligned_byte_offsets_give_the_same_bits() {
         ("rope fwd", &sr, &r),
         ("rope bwd", &srb, &rb),
     ] {
-        assert!(
-            bits(got) == bits(want),
-            "{name}: offset operands changed the bits"
-        );
+        assert!(bits(got) == bits(want), "{name}: offset operands changed the bits");
     }
 }
 
@@ -436,14 +406,8 @@ fn a_non_finite_operand_is_a_deferred_fault_naming_the_op() {
 /// added for some, and far below (to -27) for others; `a_log` in `[-1, 1)`
 /// and `dt_bias` in `[-7, -2)`, Qwen's range.
 fn decay_operands(rows: usize, heads: usize, seed: u64) -> [Tensor; 4] {
-    let a: Vec<f32> = values(rows * heads, seed, 25.0)
-        .iter()
-        .map(|v| v + 5.0)
-        .collect();
-    let dt: Vec<f32> = values(heads, seed + 2, 2.5)
-        .iter()
-        .map(|v| v - 4.5)
-        .collect();
+    let a: Vec<f32> = values(rows * heads, seed, 25.0).iter().map(|v| v + 5.0).collect();
+    let dt: Vec<f32> = values(heads, seed + 2, 2.5).iter().map(|v| v - 4.5).collect();
     [
         host(&a, &[rows, heads]),
         rand(&[heads], seed + 1, 1.0),
@@ -455,26 +419,15 @@ fn decay_operands(rows: usize, heads: usize, seed: u64) -> [Tensor; 4] {
 #[test]
 fn sigmoid_matches_cpu_forward_and_backward() {
     let (m, c) = (metal(), cpu());
-    for (i, shape) in [vec![1usize], vec![3, 7], vec![2, 300, 64]]
-        .iter()
-        .enumerate()
-    {
+    for (i, shape) in [vec![1usize], vec![3, 7], vec![2, 300, 64]].iter().enumerate() {
         let x = rand(shape, 40 + i as u64, 30.0);
         let gy = rand(shape, 50 + i as u64, 1.0);
         let (xm, gm) = (up(&m, &x), up(&m, &gy));
         let got = ok("fwd", m.sigmoid_forward(&xm));
         let gx = ok("bwd", m.sigmoid_backward(&xm, &gm));
         ok("sync", m.sync());
-        rel_close(
-            &format!("{shape:?} y"),
-            &got,
-            &ok("cpu", c.sigmoid_forward(&x)),
-        );
-        rel_close(
-            &format!("{shape:?} dx"),
-            &gx,
-            &ok("cpu", c.sigmoid_backward(&x, &gy)),
-        );
+        rel_close(&format!("{shape:?} y"), &got, &ok("cpu", c.sigmoid_forward(&x)));
+        rel_close(&format!("{shape:?} dx"), &gx, &ok("cpu", c.sigmoid_backward(&x, &gy)));
     }
 }
 

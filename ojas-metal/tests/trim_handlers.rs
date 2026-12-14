@@ -37,18 +37,10 @@ fn two_backends_on_one_budget_register_both_pools() {
     let a = ok("a", MetalBackend::new(budget.clone()));
     assert_eq!(budget.trim_handlers().len(), 1);
     let _b = ok("b", MetalBackend::new(budget.clone()));
-    assert_eq!(
-        budget.trim_handlers().len(),
-        2,
-        "the second replaced the first"
-    );
+    assert_eq!(budget.trim_handlers().len(), 2, "the second replaced the first");
     drop(a);
     let _c = ok("c", MetalBackend::new(budget.clone()));
-    assert_eq!(
-        budget.trim_handlers().len(),
-        2,
-        "the dropped backend's handler stayed"
-    );
+    assert_eq!(budget.trim_handlers().len(), 2, "the dropped backend's handler stayed");
 }
 
 /// Panics when asked whether its pool is alive, which `add_trim_handler`
@@ -91,10 +83,7 @@ fn a_poisoned_handler_lock_does_not_refuse_new_backends() {
 
     let m = ok("new", MetalBackend::new(budget.clone()));
     assert!(
-        budget
-            .trim_handlers()
-            .iter()
-            .any(|h| h.pool_key().is_some()),
+        budget.trim_handlers().iter().any(|h| h.pool_key().is_some()),
         "new returned Ok with no trim handler installed"
     );
     let shared = m.with_budget(budget.clone());

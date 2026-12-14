@@ -32,8 +32,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use ojas_core::{
-    clip_scale, AdamWConfig, Backend, Budget, CeChunk, CeGrads, MuonNs5Config, Ns5Precision,
-    OjasError, Tensor,
+    clip_scale, AdamWConfig, Backend, Budget, CeChunk, CeGrads, MuonNs5Config, Ns5Precision, OjasError, Tensor,
 };
 
 pub type R<T> = Result<T, OjasError>;
@@ -76,9 +75,7 @@ pub fn gen(n: usize, seed: u64, scale_log2: i32) -> Vec<f32> {
 
 /// Class ids in `[0, V)`.
 pub fn gen_targets(n: usize, seed: u64) -> Vec<u32> {
-    (0..n as u64)
-        .map(|i| (hash32(i, seed) % V as u64) as u32)
-        .collect()
+    (0..n as u64).map(|i| (hash32(i, seed) % V as u64) as u32).collect()
 }
 
 /// The values one output contributes: all of it up to `SAMPLE_MAX`, else
@@ -93,10 +90,7 @@ pub fn sample(v: &[f32]) -> Vec<f32> {
 }
 
 fn dims(s: &[usize]) -> String {
-    s.iter()
-        .map(|d| d.to_string())
-        .collect::<Vec<_>>()
-        .join("x")
+    s.iter().map(|d| d.to_string()).collect::<Vec<_>>().join("x")
 }
 
 /// Canonical input description, `name:shape:seed:log2scale`. The torch twin
@@ -201,11 +195,8 @@ impl<'a, Bk: Backend> Runner<'a, Bk> {
 
     pub fn dev(&self, shape: &[usize], seed: u64, scale_log2: i32) -> R<Tensor> {
         let n = shape.iter().product();
-        self.be.upload(&Tensor::from_f32(
-            &gen(n, seed, scale_log2),
-            shape,
-            &self.host,
-        )?)
+        self.be
+            .upload(&Tensor::from_f32(&gen(n, seed, scale_log2), shape, &self.host)?)
     }
 
     pub fn zeros(&self, shape: &[usize]) -> R<Tensor> {
@@ -228,24 +219,18 @@ impl<'a, Bk: Backend> Runner<'a, Bk> {
 
     fn load_ref(&self, name: &str, spec: &str) -> Result<Vec<Vec<f32>>, String> {
         let meta_path = self.refdir.join(format!("{name}.spec"));
-        let meta = fs::read_to_string(&meta_path)
-            .map_err(|e| format!("no reference {}: {e}", meta_path.display()))?;
+        let meta = fs::read_to_string(&meta_path).map_err(|e| format!("no reference {}: {e}", meta_path.display()))?;
         let mut lines = meta.lines();
         let ref_spec = lines.next().unwrap_or("");
         if ref_spec != spec {
-            return Err(format!(
-                "stale reference: spec {ref_spec:?} != this binary's {spec:?}"
-            ));
+            return Err(format!("stale reference: spec {ref_spec:?} != this binary's {spec:?}"));
         }
         let counts: Vec<usize> = lines
             .next()
             .and_then(|l| l.strip_prefix("counts="))
             .ok_or("reference has no counts line")?
             .split(',')
-            .map(|c| {
-                c.parse::<usize>()
-                    .map_err(|e| format!("bad count {c:?}: {e}"))
-            })
+            .map(|c| c.parse::<usize>().map_err(|e| format!("bad count {c:?}: {e}")))
             .collect::<Result<_, _>>()?;
         let bytes = fs::read(self.refdir.join(format!("{name}.f32"))).map_err(|e| e.to_string())?;
         if bytes.len() != counts.iter().sum::<usize>() * 4 {
@@ -322,10 +307,7 @@ impl<'a, Bk: Backend> Runner<'a, Bk> {
         let up = run("uptime", &[]);
         let up = up.split("load average").nth(1).unwrap_or(up.trim());
         let up = up.trim_start_matches(['s', ':', ' ']).trim();
-        let io = run(
-            "ioreg",
-            &["-r", "-d", "1", "-w", "0", "-c", "IOAccelerator"],
-        );
+        let io = run("ioreg", &["-r", "-d", "1", "-w", "0", "-c", "IOAccelerator"]);
         let tag = "\"Device Utilization %\"=";
         let gpu = io
             .find(tag)
@@ -505,16 +487,7 @@ pub fn run_all<Bk: Backend>(r: &mut Runner<'_, Bk>) {
 }
 
 /// Element counts of the fixed-cost sweep: one value up to `[4096, 2048]`.
-pub const SWEEP_N: [usize; 8] = [
-    1,
-    1 << 12,
-    1 << 16,
-    1 << 18,
-    1 << 20,
-    1 << 21,
-    1 << 22,
-    1 << 23,
-];
+pub const SWEEP_N: [usize; 8] = [1, 1 << 12, 1 << 16, 1 << 18, 1 << 20, 1 << 21, 1 << 22, 1 << 23];
 /// Request counts of the decode sweep.
 pub const SWEEP_B: [usize; 5] = [1, 2, 4, 8, 16];
 
@@ -555,11 +528,7 @@ fn sweep<Bk: Backend>(r: &mut Runner<'_, Bk>) {
             ];
             let s = format!(
                 "{};kv_len:{T}",
-                spec(&[
-                    ("q", &qs, 171, 0),
-                    ("k_cache", &cs, 172, 0),
-                    ("v_cache", &cs, 173, 0),
-                ])
+                spec(&[("q", &qs, 171, 0), ("k_cache", &cs, 172, 0), ("v_cache", &cs, 173, 0),])
             );
             if r.want(&batched) {
                 let up = |v: &[f32], sh: &[usize]| r.be.upload(&Tensor::from_f32(v, sh, &r.host)?);
@@ -576,11 +545,7 @@ fn sweep<Bk: Backend>(r: &mut Runner<'_, Bk>) {
                         let len: usize = sh.iter().product();
                         r.be.upload(&Tensor::from_f32(&v[i * len..(i + 1) * len], sh, &r.host)?)
                     };
-                    reqs.push((
-                        part(&host[0], &q1)?,
-                        part(&host[1], &c1)?,
-                        part(&host[2], &c1)?,
-                    ));
+                    reqs.push((part(&host[0], &q1)?, part(&host[1], &c1)?, part(&host[2], &c1)?));
                 }
                 r.op(&split, &format!("{s};requests:{b}"), TOL, |r| {
                     reqs.iter()
@@ -598,9 +563,7 @@ fn floor<Bk: Backend>(r: &mut Runner<'_, Bk>) {
     r.group(&names, |r| {
         let x = r.dev(&[1], 1, 0)?;
         let s = spec(&[("x", &[1], 1, 0)]);
-        r.op("floor_silu_1", &s, TOL, |r| {
-            Ok(vec![r.be.silu_forward(&x)?])
-        });
+        r.op("floor_silu_1", &s, TOL, |r| Ok(vec![r.be.silu_forward(&x)?]));
         Ok(())
     });
 }
@@ -635,10 +598,7 @@ fn sdpa<Bk: Backend>(r: &mut Runner<'_, Bk>, tag: &str, s: [usize; 4]) {
         let v = r.dev(&s, 23, 0)?;
         let sf = spec(&[("q", &s, 21, 0), ("k", &s, 22, 0), ("v", &s, 23, 0)]);
         r.op(&fwd, &sf, TOL, |r| {
-            Ok(vec![r
-                .be
-                .causal_sdpa_forward(&q, &k, &v, None)
-                .map(|(y, _)| y)?])
+            Ok(vec![r.be.causal_sdpa_forward(&q, &k, &v, None).map(|(y, _)| y)?])
         });
         if r.want(&bwd) {
             let g = r.dev(&s, 24, 0)?;
@@ -731,9 +691,7 @@ fn silu<Bk: Backend>(r: &mut Runner<'_, Bk>) {
         let sf = spec(&[("x", &s, 61, 2)]);
         r.op("silu_fwd", &sf, TOL, |r| Ok(vec![r.be.silu_forward(&x)?]));
         let sb = format!("{sf};{}", spec(&[("gy", &s, 62, 0)]));
-        r.op("silu_bwd", &sb, TOL, |r| {
-            Ok(vec![r.be.silu_backward(&x, &g)?])
-        });
+        r.op("silu_bwd", &sb, TOL, |r| Ok(vec![r.be.silu_backward(&x, &g)?]));
         Ok(())
     });
 }
@@ -745,9 +703,7 @@ fn mul<Bk: Backend>(r: &mut Runner<'_, Bk>) {
         let b = r.dev(&s, 72, 0)?;
         let g = r.dev(&s, 73, 0)?;
         let sf = spec(&[("a", &s, 71, 0), ("b", &s, 72, 0)]);
-        r.op("mul_fwd", &sf, TOL, |r| {
-            Ok(vec![r.be.mul_forward(&a, &b)?])
-        });
+        r.op("mul_fwd", &sf, TOL, |r| Ok(vec![r.be.mul_forward(&a, &b)?]));
         let sb = format!("{sf};{}", spec(&[("gy", &s, 73, 0)]));
         r.op("mul_bwd", &sb, TOL, |r| {
             let (x, y) = r.be.mul_backward(&a, &b, &g)?;
@@ -858,11 +814,7 @@ fn embed<Bk: Backend>(r: &mut Runner<'_, Bk>) {
         let table = r.dev(&ts, 125, 0)?;
         let ids = r.targets(N, 126)?;
         let g = r.dev(&gs, 127, 0)?;
-        let s = spec(&[
-            ("table", &ts, 125, 0),
-            ("ids", &[N], 126, 0),
-            ("gy", &gs, 127, 0),
-        ]);
+        let s = spec(&[("table", &ts, 125, 0), ("ids", &[N], 126, 0), ("gy", &gs, 127, 0)]);
         r.op("embed_bwd", &s, TOL, |r| {
             Ok(vec![r.be.embedding_backward(&table, &ids, &g)?])
         });
@@ -880,15 +832,10 @@ fn linear_ce<Bk: Backend>(r: &mut Runner<'_, Bk>, rows: usize, cols: usize) {
         let x = r.dev(&xs, 131, 0)?;
         let w = r.dev(&ws, 133, -5)?;
         let t = r.targets(N, 132)?;
-        let s = spec(&[
-            ("x", &xs, 131, 0),
-            ("w", &ws, 133, -5),
-            ("targets", &[N], 132, 0),
-        ]);
+        let s = spec(&[("x", &xs, 131, 0), ("w", &ws, 133, -5), ("targets", &[N], 132, 0)]);
         let chunk = CeChunk { rows, cols };
         r.op(&name, &s, TOL, |r| {
-            let out =
-                r.be.linear_cross_entropy_mean(&x, &w, &t, None, chunk, CeGrads::BOTH)?;
+            let out = r.be.linear_cross_entropy_mean(&x, &w, &t, None, chunk, CeGrads::BOTH)?;
             let missing = || OjasError::Unsupported {
                 op: "linear_cross_entropy_mean",
                 detail: "want_grad was set but a gradient is missing".to_string(),
@@ -910,11 +857,7 @@ fn decode_attention<Bk: Backend>(r: &mut Runner<'_, Bk>) {
         let q = r.dev(&qs, 141, 0)?;
         let k = r.dev(&cs, 142, 0)?;
         let v = r.dev(&cs, 143, 0)?;
-        let s = spec(&[
-            ("q", &qs, 141, 0),
-            ("k_cache", &cs, 142, 0),
-            ("v_cache", &cs, 143, 0),
-        ]);
+        let s = spec(&[("q", &qs, 141, 0), ("k_cache", &cs, 142, 0), ("v_cache", &cs, 143, 0)]);
         r.op(name, &format!("{s};kv_len:{T}"), TOL, |r| {
             Ok(vec![r.be.cached_attention_forward(&q, &k, &v, T, None)?])
         });
@@ -1030,9 +973,7 @@ fn clip<Bk: Backend>(r: &mut Runner<'_, Bk>) {
                 if scale != 1.0 {
                     return Err(OjasError::OutOfRange {
                         op: "clip_norm_only",
-                        detail: format!(
-                            "clip_scale({NO_CLIP:e}, {norm}) = {scale}, so the call would scale"
-                        ),
+                        detail: format!("clip_scale({NO_CLIP:e}, {norm}) = {scale}, so the call would scale"),
                     });
                 }
                 Ok(vec![vec![norm]])
@@ -1057,14 +998,7 @@ struct Adam {
 fn adamw_all<Bk: Backend>(r: &Runner<'_, Bk>, st: &mut Adam) -> R<()> {
     let cfg = AdamWConfig::nanolab(1e-3, 0.1);
     for i in 0..st.p.len() {
-        r.be.adamw_step(
-            &mut st.p[i],
-            &st.g[i],
-            &mut st.m[i],
-            &mut st.v[i],
-            st.step,
-            cfg,
-        )?;
+        r.be.adamw_step(&mut st.p[i], &st.g[i], &mut st.m[i], &mut st.v[i], st.step, cfg)?;
     }
     st.step += 1;
     Ok(())
@@ -1287,15 +1221,13 @@ pub fn block_backward<Bk: Backend>(
     let (gga, _gwo) = be.linear_backward(&view(&f.ga, &s3)?, &p.wo, &gx1)?;
     let gg = be.per_head_sigmoid_gate_backward(&f.h1, &p.gw, &p.gb, &f.at, &view(&gga, &s4)?)?;
     let gap = be.permute(&gg.attn_out, &SWAP12)?;
-    let (gqp, gkp, gvp) =
-        be.causal_sdpa_backward(&f.qp, &f.kp, &f.vp, &f.ap, &f.alse, &gap, None)?;
+    let (gqp, gkp, gvp) = be.causal_sdpa_backward(&f.qp, &f.kp, &f.vp, &f.ap, &f.alse, &gap, None)?;
     let gqr = be.permute(&gqp, &SWAP12)?;
     let gkr = be.permute(&gkp, &SWAP12)?;
     let gvb = be.permute(&gvp, &SWAP12)?;
     let gqn = be.rope_half_split_backward(&gqr, cos, sin)?;
     let gkn = be.rope_half_split_backward(&gkr, cos, sin)?;
-    let (gq4, gk4, _gqw, _gkw) =
-        be.rms_qk_norm_backward(&f.q4, &f.k4, &p.qn, &p.kn, &gqn, &gkn, EPS)?;
+    let (gq4, gk4, _gqw, _gkw) = be.rms_qk_norm_backward(&f.q4, &f.k4, &p.qn, &p.kn, &gqn, &gkn, EPS)?;
     let vr = be.value_residual_blend_backward(&f.v4, v0, &p.lam, &gvb)?;
     let (gh1q, gwq) = be.linear_backward(&f.h1, &p.wq, &view(&gq4, &s3)?)?;
     let (gh1k, _gwk) = be.linear_backward(&f.h1, &p.wk, &view(&gk4, &s3)?)?;
@@ -1310,10 +1242,7 @@ pub fn block_backward<Bk: Backend>(
 
 /// The block row's parameters and inputs, uploaded to `be`:
 /// `(params, x, cos, sin, v0, gy)`.
-pub fn block_setup<Bk: Backend>(
-    be: &Bk,
-    host: &Budget,
-) -> R<(BlockParams, Tensor, Tensor, Tensor, Tensor, Tensor)> {
+pub fn block_setup<Bk: Backend>(be: &Bk, host: &Budget) -> R<(BlockParams, Tensor, Tensor, Tensor, Tensor, Tensor)> {
     let dev = |shape: &[usize], seed: u64, e: i32| {
         let n = shape.iter().product();
         be.upload(&Tensor::from_f32(&gen(n, seed, e), shape, host)?)
@@ -1401,9 +1330,7 @@ pub fn check_generator(refdir: &std::path::Path) -> Result<(), String> {
     let mut mine: Vec<u32> = gen(64, 7, 0).iter().map(|v| v.to_bits()).collect();
     let far = 1usize << 27;
     for i in far..far + 64 {
-        mine.push(
-            (((hash32(i as u64, 7) >> 8) as f32 * (2.0 / 16_777_216.0) - 1.0) * 1.0).to_bits(),
-        );
+        mine.push((((hash32(i as u64, 7) >> 8) as f32 * (2.0 / 16_777_216.0) - 1.0) * 1.0).to_bits());
     }
     mine.extend(gen_targets(64, 7));
     if mine != theirs {
@@ -1442,12 +1369,7 @@ pub fn main_rows<Bk: Backend>(
         ));
     }
     let filter: Vec<String> = env("BENCH_ROWS")
-        .map(|s| {
-            s.split(',')
-                .filter(|x| !x.is_empty())
-                .map(str::to_string)
-                .collect()
-        })
+        .map(|s| s.split(',').filter(|x| !x.is_empty()).map(str::to_string).collect())
         .unwrap_or_default();
     check_generator(&refdir)?;
     let out = fs::OpenOptions::new()

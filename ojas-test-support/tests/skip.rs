@@ -23,10 +23,7 @@ fn only_exactly_one_allows_a_skip() {
 fn an_opened_device_is_used_and_nothing_is_sunk() {
     let mut lines = Vec::new();
     for allow in [false, true] {
-        let got =
-            open_or_skip_with::<_, NoDevice>(Gpu::Wgpu, "dev", Ok(7), allow, false, &mut |l| {
-                lines.push(l)
-            });
+        let got = open_or_skip_with::<_, NoDevice>(Gpu::Wgpu, "dev", Ok(7), allow, false, &mut |l| lines.push(l));
         assert_eq!(got, Some(7));
     }
     assert!(lines.is_empty(), "{lines:?}");
@@ -35,14 +32,9 @@ fn an_opened_device_is_used_and_nothing_is_sunk() {
 #[test]
 fn a_failed_open_with_allow_sinks_exactly_one_counted_line() {
     let mut lines = Vec::new();
-    let got = open_or_skip_with::<u8, _>(
-        Gpu::Wgpu,
-        "WgpuBackend::open",
-        Err(NoDevice),
-        true,
-        false,
-        &mut |l| lines.push(l),
-    );
+    let got = open_or_skip_with::<u8, _>(Gpu::Wgpu, "WgpuBackend::open", Err(NoDevice), true, false, &mut |l| {
+        lines.push(l)
+    });
     assert_eq!(got, None);
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(lines[0].starts_with(TOKEN), "{lines:?}");
@@ -59,9 +51,7 @@ fn a_failed_open_without_allow_panics() {
 #[test]
 fn a_forced_open_skips_when_allowed_even_though_the_device_opened() {
     let mut lines = Vec::new();
-    let got = open_or_skip_with::<_, NoDevice>(Gpu::Metal, "dev", Ok(7), true, true, &mut |l| {
-        lines.push(l)
-    });
+    let got = open_or_skip_with::<_, NoDevice>(Gpu::Metal, "dev", Ok(7), true, true, &mut |l| lines.push(l));
     assert_eq!(got, None);
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(lines[0].contains("[metal]"), "{lines:?}");

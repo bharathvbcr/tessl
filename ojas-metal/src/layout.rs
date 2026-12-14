@@ -48,22 +48,19 @@ mod tessl_owned {
     /// Flattened rows per weight-gradient block of tessl's conv backward.
     pub(crate) const CONV1D_BWD_ROWS: usize = tessl::qwen35_bwd::CONV_ROWS_PER_BLOCK as usize;
     /// Widest row tessl's gated-norm backward takes.
-    pub(crate) const GATED_RMS_BWD_MAX_DIM: usize =
-        tessl::qwen35_bwd::GATED_RMS_BWD_MAX_DIM as usize;
+    pub(crate) const GATED_RMS_BWD_MAX_DIM: usize = tessl::qwen35_bwd::GATED_RMS_BWD_MAX_DIM as usize;
     /// Rows per weight-gradient block of tessl's gated-norm backward.
     pub(crate) const GATED_RMS_BWD_ROWS: usize = tessl::qwen35_bwd::GATED_UNITS_PER_BLOCK as usize;
 }
 
 #[cfg(all(target_os = "macos", feature = "metal"))]
 pub(crate) use tessl_owned::{
-    CONV1D_BWD_ROWS, CONV1D_WIDTHS, GATED_RMS_BWD_MAX_DIM, GATED_RMS_BWD_ROWS, SQ_OUT_WORDS,
-    SQ_PIECE,
+    CONV1D_BWD_ROWS, CONV1D_WIDTHS, GATED_RMS_BWD_MAX_DIM, GATED_RMS_BWD_ROWS, SQ_OUT_WORDS, SQ_PIECE,
 };
 
 #[cfg(not(all(target_os = "macos", feature = "metal")))]
 pub(crate) use literal::{
-    CONV1D_BWD_ROWS, CONV1D_WIDTHS, GATED_RMS_BWD_MAX_DIM, GATED_RMS_BWD_ROWS, SQ_OUT_WORDS,
-    SQ_PIECE,
+    CONV1D_BWD_ROWS, CONV1D_WIDTHS, GATED_RMS_BWD_MAX_DIM, GATED_RMS_BWD_ROWS, SQ_OUT_WORDS, SQ_PIECE,
 };
 
 /// The Metal source repeats three of these numbers as `#define`s. A Rust
@@ -91,10 +88,7 @@ mod source_pins {
             format!("#define GATED_RMS_BWD_ROWS {gated_rms_bwd_rows}u"),
             format!("#define CONV1D_BWD_ROWS {conv1d_bwd_rows}u"),
         ] {
-            assert!(
-                SOURCE.contains(&line),
-                "ojas_backend.metal no longer has `{line}`"
-            );
+            assert!(SOURCE.contains(&line), "ojas_backend.metal no longer has `{line}`");
         }
     }
 }
@@ -112,10 +106,7 @@ mod tests {
     #[test]
     fn tessl_numbers_survive_the_conversion() {
         assert_eq!(*CONV1D_WIDTHS.start(), 2);
-        assert_eq!(
-            *CONV1D_WIDTHS.end(),
-            tessl::qwen35_bwd::CONV_MAX_KW as usize
-        );
+        assert_eq!(*CONV1D_WIDTHS.end(), tessl::qwen35_bwd::CONV_MAX_KW as usize);
         const { assert!(CONV1D_BWD_ROWS > 0 && GATED_RMS_BWD_ROWS > 0) };
         assert_eq!(SQ_PIECE, tessl::sq_norm::SQ_PIECE);
         assert_eq!(SQ_OUT_WORDS, tessl::sq_norm::SQ_OUT_WORDS);
@@ -153,12 +144,7 @@ mod tests {
             };
             assert_eq!(
                 conv1d_part_elems("t", &d).unwrap(),
-                tessl::qwen35_bwd::conv1d_silu_bwd_part_len(
-                    batch as u32,
-                    time as u32,
-                    channels as u32,
-                    width as u32
-                ),
+                tessl::qwen35_bwd::conv1d_silu_bwd_part_len(batch as u32, time as u32, channels as u32, width as u32),
                 "conv {d:?}"
             );
         }

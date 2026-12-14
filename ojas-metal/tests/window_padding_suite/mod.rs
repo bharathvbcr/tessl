@@ -119,11 +119,7 @@ pub fn partition_matches_the_reference_and_merge_inverts_it<R: Rig>(rig: &R) {
         let count = b * h.div_ceil(win) * w.div_ceil(win);
         assert_eq!(windows.shape(), &[count, win, win, c], "{what}: shape");
         let got = rig.get(&windows);
-        assert_eq!(
-            bits(&got),
-            bits(&reference_windows(&data, case)),
-            "{what}: windows"
-        );
+        assert_eq!(bits(&got), bits(&reference_windows(&data, case)), "{what}: windows");
         let merged = window_merge(be, &windows, h, w).unwrap_or_else(|e| panic!("{what}: {e:?}"));
         assert_eq!(merged.shape(), &[b, h, w, c], "{what}: merged shape");
         assert_eq!(bits(&rig.get(&merged)), bits(&data), "{what}: round trip");
@@ -145,11 +141,7 @@ pub fn the_padding_is_positive_zero<R: Rig>(rig: &R) {
         let kept = got.iter().filter(|&&v| v == (-1.5f32).to_bits()).count();
         let zeros = got.iter().filter(|&&v| v == 0).count();
         assert_eq!(kept, image, "{what}: every input element lands once");
-        assert_eq!(
-            zeros,
-            got.len() - image,
-            "{what}: every other element is +0.0 (bits 0)"
-        );
+        assert_eq!(zeros, got.len() - image, "{what}: every other element is +0.0 (bits 0)");
     }
 }
 
@@ -185,11 +177,7 @@ pub fn the_remaining_refusals_stand<R: Rig>(rig: &R) {
     let d = shape_op(window_partition(be, &x, 0), "window_partition", "window 0");
     assert!(d.contains("window is 0"), "{d}");
     let windows = rig.put(&pattern(3 * 2 * 4 * 3), &[3, 2, 4, 3]);
-    let d = shape_op(
-        window_merge(be, &windows, 4, 4),
-        "window_merge",
-        "non-square windows",
-    );
+    let d = shape_op(window_merge(be, &windows, 4, 4), "window_merge", "non-square windows");
     assert!(d.contains("not square"), "{d}");
 }
 
@@ -254,10 +242,7 @@ pub fn merge_refuses_sizes_the_windows_cannot_make<R: Rig>(rig: &R) {
     // overflows), before anything is allocated.
     let x = rig.put(&pattern(3 * 3), &[1, 3, 3, 1]);
     assert!(
-        matches!(
-            window_partition(be, &x, usize::MAX),
-            Err(OjasError::OutOfRange { .. })
-        ),
+        matches!(window_partition(be, &x, usize::MAX), Err(OjasError::OutOfRange { .. })),
         "window usize::MAX"
     );
 }
@@ -298,8 +283,8 @@ pub fn windows_and_merge_match_torch<R: Rig>(rig: &R) {
         let want_merged = hex_values(lines.next().expect("merged line"), "merged ");
         assert_eq!(lines.next(), Some("end"));
         let what = f[1];
-        let windows = window_partition(be, &rig.put(&x, &[b, h, w, c]), win)
-            .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        let windows =
+            window_partition(be, &rig.put(&x, &[b, h, w, c]), win).unwrap_or_else(|e| panic!("{what}: {e:?}"));
         assert_eq!(
             bits(&rig.get(&windows)),
             bits(&want_windows),
@@ -308,8 +293,7 @@ pub fn windows_and_merge_match_torch<R: Rig>(rig: &R) {
         // Merge torch's own windows, not ours, so the two directions are
         // checked against torch independently.
         let torch_windows = rig.put(&want_windows, windows.shape());
-        let merged =
-            window_merge(be, &torch_windows, h, w).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        let merged = window_merge(be, &torch_windows, h, w).unwrap_or_else(|e| panic!("{what}: {e:?}"));
         assert_eq!(
             bits(&rig.get(&merged)),
             bits(&want_merged),

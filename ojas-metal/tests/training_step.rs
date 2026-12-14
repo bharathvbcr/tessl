@@ -10,9 +10,7 @@
 mod common;
 
 use common::*;
-use ojas_core::{
-    AdamWConfig, Backend, BackendCore, BackendId, BackendModule, MuonNs5Config, OjasError, Tensor,
-};
+use ojas_core::{AdamWConfig, Backend, BackendCore, BackendId, BackendModule, MuonNs5Config, OjasError, Tensor};
 
 const V: usize = 64;
 const D: usize = 64;
@@ -91,11 +89,7 @@ fn reshape(t: &Tensor, shape: &[usize]) -> Result<Tensor, OjasError> {
 fn resident(b: &impl Backend, ts: &[&Tensor]) {
     if b.id() == BackendId::Metal {
         for t in ts {
-            assert_eq!(
-                t.device(),
-                Some(BackendId::Metal),
-                "an intermediate left the device"
-            );
+            assert_eq!(t.device(), Some(BackendId::Metal), "an intermediate left the device");
         }
     }
 }
@@ -176,9 +170,7 @@ fn zeros_like(t: &Tensor) -> Tensor {
 }
 
 fn moments(p: &Params, mk: impl Fn(Tensor) -> Tensor) -> [(Tensor, Tensor); 9] {
-    let all = [
-        &p.emb, &p.rw, &p.wq, &p.wk, &p.wv, &p.gw, &p.gb, &p.wo, &p.head,
-    ];
+    let all = [&p.emb, &p.rw, &p.wq, &p.wk, &p.wv, &p.gw, &p.gb, &p.wo, &p.head];
     all.map(|t| (mk(zeros_like(t)), mk(zeros_like(t))))
 }
 
@@ -205,11 +197,7 @@ fn metal_training_steps_track_cpu_loss_and_read_back_only_the_loss() {
         let before = counted();
         let waits = m.waits();
         let (ml, mn) = ok("metal step", step(&m, &mut dp, &mut dopt, &dtok, &dtgt, n));
-        assert_eq!(
-            counted(),
-            before,
-            "step {n}: a readback before the loss download"
-        );
+        assert_eq!(counted(), before, "step {n}: a readback before the loss download");
         // `download` charges the backend's budget, the one counted here.
         let loss = ok("download", m.download(&ml));
         // Forward, backward and the optimizer steps are recorded; only the
@@ -221,11 +209,7 @@ fn metal_training_steps_track_cpu_loss_and_read_back_only_the_loss() {
         );
         metal_losses.push(ok("loss", loss.to_f32_vec())[0]);
         let after = counted();
-        assert_eq!(
-            after.0,
-            before.0 + 1,
-            "step {n}: exactly one readback (the loss)"
-        );
+        assert_eq!(after.0, before.0 + 1, "step {n}: exactly one readback (the loss)");
         assert_eq!(after.1, before.1 + 4, "step {n}: the loss is 4 bytes");
         close(&format!("step {n} grad norm"), &[mn], &[cn], 1e-5, 1e-4);
     }
@@ -252,8 +236,7 @@ fn reported_optimizer_scratch_is_the_measured_peak() {
             .unwrap()
             .unwrap();
         assert_eq!(
-            m.optimizer_scratch_bytes(OptimizerKind::AdamW, rows, cols)
-                .unwrap(),
+            m.optimizer_scratch_bytes(OptimizerKind::AdamW, rows, cols).unwrap(),
             Some(0)
         );
         let mut p = up(&m, &rand(&[rows, cols], 1, 0.5));
@@ -264,24 +247,13 @@ fn reported_optimizer_scratch_is_the_measured_peak() {
         m.muon_ns5_step(&mut p, &g, &mut mo, MuonNs5Config::nanolab_default())
             .unwrap();
         m.sync().unwrap();
-        assert_eq!(
-            m.budget().peak_bytes() - live,
-            muon,
-            "[{rows}, {cols}] Muon"
-        );
+        assert_eq!(m.budget().peak_bytes() - live, muon, "[{rows}, {cols}] Muon");
         let mut m1 = up(&m, &rand(&[rows, cols], 4, 0.0));
         let mut m2 = up(&m, &rand(&[rows, cols], 5, 0.0));
         let live = m.budget().live_bytes().unwrap();
         m.budget().reset_peak();
-        m.adamw_step(
-            &mut p,
-            &g,
-            &mut m1,
-            &mut m2,
-            0,
-            AdamWConfig::nanolab(1e-3, 0.0),
-        )
-        .unwrap();
+        m.adamw_step(&mut p, &g, &mut m1, &mut m2, 0, AdamWConfig::nanolab(1e-3, 0.0))
+            .unwrap();
         m.sync().unwrap();
         assert_eq!(m.budget().peak_bytes(), live, "[{rows}, {cols}] AdamW");
     }

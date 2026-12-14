@@ -29,11 +29,7 @@ const EPS: f32 = 1e-5;
 const SCALE: f32 = 0.7;
 
 fn open() -> Option<MetalBackend> {
-    open_or_skip(
-        Gpu::Metal,
-        "MetalBackend::new",
-        MetalBackend::new(Budget::new(1 << 28)),
-    )
+    open_or_skip(Gpu::Metal, "MetalBackend::new", MetalBackend::new(Budget::new(1 << 28)))
 }
 
 fn host(seed: u64, shape: &[usize], near_one: bool) -> Tensor {
@@ -95,27 +91,15 @@ fn agree(
     names: &[&str],
 ) {
     for ((var, cvar), name) in vars.iter().zip(cvars).zip(names) {
-        let grad = tape
-            .grad(*var)
-            .unwrap_or_else(|| panic!("{name}: no gradient"));
-        assert_eq!(
-            grad.device(),
-            Some(BackendId::Metal),
-            "{name}: left the device"
-        );
+        let grad = tape.grad(*var).unwrap_or_else(|| panic!("{name}: no gradient"));
+        assert_eq!(grad.device(), Some(BackendId::Metal), "{name}: left the device");
         let got = gpu.download(grad).unwrap().to_f32_vec().unwrap();
         let want = cpu.grad(*cvar).unwrap().to_f32_vec().unwrap();
         let peak = want.iter().fold(0.0f32, |m, w| m.max(w.abs()));
         assert!(peak > 0.0, "{name}: the CPU gradient is all zero");
-        let worst = got
-            .iter()
-            .zip(&want)
-            .fold(0.0f32, |m, (g, w)| m.max((g - w).abs()));
+        let worst = got.iter().zip(&want).fold(0.0f32, |m, (g, w)| m.max((g - w).abs()));
         eprintln!("{name}: worst {:.2e} of peak {peak:.2e}", worst / peak);
-        assert!(
-            worst <= DEVICE_TOL * peak,
-            "{name}: {worst:e} of peak {peak:e}"
-        );
+        assert!(worst <= DEVICE_TOL * peak, "{name}: {worst:e} of peak {peak:e}");
     }
 }
 
@@ -140,25 +124,16 @@ fn the_encoder_block_backward_runs_on_metal_and_agrees_with_the_cpu() {
     cpu.backward(z).unwrap();
 
     let mut tape = Tape::new(&gpu);
-    let v = k
-        .each_ref()
-        .map(|t| tape.leaf(gpu.upload(t).unwrap()).unwrap());
+    let v = k.each_ref().map(|t| tape.leaf(gpu.upload(t).unwrap()).unwrap());
     let z = net(&mut tape, &v);
     let before = BACKWARD_KERNELS.map(|n| gpu.kernel_dispatches(n));
     let reads = gpu.budget().device_readbacks();
     tape.backward(z).unwrap();
     gpu.sync().unwrap();
     for (n, b) in BACKWARD_KERNELS.iter().zip(before) {
-        assert!(
-            gpu.kernel_dispatches(n) > b,
-            "the backward never dispatched {n}"
-        );
+        assert!(gpu.kernel_dispatches(n) > b, "the backward never dispatched {n}");
     }
-    assert_eq!(
-        gpu.budget().device_readbacks(),
-        reads,
-        "a tensor was read back"
-    );
+    assert_eq!(gpu.budget().device_readbacks(), reads, "a tensor was read back");
     agree(&gpu, &tape, &v, &cpu, &cv, &NAMES);
 }
 
@@ -175,9 +150,7 @@ fn a_checkpointed_encoder_segment_runs_its_backward_on_metal() {
     cpu.backward(z).unwrap();
 
     let mut tape = Tape::new(&gpu);
-    let v = k
-        .each_ref()
-        .map(|t| tape.leaf(gpu.upload(t).unwrap()).unwrap());
+    let v = k.each_ref().map(|t| tape.leaf(gpu.upload(t).unwrap()).unwrap());
     let out = tape.checkpoint(|t| Ok(vec![net(t, &v)])).unwrap();
     tape.backward(out[0]).unwrap();
     agree(&gpu, &tape, &v, &cpu, &cv, &NAMES);
@@ -201,9 +174,7 @@ fn the_channel_layer_norm_neck_runs_its_backward_on_metal() {
     cpu.backward(z).unwrap();
 
     let mut tape = Tape::new(&gpu);
-    let v = k
-        .each_ref()
-        .map(|t| tape.leaf(gpu.upload(t).unwrap()).unwrap());
+    let v = k.each_ref().map(|t| tape.leaf(gpu.upload(t).unwrap()).unwrap());
     let z = neck(&mut tape, &v);
     let before = gpu.kernel_dispatches("ojas_cln_bwd_pos");
     tape.backward(z).unwrap();

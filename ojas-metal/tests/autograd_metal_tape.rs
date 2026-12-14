@@ -22,11 +22,7 @@ const DEVICE_TOL: f32 = 2e-4;
 
 /// The Metal backend, or `None` when `OJAS_ALLOW_NO_GPU=1` and none opens.
 fn open() -> Option<MetalBackend> {
-    open_or_skip(
-        Gpu::Metal,
-        "MetalBackend::new",
-        MetalBackend::new(Budget::new(1 << 28)),
-    )
+    open_or_skip(Gpu::Metal, "MetalBackend::new", MetalBackend::new(Budget::new(1 << 28)))
 }
 
 /// G6 on a real device, after checking that Metal repeats its own bits.
@@ -57,16 +53,14 @@ fn metal_seeded_backward_stays_on_the_device_and_agrees_with_the_cpu() {
         return;
     };
     for doubled in [false, true] {
-        let mut cpu_tape =
-            Tape::new(CpuBackend::new(Budget::new(1 << 26)).with_numerics(Numerics::Exact));
+        let mut cpu_tape = Tape::new(CpuBackend::new(Budget::new(1 << 26)).with_numerics(Numerics::Exact));
         let cg = record(&mut cpu_tape, doubled).unwrap();
         cpu_tape.backward_seeded(cg.root, 0.5).unwrap();
 
         let mut tape = Tape::new(&gpu);
         let g = record(&mut tape, doubled).expect("forward on Metal");
         let before = tape.backend().budget().device_readbacks();
-        tape.backward_seeded(g.root, 0.5)
-            .expect("backward on Metal");
+        tape.backward_seeded(g.root, 0.5).expect("backward on Metal");
         assert_eq!(
             tape.backend().budget().device_readbacks(),
             before,
@@ -80,14 +74,8 @@ fn metal_seeded_backward_stays_on_the_device_and_agrees_with_the_cpu() {
             }
             let got = bits(&tape.backend().download(&grad).unwrap());
             let want = bits(cpu_tape.grad(cvar).unwrap());
-            let peak = want
-                .iter()
-                .map(|b| f32::from_bits(*b).abs())
-                .fold(0.0f32, f32::max);
-            assert!(
-                peak > 0.0,
-                "doubled {doubled} param {i}: the CPU gradient is all zero"
-            );
+            let peak = want.iter().map(|b| f32::from_bits(*b).abs()).fold(0.0f32, f32::max);
+            assert!(peak > 0.0, "doubled {doubled} param {i}: the CPU gradient is all zero");
             for (j, (g, w)) in got.iter().zip(&want).enumerate() {
                 let (g, w) = (f32::from_bits(*g), f32::from_bits(*w));
                 assert!(

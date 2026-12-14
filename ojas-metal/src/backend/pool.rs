@@ -6,9 +6,7 @@
 //! Parity with the CPU is bitwise: the same first-maximum tie rule, the same
 //! ascending gather order, and no arithmetic but one add per covered window.
 
-use ojas_core::{
-    max_pool2d_backward_dims, max_pool2d_forward_dims, MaxPool2dDims, OjasError, Tensor,
-};
+use ojas_core::{max_pool2d_backward_dims, max_pool2d_forward_dims, MaxPool2dDims, OjasError, Tensor};
 
 use super::{product, u32_dim, MetalBackend};
 use crate::link::{Cmd, PoolGeom, Res};
@@ -17,10 +15,7 @@ use crate::link::{Cmd, PoolGeom, Res};
 pub(super) fn geometry(op: &'static str, dims: &MaxPool2dDims) -> Res<PoolGeom> {
     let pair = |v: [usize; 2]| -> Res<[u32; 2]> { Ok([u32_dim(op, v[0])?, u32_dim(op, v[1])?]) };
     // Both the input and the output are indexed by one 32-bit thread id.
-    u32_dim(
-        op,
-        product(op, &[dims.batch, dims.channels, dims.height, dims.width])?,
-    )?;
+    u32_dim(op, product(op, &[dims.batch, dims.channels, dims.height, dims.width])?)?;
     u32_dim(op, product(op, &dims.out_shape())?)?;
     Ok(PoolGeom {
         planes: u32_dim(op, product(op, &[dims.batch, dims.channels])?)?,

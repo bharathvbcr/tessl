@@ -24,10 +24,7 @@ mod common;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use common::*;
-use ojas_core::{
-    lend, BackendCore, BackendFloat, Budget, DType, HostFold, HostSlice, LendRoute, OjasError,
-    Tensor,
-};
+use ojas_core::{lend, BackendCore, BackendFloat, Budget, DType, HostFold, HostSlice, LendRoute, OjasError, Tensor};
 use ojas_metal::MetalBackend;
 
 /// Every window's raw bits, as lent.
@@ -53,15 +50,9 @@ impl HostFold for Bits {
 fn downloaded(m: &MetalBackend, t: &Tensor) -> (DType, Vec<u32>) {
     let h = ok("download", m.download(t));
     let bits = match t.dtype() {
-        DType::F32 => ok("f32", h.f32_slice())
-            .iter()
-            .map(|x| x.to_bits())
-            .collect(),
+        DType::F32 => ok("f32", h.f32_slice()).iter().map(|x| x.to_bits()).collect(),
         DType::U32 => ok("u32", h.u32_slice()).to_vec(),
-        _ => ok("bf16", h.bf16_slice())
-            .iter()
-            .map(|&b| u32::from(b))
-            .collect(),
+        _ => ok("bf16", h.bf16_slice()).iter().map(|&b| u32::from(b)).collect(),
     };
     (t.dtype(), bits)
 }
@@ -101,10 +92,7 @@ fn one_lend_of_resident_tensors_is_one_command_with_no_readback() {
     let half = bf16_up(&m, &[0x7fc1, 0xff80, 0x8000, 0x0001, 0x7f7f]);
     // Recorded work, so the lend has something to wait for.
     let y = ok("silu", m.silu_forward(&x));
-    let want: Vec<(DType, Vec<u32>)> = [&y, &ids, &half]
-        .iter()
-        .map(|t| downloaded(&m, t))
-        .collect();
+    let want: Vec<(DType, Vec<u32>)> = [&y, &ids, &half].iter().map(|t| downloaded(&m, t)).collect();
     let y = ok("silu again", m.silu_forward(&x));
     let waits = m.wait_counts();
     let readbacks = m.budget().device_readbacks();
@@ -112,18 +100,12 @@ fn one_lend_of_resident_tensors_is_one_command_with_no_readback() {
     let (bits, route) = ok("lend", lend(&m, &[&y, &ids, &half], Bits::default()));
     let waited = m.wait_counts().since(&waits);
     assert_eq!(route, LendRoute::InPlace);
-    assert_eq!(
-        bits.got, want,
-        "the lent bits are not what download returns"
-    );
+    assert_eq!(bits.got, want, "the lent bits are not what download returns");
     assert_eq!(waited.lend, 1, "{waited:?}");
     assert_eq!((waited.read, waited.sync), (0, 0), "{waited:?}");
     assert_eq!(m.budget().device_readbacks(), readbacks, "a lend read back");
     let after = m.budget().host_lends();
-    assert_eq!(
-        (after.0 - lends.0, after.1 - lends.1),
-        (3, 1000 * 4 + 5 * 4 + 5 * 2)
-    );
+    assert_eq!((after.0 - lends.0, after.1 - lends.1), (3, 1000 * 4 + 5 * 4 + 5 * 2));
 }
 
 #[test]
@@ -272,10 +254,7 @@ fn a_fold_panic_resumes_on_the_caller_and_does_not_poison() {
     let a = up(&m, &rand(&[8], 5, 1.0));
     let caught = catch_unwind(AssertUnwindSafe(|| lend(&m, &[&a], Panics)));
     let payload = caught.expect_err("the fold's panic reaches the caller");
-    assert_eq!(
-        payload.downcast_ref::<&str>(),
-        Some(&"fold under test panicked")
-    );
+    assert_eq!(payload.downcast_ref::<&str>(), Some(&"fold under test panicked"));
     ok("sync after a fold panic", m.sync());
     let (bits, route) = ok("lend after", lend(&m, &[&a], Bits::default()));
     assert_eq!((bits.got.len(), route), (1, LendRoute::InPlace));
@@ -290,10 +269,9 @@ fn a_call_the_device_cannot_map_is_downloaded_whole_and_a_strided_view_refused()
     let foreign = up(&other, &rand(&[4], 8, 1.0));
     // Each tensor read is counted once: a device tensor downloaded is a
     // readback, a host tensor (handed back as it is) a lend.
-    for (what, extra, want_readbacks, want_lends) in [
-        ("host", &on_host, 1, (1, 16)),
-        ("another device", &foreign, 2, (0, 0)),
-    ] {
+    for (what, extra, want_readbacks, want_lends) in
+        [("host", &on_host, 1, (1, 16)), ("another device", &foreign, 2, (0, 0))]
+    {
         let (r0, l0) = (m.budget().device_readbacks(), m.budget().host_lends());
         let (bits, route) = ok(what, lend(&m, &[&dev, extra], Bits::default()));
         let (r1, l1) = (m.budget().device_readbacks(), m.budget().host_lends());

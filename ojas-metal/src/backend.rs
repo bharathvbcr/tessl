@@ -6307,7 +6307,9 @@ mod tests {
             let ws = m.memory().expect("memory").recommended_working_set;
             let live_before = m.budget().live_bytes().expect("live");
             match m.silu_forward(&x) {
-                Err(OjasError::CapacityExceeded { requested, cap, live }) => {
+                Err(OjasError::CapacityExceeded {
+                    requested, cap, live, ..
+                }) => {
                     assert_eq!(requested, 4 << 16);
                     assert_eq!(cap, ws);
                     assert!(live >= 4 << 16, "live {live}: x is held on the device");

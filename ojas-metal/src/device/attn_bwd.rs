@@ -45,11 +45,7 @@ impl Worker {
         if !geom.scale.is_finite() {
             return Err(metal_err(format!("{op}: attention scale is not finite")));
         }
-        if g.rep == 0
-            || !g.bh.is_multiple_of(g.rep)
-            || g.heads == 0
-            || !g.bh.is_multiple_of(g.heads)
-        {
+        if g.rep == 0 || !g.bh.is_multiple_of(g.rep) || g.heads == 0 || !g.bh.is_multiple_of(g.heads) {
             return Err(metal_err(format!(
                 "{op}: {} query planes do not group by {} heads and {} per KV plane",
                 g.bh, g.heads, g.rep
@@ -83,9 +79,7 @@ impl Worker {
         let q_n = planes * q_len * d;
         let kv_n = (planes / g.rep as usize) * kv_len * d;
         let rows_n = planes * q_len;
-        let bias_n = g
-            .bias
-            .map(|[b, h, t]| b as usize * h as usize * t as usize * kv_len);
+        let bias_n = g.bias.map(|[b, h, t]| b as usize * h as usize * t as usize * kv_len);
         let fits = qv.n == q_n
             && ov.n == q_n
             && gv.n == q_n
@@ -145,11 +139,7 @@ impl Worker {
             | (if g.bias.is_some() { FLAG_BIAS } else { 0 })
             | (if g.has_lens { FLAG_LENS } else { 0 })
             | (if geom.dead_rows { FLAG_DEAD_ROWS } else { 0 })
-            | (if self.bf16_accum() {
-                FLAG_BF16_ACCUM
-            } else {
-                0
-            });
+            | (if self.bf16_accum() { FLAG_BF16_ACCUM } else { 0 });
         let [bias_b, bias_h, bias_q] = g.bias.unwrap_or([1, 1, 1]);
         // A buffer the kernel does not read this call is still bound:
         // Metal's validation wants every declared argument set.

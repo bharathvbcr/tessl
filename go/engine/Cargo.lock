@@ -31,8 +31,8 @@ dependencies = [
 
 [[package]]
 name = "gusset"
-version = "0.0.2"
-source = "git+https://github.com/bharathvbcr/gusset?rev=984209b542885b10b43e3d9aaf2073fd871e9eb9#984209b542885b10b43e3d9aaf2073fd871e9eb9"
+version = "0.0.3"
+source = "git+https://github.com/bharathvbcr/gusset?tag=v0.0.3#ffae8aa4577cdc3a8b21e0e4d67e282001c19dfd"
 dependencies = [
  "libc",
  "static_assertions",

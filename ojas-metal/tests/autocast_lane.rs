@@ -163,13 +163,7 @@ fn the_bf16_lane_charges_its_operand_copies() {
 /// and the `[o, c * kh * kw]` weight, then the layout pass and the bias add on
 /// the host. The convolution's exact lane runs that same NT GEMM, so its
 /// bits must equal this.
-fn conv_by_linear(
-    m: &MetalBackend,
-    x: &Tensor,
-    w: &Tensor,
-    bias: &Tensor,
-    p: Conv2dParams,
-) -> Vec<f32> {
+fn conv_by_linear(m: &MetalBackend, x: &Tensor, w: &Tensor, bias: &Tensor, p: Conv2dParams) -> Vec<f32> {
     let [n, c, h, wd] = [x.shape()[0], x.shape()[1], x.shape()[2], x.shape()[3]];
     let [o, kh, kw] = [w.shape()[0], w.shape()[2], w.shape()[3]];
     let (oh, ow) = (
@@ -207,8 +201,7 @@ fn conv_by_linear(
     for img in 0..n {
         for ch in 0..o {
             for pixel in 0..oh * ow {
-                y[(img * o + ch) * oh * ow + pixel] =
-                    prod[(img * oh * ow + pixel) * o + ch] + bs[ch];
+                y[(img * o + ch) * oh * ow + pixel] = prod[(img * oh * ow + pixel) * o + ch] + bs[ch];
             }
         }
     }
@@ -261,18 +254,8 @@ fn bf16_exact_conv2d_forward_runs_the_bf16_lane() {
         let (lane, lane_n) = counted(&m, || m.conv2d_forward(&x, &w, Some(&bias), p));
         // The bf16 lane casts the im2col matrix and the weight to bf16
         // before the GEMM.
-        assert_eq!(
-            lane_n,
-            exact_n + casts(&m),
-            "case {i}: bf16 lane dispatches"
-        );
-        close(
-            "lane vs exact lane",
-            &down(&lane),
-            &down(&exact),
-            ATOL,
-            RTOL,
-        );
+        assert_eq!(lane_n, exact_n + casts(&m), "case {i}: bf16 lane dispatches");
+        close("lane vs exact lane", &down(&lane), &down(&exact), ATOL, RTOL);
         // The CPU reference on the same bf16-exact values.
         let want = ok(
             "cpu",
@@ -283,13 +266,7 @@ fn bf16_exact_conv2d_forward_runs_the_bf16_lane() {
                 p,
             ),
         );
-        close(
-            "lane vs cpu",
-            &down(&lane),
-            &ok("want", want.to_f32_vec()),
-            ATOL,
-            RTOL,
-        );
+        close("lane vs cpu", &down(&lane), &ok("want", want.to_f32_vec()), ATOL, RTOL);
         if !m.has_tensorops() {
             assert_eq!(bits(&lane), bits(&exact), "no TensorOps: the exact lane");
         }
@@ -310,10 +287,7 @@ fn bf16_exact_conv2d_forward_runs_the_bf16_lane() {
         );
         let got: Vec<u32> = down(&exact).iter().map(|v| v.to_bits()).collect();
         let want: Vec<u32> = by_linear.iter().map(|v| v.to_bits()).collect();
-        assert_eq!(
-            got, want,
-            "case {i}: f32 conv is not the exact NT GEMM's bits"
-        );
+        assert_eq!(got, want, "case {i}: f32 conv is not the exact NT GEMM's bits");
     }
 }
 
@@ -360,10 +334,7 @@ fn the_conv_bf16_lane_charges_its_operand_copies() {
             Err(OjasError::CapacityExceeded { .. })
         ));
     } else {
-        ok(
-            "no TensorOps: no copies",
-            tight.conv2d_forward(&x, &w, None, p),
-        );
+        ok("no TensorOps: no copies", tight.conv2d_forward(&x, &w, None, p));
     }
     ok("exact lane", tight.conv2d_forward(&xp, &wp, None, p));
 }

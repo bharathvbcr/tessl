@@ -49,10 +49,7 @@ fn the_metal_tape_matches_transformers_and_the_cpu_tape() {
     let got = on_metal(&m, ActivationCheckpoint::Off);
     let want = reference_loss();
     let rel = (f64::from(got.loss) - want).abs() / want.abs();
-    eprintln!(
-        "metal loss {} vs transformers {want} (rel {rel:.2e})",
-        got.loss
-    );
+    eprintln!("metal loss {} vs transformers {want} (rel {rel:.2e})", got.loss);
     assert!(rel <= LOSS_BOUND, "loss {} vs {want}", got.loss);
     let worst = compare_to_reference(&got.grads, METAL_GRAD_BOUND);
     eprintln!("worst gradient against transformers: {worst:.3e} of its peak");
@@ -61,11 +58,7 @@ fn the_metal_tape_matches_transformers_and_the_cpu_tape() {
     let (g, c) = (host(&got.grads), host(&cpu_run.grads));
     for (i, (g, c)) in g.iter().zip(&c).enumerate() {
         let peak = c.iter().fold(0.0f32, |p, x| p.max(x.abs()));
-        let err = g
-            .iter()
-            .zip(c)
-            .map(|(a, b)| (a - b).abs())
-            .fold(0.0f32, f32::max);
+        let err = g.iter().zip(c).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
         assert!(
             err / peak <= METAL_GRAD_BOUND,
             "parameter {i}: {:.3e} of its peak against the CPU tape",
@@ -103,13 +96,7 @@ fn a_bf16_frozen_base_gives_the_f32_bits_on_metal() {
     };
     let up = |t: &Tensor| m.upload(t).unwrap();
     let full = run(m.clone(), up, ActivationCheckpoint::Blocks);
-    let half = run_with(
-        m.clone(),
-        up,
-        ActivationCheckpoint::Blocks,
-        DType::Bf16,
-        DType::F32,
-    );
+    let half = run_with(m.clone(), up, ActivationCheckpoint::Blocks, DType::Bf16, DType::F32);
     assert_eq!(half.loss.to_bits(), full.loss.to_bits());
     assert_eq!(bits(&half.grads), bits(&full.grads));
 }
@@ -128,13 +115,7 @@ fn a_bf16_tied_table_gives_the_f32_bits_on_metal() {
     };
     let up = |t: &Tensor| m.upload(t).unwrap();
     let full = run(m.clone(), up, ActivationCheckpoint::Blocks);
-    let half = run_with(
-        m.clone(),
-        up,
-        ActivationCheckpoint::Blocks,
-        DType::Bf16,
-        DType::Bf16,
-    );
+    let half = run_with(m.clone(), up, ActivationCheckpoint::Blocks, DType::Bf16, DType::Bf16);
     assert_eq!(half.loss.to_bits(), full.loss.to_bits());
     assert_eq!(bits(&half.grads), bits(&full.grads));
 }

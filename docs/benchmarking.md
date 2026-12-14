@@ -204,7 +204,7 @@ file that changed fails the run with nothing published.
 | --- | --- |
 | `paired_bins.sh ROUNDS OUT ARGS` with `BENCH_BINS="before=A after=B"` | `bench_paired --format metrics --rounds N --out OUT.json "before=A ARGS" "after=B ARGS"` |
 | `paired_qwen35_step.sh ROUNDS OUT T:MID:MODE[:EXTRA]` | `bench_paired --format metrics --rounds N "cfg1:TESSL_MID_COMMIT=3,METAL_RUNTIME_MID_COMMIT==bench_qwen35_train T --step-only --step=T --async EXTRA" "cfg2:..."`. `--step` prints `METRIC train_step_s_t{T}`, `device_peak_gib_t{T}` and `peak_footprint_gb_t{T}` (the process's lifetime peak footprint, the figure `/usr/bin/time -l` printed). Name a frozen build by its path in the command. |
-| `paired_cross_runtime.py --lanes torch,mlx` | `bench_paired --format rows:shape,backend,gflops --evidence --clean-env --keys "$LADDER" --compare tensorops-f32:mps-f32 --compare tensorops-tf32:mps-f32 --compare tensorops-bf16:mps-bf16 --compare tensorops-f32:mlx-f32 --compare tensorops-tf32:mlx-f32 --compare tensorops-bf16:mlx-bf16 --out bench/results/gemm_speed_ladder.json "tessl:BENCH_SHAPES=\"$SHAPES\",BENCH_ITERS=30,BENCH_WARMUP=10=target/release/bench_gemm_sweep" "py:BENCH_SHAPES=\"$SHAPES\"=python3 bench/gemm_sweep_mlx.py --lanes torch,mlx --dtypes f32,bf16 --iters 30 --warmup 10"` (`$SHAPES` is the comma list, `$LADDER` the same list as `--keys`). A ratio is tessl GFLOP/s over the other's, so above 1 tessl is faster. |
+| `paired_cross_runtime.py --lanes torch,mlx` | `scripts/bench_gemm_paired.sh` (runs A/A controls first, then precision-matched `bf16`/`f32`, then a separate `tf32-relaxed` artifact, all through `bench_paired --format rows:shape,backend,gflops --evidence --clean-env --max-spread 1.25` with inline `f64` parity in `bench_gemm_sweep` and pinned `git_sha`, `torch_version`, `mlx_version`, `macos_version`, and `device_name` metadata). A ratio is tessl GFLOP/s over the other's, so above 1 tessl is faster. |
 | `attn_paired.py --impl tessl-decode --batched 1` | `bench_paired --format rows:cfg,runtime,median_ms --require batched=1 --evidence --clean-env --keys "$CFGS" --compare tessl-decode:torch-mps --compare tessl-decode:mlx --out OUT.json "tessl:BENCH_ATTN_CFGS=\"$CFGS\",BENCH_ITERS=20,BENCH_WARMUP=5,BENCH_ATTN_BATCHED=1=target/release/bench_flash_attn" "py:BENCH_ATTN_BATCHED=1=python3 bench/flash_attn_torch_mlx.py --cfgs $CFGS --lanes torch,mlx --iters 20 --warmup 5"`. A ratio is tessl ms over the other's, so above 1 tessl is slower. `--impl tessl|tessl-tiled|tessl-rows` is a different first variant in `--compare`. The decode path is `Tq == 1` only, so `$CFGS` holds the decode configs; the old driver dropped the prefill ones itself, now the caller names them. |
 
 What each script did, and where it went:
@@ -615,27 +615,34 @@ per call rather than per allocation matters: the two `gemv_q4` arms share one
 `y`, and a buffer seeded once would be filled by the first arm before the second
 was checked.
 
-## Measured — tessl against PyTorch MPS, M5 Pro
+## Measured — tessl against PyTorch MPS & MLX, M5 Pro
 
-`bench_paired --format rows:shape,backend,gflops` (the `paired_cross_runtime.py` driver that produced these files was replaced by it; see "Paired rounds"), alternating the
-lanes round by round per the protocol above. Raw data:
-`bench/results/gemm_speed_ladder_m5pro.json` (run 1, top panel),
-`gemm_speed_ladder_m5pro_b.json` (run 2) and
-`gemm_speed_bf16_confirm_m5pro.json` (9 rounds, bf16 only). These three files
-were imported from the MLSystemsLab copy of this crate (see
-[Provenance of `bench/results/`](#provenance-of-benchresults)): they are that
-copy's measurements, not a run of this tree's kernels.
+Cross-runtime GEMM comparisons run through `scripts/bench_gemm_paired.sh`, which
+drives `bench_paired --format rows:shape,backend,gflops --evidence --clean-env --max-spread 1.25`
+across three gated stages:
 
-![GEMM speed ratio, tessl over PyTorch MPS](img/gemm_tessl_vs_pytorch.svg)
+1. **A/A noise-floor controls** (`tessl` vs `tessl`, `torch` vs `torch`, and `mlx` vs `mlx`)
+   using `BENCH_BACKEND_SUFFIX` / `--variant-suffix`. If any A/A control exceeds the 1.25×
+   spread gate, the pipeline exits 3 and refuses to publish any A/B ratio.
+2. **Precision-matched comparisons** (`tensorops-bf16` vs `mps-bf16`/`mlx-bf16` and exact
+   `tensorops-f32` vs `mps-f32`/`mlx-f32`), with inline `f64` output parity checked on every
+   shape and lane outside the timed loop in `bench_gemm_sweep`, and `git_sha`, `torch_version`,
+   `mlx_version`, `macos_version`, and `device_name` recorded on every JSON artifact.
+3. **Separate accuracy-trading comparisons** (`tensorops-tf32` vs `mps-f32`/`mlx-f32`) written
+   to their own artifact (`gemm_tf32_relaxed.json`), because `tf32-relaxed` trades mantissa
+   precision against PyTorch's full-precision `f32` and is not a like-for-like comparison.
 
-- **bf16 is at parity with PyTorch** — geomean 0.98–1.03× across three
-  independent runs, with per-shape medians between 0.86× and 1.34×.
-- **Exact f32 is within noise of parity** (1.04–1.07× geomean). The 512³ and
-  1024³ bars sit above 1× but their ranges reach below it: that size is inside
-  the dispatch floor, so it measures submit latency, not the kernel.
-- **tf32-relaxed is ~2.1× PyTorch's f32**, but the numerics differ. PyTorch's
-  f32 lane is full precision; this lane trades mantissa bits, so it is not a
-  like-for-like win.
+**Current HEAD gate status (noise-floor refusal, no unverified ratios published):**
+The historical files `bench/results/gemm_speed_ladder_m5pro.json`,
+`bench/results/gemm_speed_ladder_m5pro_b.json`, and
+`bench/results/gemm_speed_bf16_confirm_m5pro.json` were imported from the external MLSystemsLab
+copy of this crate (`bench/results/PROVENANCE.md`), omitted PyTorch and MLX versions, lacked
+inline output parity, and failed the hard 1.25× paired-spread gate; their ratios are no longer
+published as headline claims. On HEAD, the 2026-11-09 M5 Pro re-measure against PyTorch 2.15.0
+MPS was refused by `bench_paired` at the 1.25× bound (A/A controls spread up to 4.1× on `tessl`
+and 2.8× on PyTorch; see `bench/results/gemm_speed_bf16_vs_torch215_m5pro_verdict.txt`). No
+HEAD cross-runtime GEMM speedup ratio is published until a quiet Apple Silicon run of
+`scripts/bench_gemm_paired.sh` clears all gates.
 
 The attention files store a time ratio (`tessl_ms / other_ms`,
 the retired `attn_paired.py`), the inverse of this axis. They are imported and

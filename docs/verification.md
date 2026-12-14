@@ -173,32 +173,17 @@ STRESS_SEED=0xdeadbeef cargo test --release --lib -- --test-threads=1 gemm_fuzz_
 ```
 
 Deterministic and seeded, so a failure prints the seed and shape and reproduces
-exactly.
-
-> [!CAUTION]
-> Everything this section said before 2026-08-31 was wrong, and wrong in the
-> way this document exists to prevent. It documented a test named
-> `gemm_randomized_shape_fuzz` and two environment variables `GEMM_FUZZ_SEED`
-> and `GEMM_FUZZ_CASES`. None of the three exist. The command it told you to run
-> therefore matched no test and printed:
->
-> ```
-> running 0 tests
-> test result: ok. 0 passed; 0 failed; 89 filtered out
-> ```
->
-> A verification command that runs nothing and reports `ok` is worse than no
-> command, because it converts an unexamined kernel into a documented green
-> tick. It also claimed the fuzzer "asserts its own coverage — every kernel
-> `gemm` can select must be chosen for at least 1% of cases or the run fails".
-> No such assertion is implemented. Per-kernel coverage accounting would be
-> worth having; until it exists, the fuzzer checks correctness on the shapes it
-> happens to draw and nothing more.
+exactly. Both `gemm_fuzz_quick` (160 cases) and `gemm_fuzz_deep` (2500 cases)
+track dispatches across all six selectable NN kernels (`nn_coop_kernel` wide and
+narrow, `nn_f32_route` single and split-K, and `dispatch_simdgroup` aligned and
+edges), print per-kernel counts, and panic if any selectable NN kernel receives
+under 1% of NN cases.
 
 **Malformed env values panic rather than falling back.** A seed parsed with
 `.ok()` and silently discarded means a soak across eight seeds re-runs one seed
-eight times and reports success every time. `STRESS_SEED` accepts hex or
-decimal and refuses anything else loudly.
+eight times and reports success every time. `STRESS_SEED` accepts a non-zero
+decimal or `0x`-prefixed `u64` hex value and panics loudly on empty, zero,
+malformed, or overflowing input.
 
 ## 4. Hostile input across the `nn` surface
 

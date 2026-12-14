@@ -76,18 +76,9 @@ pub fn run<B: Backend>(b: &B, warmup: usize, rounds: usize, iters: usize) -> [St
     let scales = scales.expect("this backend keeps the gate scale");
     b.sync().expect("sync");
 
-    let mut fwd = || {
-        b.per_head_sigmoid_gate_forward(&x, &w, &bias, &attn)
-            .map(drop)
-    };
-    let mut fwd_save = || {
-        b.per_head_sigmoid_gate_forward_saving(&x, &w, &bias, &attn)
-            .map(drop)
-    };
-    let mut bwd = || {
-        b.per_head_sigmoid_gate_backward(&x, &w, &bias, &attn, &gy)
-            .map(drop)
-    };
+    let mut fwd = || b.per_head_sigmoid_gate_forward(&x, &w, &bias, &attn).map(drop);
+    let mut fwd_save = || b.per_head_sigmoid_gate_forward_saving(&x, &w, &bias, &attn).map(drop);
+    let mut bwd = || b.per_head_sigmoid_gate_backward(&x, &w, &bias, &attn, &gy).map(drop);
     let mut bwd_saved = || {
         b.per_head_sigmoid_gate_backward_saved(&x, &w, &bias, &attn, &gy, &scales)
             .map(drop)
@@ -104,11 +95,7 @@ pub fn run<B: Backend>(b: &B, warmup: usize, rounds: usize, iters: usize) -> [St
         for _ in 0..iters {
             // Each pair (plain, saved) alternates which runs first.
             for pair in [[0usize, 1], [2, 3]] {
-                let order = if round % 2 == 0 {
-                    pair
-                } else {
-                    [pair[1], pair[0]]
-                };
+                let order = if round % 2 == 0 { pair } else { [pair[1], pair[0]] };
                 for i in order {
                     let t = timed(b, &mut *variants[i]);
                     samples[i].push(t);
@@ -133,10 +120,7 @@ pub fn report(device: &str, rounds: usize, iters: usize, s: &[Stat; 4]) -> Strin
          plus Backend::sync\n\n| variant | min µs | median µs |\n|---|---:|---:|\n"
     );
     for v in s {
-        out.push_str(&format!(
-            "| {} | {:.1} | {:.1} |\n",
-            v.name, v.min_us, v.median_us
-        ));
+        out.push_str(&format!("| {} | {:.1} | {:.1} |\n", v.name, v.min_us, v.median_us));
     }
     out.push_str(&format!(
         "\nforward_saving / forward: min {:.3}, median {:.3}\n\

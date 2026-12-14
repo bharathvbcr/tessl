@@ -4,15 +4,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use ojas_cluster::{
-    emeans_assign, emeans_fit, epoch_permutation, sample_subset_sorted, BatchLaw, ClusterDevice,
-    CpuMath, EmeansConfig, EmeansEngine, EmeansFit, EmeansSession, MetalPrecision, SplitMix64,
-    UNASSIGNED_LABEL,
+    emeans_assign, emeans_fit, epoch_permutation, sample_subset_sorted, BatchLaw, ClusterDevice, CpuMath, EmeansConfig,
+    EmeansEngine, EmeansFit, EmeansSession, MetalPrecision, SplitMix64, UNASSIGNED_LABEL,
 };
 #[cfg(all(target_os = "macos", feature = "metal"))]
 use ojas_core::BudgetTrimHandler;
 use ojas_core::{
-    BackendId, Budget, DType, DeviceBuffer, FenceError, HostLease, HostLeaseMut, MappedBuffer,
-    OjasError, Scratch, Tensor, Timeline,
+    BackendId, Budget, DType, DeviceBuffer, FenceError, HostLease, HostLeaseMut, MappedBuffer, OjasError, Scratch,
+    Tensor, Timeline,
 };
 
 static SERIAL: Mutex<()> = Mutex::new(());
@@ -34,11 +33,7 @@ fn open_metal_engine(precision: MetalPrecision, budget: &Budget) -> Option<Emean
     }
     #[cfg(all(target_os = "macos", feature = "metal"))]
     {
-        ojas_test_support::skip::open_or_skip(
-            ojas_test_support::skip::Gpu::Metal,
-            "Metal engine",
-            res,
-        )
+        ojas_test_support::skip::open_or_skip(ojas_test_support::skip::Gpu::Metal, "Metal engine", res)
     }
 }
 
@@ -210,14 +205,7 @@ fn make_golden_mixture(
     x
 }
 
-fn exact_f64_eval_objective(
-    x: &[f32],
-    n: usize,
-    d: usize,
-    c: &[f32],
-    k: usize,
-    spherical: bool,
-) -> f64 {
+fn exact_f64_eval_objective(x: &[f32], n: usize, d: usize, c: &[f32], k: usize, spherical: bool) -> f64 {
     let mut total = 0.0_f64;
     for i in 0..n {
         let xr = &x[i * d..(i + 1) * d];
@@ -271,11 +259,7 @@ fn assert_fits_bit_identical(fit_a: &EmeansFit, fit_b: &EmeansFit, context: &str
         fit_a.cluster_counts, fit_b.cluster_counts,
         "{context}: cluster_counts mismatch"
     );
-    assert_eq!(
-        fit_a.usage.len(),
-        fit_b.usage.len(),
-        "{context}: usage len mismatch"
-    );
+    assert_eq!(fit_a.usage.len(), fit_b.usage.len(), "{context}: usage len mismatch");
     for (idx, (&ua, &ub)) in fit_a.usage.iter().zip(&fit_b.usage).enumerate() {
         assert_eq!(
             ua.to_bits(),
@@ -302,10 +286,7 @@ fn assert_fits_bit_identical(fit_a: &EmeansFit, fit_b: &EmeansFit, context: &str
     );
     for (ep, (sa, sb)) in fit_a.epoch_stats.iter().zip(&fit_b.epoch_stats).enumerate() {
         assert_eq!(sa.epoch, sb.epoch, "{context}: epoch[{ep}] index");
-        assert_eq!(
-            sa.rows_seen, sb.rows_seen,
-            "{context}: epoch[{ep}] rows_seen"
-        );
+        assert_eq!(sa.rows_seen, sb.rows_seen, "{context}: epoch[{ep}] rows_seen");
         assert_eq!(
             sa.batch_updates, sb.batch_updates,
             "{context}: epoch[{ep}] batch_updates"
@@ -334,8 +315,7 @@ fn verify_streaming_parity_for_engine(
 ) {
     let io_budget = Budget::new(64 << 20);
     let x_tensor = Tensor::from_f32(x_data, &[n, d], &io_budget).expect("x_tensor");
-    let init_tensor =
-        Tensor::from_f32(&x_data[..cfg.k * d], &[cfg.k, d], &io_budget).expect("init_tensor");
+    let init_tensor = Tensor::from_f32(&x_data[..cfg.k * d], &[cfg.k, d], &io_budget).expect("init_tensor");
 
     let fit_resident = engine
         .fit_with_init(&x_tensor, &init_tensor, cfg)
@@ -374,16 +354,12 @@ fn verify_streaming_parity_for_engine(
                     let r = row_idx as usize;
                     chunk_f32.extend_from_slice(&x_data[r * d..(r + 1) * d]);
                 }
-                let chunk_t =
-                    Tensor::from_f32(&chunk_f32, &[c_len, d], &io_budget).expect("chunk tensor");
+                let chunk_t = Tensor::from_f32(&chunk_f32, &[c_len, d], &io_budget).expect("chunk tensor");
 
                 let (acc, maybe_labels) = session.accumulate(&chunk_t).expect("accumulate");
                 assert_eq!(acc.rows_accepted, c_len);
                 assert_eq!(acc.remaining_in_batch, b_len - (sub_off + c_len));
-                assert_eq!(
-                    acc.remaining_in_epoch,
-                    rows_this_epoch - (pos + sub_off + c_len)
-                );
+                assert_eq!(acc.remaining_in_epoch, rows_this_epoch - (pos + sub_off + c_len));
                 assert_eq!(acc.batch_ready, sub_off + c_len == b_len);
 
                 if final_epoch && cfg.capture_assignments {
@@ -517,30 +493,9 @@ fn test_streaming_session_is_bit_identical_to_emeans_fit_on_cpu_and_metal() {
         };
         assert_eq!(metal_engine.device(), ClusterDevice::Metal { precision });
         let tag = format!("metal-{precision:?}");
-        verify_streaming_parity_for_engine(
-            &metal_engine,
-            &x_euc,
-            n,
-            d,
-            &cfg_euc,
-            &format!("{tag}-euc"),
-        );
-        verify_streaming_parity_for_engine(
-            &metal_engine,
-            &x_sph,
-            n,
-            d,
-            &cfg_sph,
-            &format!("{tag}-sph"),
-        );
-        verify_streaming_parity_for_engine(
-            &metal_engine,
-            &x_euc,
-            n,
-            d,
-            &cfg_frac,
-            &format!("{tag}-frac"),
-        );
+        verify_streaming_parity_for_engine(&metal_engine, &x_euc, n, d, &cfg_euc, &format!("{tag}-euc"));
+        verify_streaming_parity_for_engine(&metal_engine, &x_sph, n, d, &cfg_sph, &format!("{tag}-sph"));
+        verify_streaming_parity_for_engine(&metal_engine, &x_euc, n, d, &cfg_frac, &format!("{tag}-frac"));
         drop(metal_engine);
         assert_eq!(metal_budget.live_bytes().unwrap(), 0);
     }
@@ -577,11 +532,9 @@ fn test_metal_k1024_multi_epoch_revival_repeat_and_streaming_bit_identity() {
 
     let io_budget = Budget::new(64 << 20);
     let x_euc_t = Tensor::from_f32(&x_euc, &[n, d], &io_budget).expect("x_euc tensor");
-    let init_euc_t =
-        Tensor::from_f32(&x_euc[..k * d], &[k, d], &io_budget).expect("init_euc tensor");
+    let init_euc_t = Tensor::from_f32(&x_euc[..k * d], &[k, d], &io_budget).expect("init_euc tensor");
     let x_sph_t = Tensor::from_f32(&x_sph, &[n, d], &io_budget).expect("x_sph tensor");
-    let init_sph_t =
-        Tensor::from_f32(&x_sph[..k * d], &[k, d], &io_budget).expect("init_sph tensor");
+    let init_sph_t = Tensor::from_f32(&x_sph[..k * d], &[k, d], &io_budget).expect("init_sph tensor");
 
     for precision in [
         MetalPrecision::Bf16,
@@ -602,11 +555,7 @@ fn test_metal_k1024_multi_epoch_revival_repeat_and_streaming_bit_identity() {
             let fit_1 = metal_engine
                 .fit_with_init(x_t, init_t, cfg)
                 .expect("fit_with_init run 1");
-            assert_eq!(
-                fit_1.epoch_stats.len(),
-                3,
-                "{ctx}: expected 3 passes for nepochs=2.5"
-            );
+            assert_eq!(fit_1.epoch_stats.len(), 3, "{ctx}: expected 3 passes for nepochs=2.5");
             let total_revived: usize = fit_1.epoch_stats.iter().map(|s| s.revived_clusters).sum();
             assert!(
                 total_revived >= 128,
@@ -621,27 +570,14 @@ fn test_metal_k1024_multi_epoch_revival_repeat_and_streaming_bit_identity() {
                 .expect("fit_with_init run 3");
 
             assert_fits_bit_identical(&fit_1, &fit_2, &format!("{ctx}-repeat-1v2"));
-            assert_eq!(
-                fit_1.labels, fit_2.labels,
-                "{ctx}: repeat 1v2 labels mismatch"
-            );
+            assert_eq!(fit_1.labels, fit_2.labels, "{ctx}: repeat 1v2 labels mismatch");
             assert_fits_bit_identical(&fit_1, &fit_3, &format!("{ctx}-repeat-1v3"));
-            assert_eq!(
-                fit_1.labels, fit_3.labels,
-                "{ctx}: repeat 1v3 labels mismatch"
-            );
+            assert_eq!(fit_1.labels, fit_3.labels, "{ctx}: repeat 1v3 labels mismatch");
             drop(fit_1);
             drop(fit_2);
             drop(fit_3);
 
-            verify_streaming_parity_for_engine(
-                &metal_engine,
-                x_slice,
-                n,
-                d,
-                cfg,
-                &format!("{ctx}-stream"),
-            );
+            verify_streaming_parity_for_engine(&metal_engine, x_slice, n, d, cfg, &format!("{ctx}-stream"));
         }
 
         drop(metal_engine);
@@ -733,10 +669,7 @@ fn run_early_drop_and_200_reuse_check(device: ClusterDevice) -> bool {
 
         if iter == 99 && matches!(device, ClusterDevice::Metal { .. }) {
             let freed = engine.trim_pool();
-            assert!(
-                freed > 0,
-                "Metal engine pool should have cached bytes to trim"
-            );
+            assert!(freed > 0, "Metal engine pool should have cached bytes to trim");
             assert_eq!(
                 engine_budget.live_bytes().unwrap(),
                 0,
@@ -820,9 +753,7 @@ fn test_mapped_shared_buf_cross_runtime_safety_and_budget_trim_handler() {
         .expect("cpu engine");
         let cfg = EmeansConfig::new(k);
         let fit_f32 = cpu_eng.fit(&mapped_f32, &cfg).expect("cpu fit mapped f32");
-        let fit_bf16 = cpu_eng
-            .fit(&mapped_bf16, &cfg)
-            .expect("cpu fit mapped bf16");
+        let fit_bf16 = cpu_eng.fit(&mapped_bf16, &cfg).expect("cpu fit mapped bf16");
         let (lbls, obj) = cpu_eng
             .assign(&mapped_bf16, &fit_f32.centroids, false, 64)
             .expect("cpu assign mapped bf16");
@@ -841,9 +772,7 @@ fn test_mapped_shared_buf_cross_runtime_safety_and_budget_trim_handler() {
     #[cfg(all(target_os = "macos", feature = "metal"))]
     {
         let metal_probe_budget = Budget::new(128 << 20);
-        let Some(metal_eng) =
-            open_metal_engine(MetalPrecision::Bf16AssignF32Stats, &metal_probe_budget)
-        else {
+        let Some(metal_eng) = open_metal_engine(MetalPrecision::Bf16AssignF32Stats, &metal_probe_budget) else {
             return;
         };
 
@@ -851,24 +780,17 @@ fn test_mapped_shared_buf_cross_runtime_safety_and_budget_trim_handler() {
         let producer_budget = Budget::new(64 << 20);
 
         // Allocate `F32` SharedAlloc on foreign `producer_rt`.
-        let alloc_f32 = tessl::shared_buf::SharedAlloc::new(&producer_rt, x_vec.len() * 4)
-            .expect("SharedAlloc f32");
+        let alloc_f32 = tessl::shared_buf::SharedAlloc::new(&producer_rt, x_vec.len() * 4).expect("SharedAlloc f32");
         let sbuf_f32 = alloc_f32.shared_buf();
         {
             let mut w = sbuf_f32.host_write().expect("host_write f32");
             w.as_f32_mut().expect("as_f32_mut").copy_from_slice(&x_vec);
         }
-        let mapped_f32 = Tensor::from_mapped(
-            Arc::new(sbuf_f32.clone()),
-            &[n, d],
-            DType::F32,
-            &producer_budget,
-        )
-        .expect("Tensor::from_mapped f32");
+        let mapped_f32 = Tensor::from_mapped(Arc::new(sbuf_f32.clone()), &[n, d], DType::F32, &producer_budget)
+            .expect("Tensor::from_mapped f32");
 
         // Allocate `Bf16` SharedAlloc on foreign `producer_rt`.
-        let alloc_bf16 = tessl::shared_buf::SharedAlloc::new(&producer_rt, x_vec.len() * 2)
-            .expect("SharedAlloc bf16");
+        let alloc_bf16 = tessl::shared_buf::SharedAlloc::new(&producer_rt, x_vec.len() * 2).expect("SharedAlloc bf16");
         let sbuf_bf16 = alloc_bf16.shared_buf();
         {
             let mut w = sbuf_bf16.host_write().expect("host_write bf16");
@@ -879,13 +801,8 @@ fn test_mapped_shared_buf_cross_runtime_safety_and_budget_trim_handler() {
                 dst[2 * i + 1] = b[1];
             }
         }
-        let mapped_bf16 = Tensor::from_mapped(
-            Arc::new(sbuf_bf16.clone()),
-            &[n, d],
-            DType::Bf16,
-            &producer_budget,
-        )
-        .expect("Tensor::from_mapped bf16");
+        let mapped_bf16 = Tensor::from_mapped(Arc::new(sbuf_bf16.clone()), &[n, d], DType::Bf16, &producer_budget)
+            .expect("Tensor::from_mapped bf16");
 
         let mut cfg = EmeansConfig::new(k);
         cfg.nepochs = 2.0;
@@ -894,23 +811,15 @@ fn test_mapped_shared_buf_cross_runtime_safety_and_budget_trim_handler() {
 
         // Exercise `fit` (including subsampled `max_points_per_centroid`), `assign`, and `EmeansSession`
         // across foreign `SharedBuf` tensors without poisoning either runtime!
-        let fit_a = metal_eng
-            .fit(&mapped_f32, &cfg)
-            .expect("metal fit mapped f32");
-        let fit_b = metal_eng
-            .fit(&mapped_bf16, &cfg)
-            .expect("metal fit mapped bf16");
+        let fit_a = metal_eng.fit(&mapped_f32, &cfg).expect("metal fit mapped f32");
+        let fit_b = metal_eng.fit(&mapped_bf16, &cfg).expect("metal fit mapped bf16");
         let mut sub_cfg = cfg.clone();
         sub_cfg.max_points_per_centroid = Some(16);
         let fit_sub = metal_eng
             .fit(&mapped_bf16, &sub_cfg)
             .expect("metal subsampled fit mapped bf16");
         assert_eq!(
-            fit_sub
-                .labels
-                .iter()
-                .filter(|&&l| l == UNASSIGNED_LABEL)
-                .count(),
+            fit_sub.labels.iter().filter(|&&l| l == UNASSIGNED_LABEL).count(),
             n - 16 * k
         );
 
@@ -933,10 +842,8 @@ fn test_mapped_shared_buf_cross_runtime_safety_and_budget_trim_handler() {
         let mut one_ep_cfg = cfg.clone();
         one_ep_cfg.nepochs = 1.0;
         one_ep_cfg.batch_size = Some(n);
-        let mut sess =
-            EmeansSession::begin(&metal_eng, n, &init_bf16, &one_ep_cfg).expect("metal sess");
-        sess.accumulate(&mapped_bf16)
-            .expect("metal sess accum mapped bf16");
+        let mut sess = EmeansSession::begin(&metal_eng, n, &init_bf16, &one_ep_cfg).expect("metal sess");
+        sess.accumulate(&mapped_bf16).expect("metal sess accum mapped bf16");
         sess.update().expect("metal sess update");
         sess.end_epoch().expect("metal sess end_epoch");
         let _ = sess.finalize().expect("metal sess finalize");
@@ -950,9 +857,7 @@ fn test_mapped_shared_buf_cross_runtime_safety_and_budget_trim_handler() {
             sbuf_bf16.host_write().is_ok(),
             "bf16 SharedBuf read lease must be released before fit/assign returns"
         );
-        producer_rt
-            .synchronize()
-            .expect("producer_rt must remain unpoisoned");
+        producer_rt.synchronize().expect("producer_rt must remain unpoisoned");
 
         drop(fit_a);
         drop(fit_b);
@@ -988,9 +893,7 @@ fn test_mapped_shared_buf_cross_runtime_safety_and_budget_trim_handler() {
         let big_d = 32;
         let big_vec = make_golden_mixture(big_n, big_d, 16, 0x9999_1111, 2.0, 0.3, false);
         let big_x = Tensor::from_f32(&big_vec, &[big_n, big_d], &producer_budget).expect("big_x");
-        let warm_fit = tight_eng
-            .fit(&big_x, &EmeansConfig::new(16))
-            .expect("warm_fit");
+        let warm_fit = tight_eng.fit(&big_x, &EmeansConfig::new(16)).expect("warm_fit");
         drop(warm_fit);
 
         let cached_before = shared_budget.live_bytes().unwrap();
@@ -1047,8 +950,7 @@ fn check_mid_session_error_recovery(device: ClusterDevice) {
 
     let mut norm_ovf_vec = x_vec[..32 * d].to_vec();
     norm_ovf_vec[9 * d] = 2.0e19; // finite f32 & bf16, but `v * v = 4e38 > f32::MAX` overflows row_norm2!
-    let norm_ovf_chunk =
-        Tensor::from_f32(&norm_ovf_vec, &[32, d], &io_budget).expect("norm_ovf_chunk");
+    let norm_ovf_chunk = Tensor::from_f32(&norm_ovf_vec, &[32, d], &io_budget).expect("norm_ovf_chunk");
 
     let mut cfg = EmeansConfig::new(k);
     cfg.nepochs = 1.0;
@@ -1074,9 +976,7 @@ fn check_mid_session_error_recovery(device: ClusterDevice) {
     // 1. Feed NaN, Inf, and row-norm-overflow chunks: each MUST return `OjasError::NonFinite`
     //    WITHOUT corrupting `remaining_in_batch` or latching GPU faults!
     for bad in [&nan_chunk, &inf_chunk, &norm_ovf_chunk] {
-        let err = session
-            .accumulate(bad)
-            .expect_err("must refuse non-finite/overflow");
+        let err = session.accumulate(bad).expect_err("must refuse non-finite/overflow");
         assert!(
             matches!(err, OjasError::NonFinite { op: "emeans" }),
             "expected NonFinite on {device:?}, got {err:?}"
@@ -1120,12 +1020,7 @@ fn check_mid_session_error_recovery(device: ClusterDevice) {
 
     let fit = session.finalize().expect("finalize after recovery");
     assert_eq!(fit.labels.len(), n);
-    assert!(fit
-        .centroids
-        .f32_slice()
-        .unwrap()
-        .iter()
-        .all(|v| v.is_finite()));
+    assert!(fit.centroids.f32_slice().unwrap().iter().all(|v| v.is_finite()));
     drop(fit);
     drop(engine);
     assert_eq!(session_budget.live_bytes().unwrap(), 0);
@@ -1145,17 +1040,14 @@ fn test_dtype_and_session_state_machine_refusals() {
 
     let u32_tensor = Tensor::from_u32(&vec![1_u32; n * d], &[n, d], &budget).expect("u32_tensor");
     let dev_tensor = Tensor::from_device(
-        Arc::new(MockDiscreteDevice {
-            byte_len: n * d * 4,
-        }),
+        Arc::new(MockDiscreteDevice { byte_len: n * d * 4 }),
         &[n, d],
         DType::F32,
         &budget,
     )
     .expect("dev_tensor");
     let rank1_tensor = Tensor::from_f32(&x_vec[..d], &[d], &budget).expect("rank1");
-    let wrong_d_chunk =
-        Tensor::from_f32(&vec![0.5_f32; 16 * (d + 2)], &[16, d + 2], &budget).expect("wrong_d");
+    let wrong_d_chunk = Tensor::from_f32(&vec![0.5_f32; 16 * (d + 2)], &[16, d + 2], &budget).expect("wrong_d");
     let empty_chunk = Tensor::from_f32(&[], &[0, d], &budget).expect("empty_chunk");
 
     let mut cfg = EmeansConfig::new(k);
@@ -1234,10 +1126,7 @@ fn test_dtype_and_session_state_machine_refusals() {
         Err(OjasError::OutOfRange { op: "emeans", .. })
     ));
     // Premature `update()` and `end_epoch()` at 0 rows
-    assert!(matches!(
-        sess.update(),
-        Err(OjasError::OutOfRange { op: "emeans", .. })
-    ));
+    assert!(matches!(sess.update(), Err(OjasError::OutOfRange { op: "emeans", .. })));
     assert!(matches!(
         sess.end_epoch(),
         Err(OjasError::OutOfRange { op: "emeans", .. })
@@ -1248,10 +1137,7 @@ fn test_dtype_and_session_state_machine_refusals() {
 
     // Partial batch (`16 < 32`) -> premature `update()` still refused without corrupting state!
     sess.accumulate(&chunk_16).expect("part 1");
-    assert!(matches!(
-        sess.update(),
-        Err(OjasError::OutOfRange { op: "emeans", .. })
-    ));
+    assert!(matches!(sess.update(), Err(OjasError::OutOfRange { op: "emeans", .. })));
     sess.accumulate(&chunk_16).expect("part 2");
 
     // Batch full (`remaining_in_batch == 0`) -> extra `accumulate` before `update()` refused!
@@ -1277,10 +1163,7 @@ fn test_dtype_and_session_state_machine_refusals() {
     ));
     sess.update().expect("batch 1 update");
     // Extra `update()` when epoch is already complete -> refused!
-    assert!(matches!(
-        sess.update(),
-        Err(OjasError::OutOfRange { op: "emeans", .. })
-    ));
+    assert!(matches!(sess.update(), Err(OjasError::OutOfRange { op: "emeans", .. })));
     sess.end_epoch().expect("epoch 0 end");
 
     // Premature `finalize()` after only 1 of 2 epochs -> refuses with `OutOfRange` and releases memory!
@@ -1323,49 +1206,26 @@ fn test_upstream_numpy_emeans_golden_parity() {
     let n_main = 2_048;
     let d_main = 32;
     let k_main = 16;
-    let x_euc_vec = make_golden_mixture(
-        n_main,
-        d_main,
-        k_main,
-        0xCAFE_BABE_1234_5678,
-        2.5,
-        0.45,
-        false,
-    );
+    let x_euc_vec = make_golden_mixture(n_main, d_main, k_main, 0xCAFE_BABE_1234_5678, 2.5, 0.45, false);
     let x_euc = Tensor::from_f32(&x_euc_vec, &[n_main, d_main], &budget).expect("x_euc");
-    let init_euc = Tensor::from_f32(&x_euc_vec[..k_main * d_main], &[k_main, d_main], &budget)
-        .expect("init_euc");
+    let init_euc = Tensor::from_f32(&x_euc_vec[..k_main * d_main], &[k_main, d_main], &budget).expect("init_euc");
     let x_euc_bf16 = Tensor::from_bf16_bits(
-        &x_euc_vec
-            .iter()
-            .map(|&v| f32_to_bf16_rte_bits(v))
-            .collect::<Vec<_>>(),
+        &x_euc_vec.iter().map(|&v| f32_to_bf16_rte_bits(v)).collect::<Vec<_>>(),
         &[n_main, d_main],
         &budget,
     )
     .expect("x_euc_bf16");
 
-    let x_sph_vec = make_golden_mixture(
-        n_main,
-        d_main,
-        k_main,
-        0xDEAD_BEEF_8765_4321,
-        2.5,
-        0.35,
-        true,
-    );
+    let x_sph_vec = make_golden_mixture(n_main, d_main, k_main, 0xDEAD_BEEF_8765_4321, 2.5, 0.35, true);
     let x_sph = Tensor::from_f32(&x_sph_vec, &[n_main, d_main], &budget).expect("x_sph");
-    let init_sph = Tensor::from_f32(&x_sph_vec[..k_main * d_main], &[k_main, d_main], &budget)
-        .expect("init_sph");
+    let init_sph = Tensor::from_f32(&x_sph_vec[..k_main * d_main], &[k_main, d_main], &budget).expect("init_sph");
 
     let n_sub = 1_024;
     let d_sub = 24;
     let k_sub = 16;
-    let x_sub_vec =
-        make_golden_mixture(n_sub, d_sub, k_sub, 0x1122_3344_5566_7788, 2.5, 0.40, false);
+    let x_sub_vec = make_golden_mixture(n_sub, d_sub, k_sub, 0x1122_3344_5566_7788, 2.5, 0.40, false);
     let x_sub = Tensor::from_f32(&x_sub_vec, &[n_sub, d_sub], &budget).expect("x_sub");
-    let init_sub =
-        Tensor::from_f32(&x_sub_vec[..k_sub * d_sub], &[k_sub, d_sub], &budget).expect("init_sub");
+    let init_sub = Tensor::from_f32(&x_sub_vec[..k_sub * d_sub], &[k_sub, d_sub], &budget).expect("init_sub");
     let expected_keep = sample_subset_sorted(n_sub, 256, 77, &budget).expect("expected_keep");
 
     // Adversarial init with 8 live centroids + 8 far-away dead centroids (`50.0`) to force Gumbel split revival.
@@ -1414,9 +1274,7 @@ fn test_upstream_numpy_emeans_golden_parity() {
         let mut cfg_euc = EmeansConfig::new(k_main);
         cfg_euc.nepochs = 2.6;
         cfg_euc.seed = 42;
-        let fit_euc = engine
-            .fit_with_init(&x_euc, &init_euc, &cfg_euc)
-            .expect("fit_euc");
+        let fit_euc = engine.fit_with_init(&x_euc, &init_euc, &cfg_euc).expect("fit_euc");
         assert_eq!(fit_euc.recipe.resolved_batch_law, BatchLaw::Throughput);
         assert_eq!(fit_euc.recipe.batch_size, 64);
         assert_eq!(fit_euc.recipe.epoch_rows, vec![2_048, 1_229, 2_048]);
@@ -1470,9 +1328,7 @@ fn test_upstream_numpy_emeans_golden_parity() {
         cfg_sph.nepochs = 2.6;
         cfg_sph.spherical = true;
         cfg_sph.seed = 42;
-        let fit_sph = engine
-            .fit_with_init(&x_sph, &init_sph, &cfg_sph)
-            .expect("fit_sph");
+        let fit_sph = engine.fit_with_init(&x_sph, &init_sph, &cfg_sph).expect("fit_sph");
         let c_sph = fit_sph.centroids.f32_slice().expect("c_sph");
         for j in 0..k_main {
             let row = &c_sph[j * d_main..(j + 1) * d_main];
@@ -1503,17 +1359,11 @@ fn test_upstream_numpy_emeans_golden_parity() {
         cfg_sub.nepochs = 3.0;
         cfg_sub.seed = 77;
         cfg_sub.max_points_per_centroid = Some(16);
-        let fit_sub = engine
-            .fit_with_init(&x_sub, &init_sub, &cfg_sub)
-            .expect("fit_sub");
+        let fit_sub = engine.fit_with_init(&x_sub, &init_sub, &cfg_sub).expect("fit_sub");
         assert_eq!(fit_sub.recipe.global_n, n_sub);
         assert_eq!(fit_sub.recipe.effective_n, 256);
         assert_eq!(fit_sub.labels.len(), n_sub);
-        let unassigned_cnt = fit_sub
-            .labels
-            .iter()
-            .filter(|&&l| l == UNASSIGNED_LABEL)
-            .count();
+        let unassigned_cnt = fit_sub.labels.iter().filter(|&&l| l == UNASSIGNED_LABEL).count();
         assert_eq!(unassigned_cnt, n_sub - 256);
         for &kept_row in expected_keep.as_slice() {
             assert!(
@@ -1535,8 +1385,7 @@ fn test_upstream_numpy_emeans_golden_parity() {
             rel_sub <= rel_tol,
             "{dev:?} Subsampled MSE {mse_sub:.9} drifted from golden {GOLDEN_SUB_POST_FIT_MSE:.9} (rel={rel_sub:.3e})"
         );
-        let rel_sub_pcg =
-            (mse_sub - GOLDEN_SUB_UPSTREAM_PCG_TRAIN_MSE).abs() / GOLDEN_SUB_UPSTREAM_PCG_TRAIN_MSE;
+        let rel_sub_pcg = (mse_sub - GOLDEN_SUB_UPSTREAM_PCG_TRAIN_MSE).abs() / GOLDEN_SUB_UPSTREAM_PCG_TRAIN_MSE;
         assert!(
             rel_sub_pcg <= 1.5e-2,
             "{dev:?} Subsampled MSE {mse_sub:.9} drifted from upstream PCG64 train {GOLDEN_SUB_UPSTREAM_PCG_TRAIN_MSE:.9} (rel={rel_sub_pcg:.3e})"
@@ -1546,9 +1395,7 @@ fn test_upstream_numpy_emeans_golden_parity() {
         let mut cfg_rev = EmeansConfig::new(k_main);
         cfg_rev.nepochs = 4.0;
         cfg_rev.seed = 42;
-        let fit_rev = engine
-            .fit_with_init(&x_euc, &bad_init, &cfg_rev)
-            .expect("fit_rev");
+        let fit_rev = engine.fit_with_init(&x_euc, &bad_init, &cfg_rev).expect("fit_rev");
         let total_revived: usize = fit_rev.epoch_stats.iter().map(|s| s.revived_clusters).sum();
         assert!(
             total_revived >= 8,
@@ -1559,8 +1406,7 @@ fn test_upstream_numpy_emeans_golden_parity() {
             "{dev:?} all 16 clusters should be occupied after revival, got {:?}",
             fit_rev.cluster_counts
         );
-        let init_bad_mse =
-            exact_f64_eval_objective(&x_euc_vec, n_main, d_main, &bad_init_vec, k_main, false);
+        let init_bad_mse = exact_f64_eval_objective(&x_euc_vec, n_main, d_main, &bad_init_vec, k_main, false);
         let mse_rev = exact_f64_eval_objective(
             &x_euc_vec,
             n_main,
@@ -1604,10 +1450,7 @@ fn test_engine_assign_rejects_unassigned_label_k() {
     );
     let cpu_fn_err = emeans_assign(&x_one, &c_sentinel, false, cpu_dev, &budget)
         .expect_err("emeans_assign on CPU must reject k == UNASSIGNED_LABEL");
-    assert!(matches!(
-        cpu_fn_err,
-        OjasError::OutOfRange { op: "emeans", .. }
-    ));
+    assert!(matches!(cpu_fn_err, OjasError::OutOfRange { op: "emeans", .. }));
 
     if let Some(metal_eng) = open_metal_engine(MetalPrecision::Bf16, &budget) {
         let metal_err = metal_eng
@@ -1637,9 +1480,7 @@ fn test_metal_near_flt_max_euclidean_parity_and_nonfinite_recovery() {
     // 1. Same-sign `2.0f * dot` overflow (`x = [0.93e19]`, `c = [[1.84e19], [0.5e19]]` -> selects cluster `1`).
     let x_same = Tensor::from_f32(&[0.93e19_f32, 0.93e19_f32], &[2, 1], &budget).expect("x_same");
     let c_same = Tensor::from_f32(&[1.84e19_f32, 0.5e19_f32], &[2, 1], &budget).expect("c_same");
-    let (cpu_lbls, cpu_obj) = cpu_eng
-        .assign(&x_same, &c_same, false, 64)
-        .expect("cpu assign");
+    let (cpu_lbls, cpu_obj) = cpu_eng.assign(&x_same, &c_same, false, 64).expect("cpu assign");
     assert_eq!(cpu_lbls, vec![1, 1]);
     assert!(cpu_obj.is_finite() && cpu_obj > 0.0);
 
@@ -1699,8 +1540,7 @@ fn test_metal_near_flt_max_euclidean_parity_and_nonfinite_recovery() {
         assert_eq!(m_fit.labels, vec![1, 1]);
         assert!(m_fit.epoch_stats[0].mean_objective.is_finite());
 
-        let mut m_sess =
-            EmeansSession::begin(&metal_eng, 2, &c_same, &same_cfg).expect("begin same-sign");
+        let mut m_sess = EmeansSession::begin(&metal_eng, 2, &c_same, &same_cfg).expect("begin same-sign");
         let (_, cap_lbls) = m_sess.accumulate(&x_same).expect("accum same-sign");
         assert_eq!(cap_lbls.as_deref(), Some(&[1_u32, 1_u32][..]));
         m_sess.update().expect("update same-sign");
@@ -1738,8 +1578,7 @@ fn test_metal_near_flt_max_euclidean_parity_and_nonfinite_recovery() {
             );
 
             // 1-epoch session (`capture_labels == true` -> fails immediately on `accumulate`)
-            let mut s1 =
-                EmeansSession::begin(&metal_eng, 2, c_bad, &bad_cfg_1ep).expect("begin s1");
+            let mut s1 = EmeansSession::begin(&metal_eng, 2, c_bad, &bad_cfg_1ep).expect("begin s1");
             let s1_err = s1
                 .accumulate(x_bad)
                 .expect_err("1-epoch Metal session accumulate must refuse distance overflow");
@@ -1750,8 +1589,7 @@ fn test_metal_near_flt_max_euclidean_parity_and_nonfinite_recovery() {
             drop(s1);
 
             // 2-epoch session (`capture_labels == false` -> fails closed before `update` mutates state)
-            let mut s2 =
-                EmeansSession::begin(&metal_eng, 2, c_bad, &bad_cfg_2ep).expect("begin s2");
+            let mut s2 = EmeansSession::begin(&metal_eng, 2, c_bad, &bad_cfg_2ep).expect("begin s2");
             let s2_res = s2.accumulate(x_bad).and_then(|_| s2.update());
             assert!(
                 matches!(s2_res, Err(OjasError::NonFinite { op: "emeans" })),
@@ -1775,8 +1613,7 @@ fn test_metal_near_flt_max_euclidean_parity_and_nonfinite_recovery() {
             .expect("fit after NonFinite recovery");
         assert_eq!(ok_fit.labels.len(), 4);
 
-        let mut ok_sess = EmeansSession::begin(&metal_eng, 4, &c_valid, &valid_cfg)
-            .expect("session after recovery");
+        let mut ok_sess = EmeansSession::begin(&metal_eng, 4, &c_valid, &valid_cfg).expect("session after recovery");
         ok_sess.accumulate(&x_valid).expect("ok_sess accum");
         ok_sess.update().expect("ok_sess update");
         ok_sess.end_epoch().expect("ok_sess end_epoch");
@@ -1809,8 +1646,7 @@ fn test_metal_fresh_engine_tight_budget_reclaims_upload_staging() {
         };
 
         let x = Tensor::from_f32(&x_vec, &[n, d], &tight_budget).expect("x on tight_budget");
-        let init_c = Tensor::from_f32(&x_vec[..k * d], &[k, d], &tight_budget)
-            .expect("init_c on tight_budget");
+        let init_c = Tensor::from_f32(&x_vec[..k * d], &[k, d], &tight_budget).expect("init_c on tight_budget");
 
         let mut cfg = EmeansConfig::new(k);
         cfg.nepochs = 1.0;

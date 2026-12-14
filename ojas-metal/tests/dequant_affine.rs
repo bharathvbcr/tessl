@@ -17,8 +17,8 @@ use std::path::Path;
 
 use common::{metal, GIB};
 use ojas_core::{
-    dequant_affine_bf16_dims, f32_to_bf16, quantize_affine, AffineSpec, BackendCore, BackendFloat,
-    BackendModule, Budget, DType, OjasError, Tensor,
+    dequant_affine_bf16_dims, f32_to_bf16, quantize_affine, AffineSpec, BackendCore, BackendFloat, BackendModule,
+    Budget, DType, OjasError, Tensor,
 };
 use ojas_cpu::CpuBackend;
 use ojas_metal::{MetalBackend, WaitCounts};
@@ -68,14 +68,7 @@ struct Parts {
     spec: AffineSpec,
 }
 
-fn host_parts(
-    spec: AffineSpec,
-    rows: usize,
-    groups: usize,
-    p: &[u32],
-    s: &[u16],
-    b: &[u16],
-) -> Parts {
+fn host_parts(spec: AffineSpec, rows: usize, groups: usize, p: &[u32], s: &[u16], b: &[u16]) -> Parts {
     let words = groups * spec.words_per_group();
     let h = host();
     Parts {
@@ -140,19 +133,11 @@ fn assert_fault(m: &MetalBackend, what: &str, op: &str) {
 
 /// The five distinct `[out, in]` shapes of Qwen3.5-2B's wrapped linears
 /// (`mlx_affine/manifest.json`, `qwen35_2b_base.distinct_shapes_out_in`).
-const SHAPES_2B: [(usize, usize); 5] = [
-    (512, 2048),
-    (2048, 2048),
-    (2048, 6144),
-    (4096, 2048),
-    (6144, 2048),
-];
+const SHAPES_2B: [(usize, usize); 5] = [(512, 2048), (2048, 2048), (2048, 6144), (4096, 2048), (6144, 2048)];
 
 fn quantized_parts(spec: AffineSpec, rows: usize, cols: usize, seed: u64) -> Parts {
     let mut rng = SplitMix64(seed);
-    let w: Vec<u16> = (0..rows * cols)
-        .map(|_| f32_to_bf16(rng.normal() * 0.05))
-        .collect();
+    let w: Vec<u16> = (0..rows * cols).map(|_| f32_to_bf16(rng.normal() * 0.05)).collect();
     let weight = Tensor::from_bf16_bits(&w, &[rows, cols], &host()).unwrap();
     let q = quantize_affine(&weight, spec, &host()).unwrap();
     let (packed, scales, biases) = q.into_parts();
@@ -188,14 +173,8 @@ fn metal_equals_cpu_bit_for_bit_on_the_five_2b_shapes() {
     for (i, &(rows, cols)) in SHAPES_2B.iter().enumerate() {
         for spec in [AffineSpec::q8(), AffineSpec::q4()] {
             for (kind, parts) in [
-                (
-                    "quantised",
-                    quantized_parts(spec, rows, cols, 100 + i as u64),
-                ),
-                (
-                    "random codes",
-                    random_code_parts(spec, rows, cols, 200 + i as u64),
-                ),
+                ("quantised", quantized_parts(spec, rows, cols, 100 + i as u64)),
+                ("random codes", random_code_parts(spec, rows, cols, 200 + i as u64)),
             ] {
                 let tag = format!("[{rows}, {cols}] {:?} {kind}", spec.bits());
                 let want = parts.cpu(&c);
@@ -225,10 +204,7 @@ fn metal_equals_the_mlx_goldens_and_cpu() {
             let (_, want) = golden.bf16(&format!("q{bits}.deq"));
             let parts = host_parts(spec, wq_shape[0], sb_shape[1], wq, scales, biases);
             expect_same(&format!("{tag} cpu"), &parts.cpu(&c), want);
-            let out = parts
-                .up(&m)
-                .run(&m)
-                .unwrap_or_else(|e| panic!("{tag}: {e:?}"));
+            let out = parts.up(&m).run(&m).unwrap_or_else(|e| panic!("{tag}: {e:?}"));
             m.sync().unwrap_or_else(|e| panic!("{tag}: sync {e:?}"));
             expect_same(&format!("{tag} metal"), &bits_of(&out), want);
         }
@@ -243,10 +219,7 @@ fn fused_overflow_edge_matches_cpu() {
     let s = vec![f32_to_bf16(2f32.powi(125)); 2];
     let parts = host_parts(AffineSpec::q8(), 2, 1, &[0x0808_0808; 32], &s, &[0xFF7F; 2]);
     let want = parts.cpu(&c);
-    assert!(
-        want.iter().all(|&x| x == 0x7B80),
-        "the CPU reference moved: {want:#x?}"
-    );
+    assert!(want.iter().all(|&x| x == 0x7B80), "the CPU reference moved: {want:#x?}");
     let out = parts.up(&m).run(&m).unwrap();
     m.sync().expect("the fused result is finite, so no fault");
     expect_same("fused edge", &bits_of(&out), &want);
@@ -283,14 +256,7 @@ fn overflowing(spec: AffineSpec) -> Parts {
 }
 
 fn good(spec: AffineSpec) -> Parts {
-    host_parts(
-        spec,
-        1,
-        1,
-        &vec![0; spec.words_per_group()],
-        &[0x3F80],
-        &[0x3F00],
-    )
+    host_parts(spec, 1, 1, &vec![0; spec.words_per_group()], &[0x3F80], &[0x3F00])
 }
 
 #[test]
@@ -298,9 +264,7 @@ fn nonfinite_result_is_nonfinite_at_sync_under_dequant_affine_bf16() {
     for spec in [AffineSpec::q8(), AffineSpec::q4()] {
         let m = metal();
         let dev = overflowing(spec).up(&m);
-        let out = dev
-            .run(&m)
-            .expect("a device-detected fault does not fail its op");
+        let out = dev.run(&m).expect("a device-detected fault does not fail its op");
         assert_eq!(out.shape(), [1, 64]);
         // `download` is a sync point: it reports the pending fault.
         match m.download(&out) {
@@ -325,14 +289,7 @@ fn nan_scale_inf_scale_at_code_0_and_inf_bias_fault() {
         ("NaN bias", 0x3F80, 0x7FC0),
     ] {
         for spec in [AffineSpec::q8(), AffineSpec::q4()] {
-            let p = host_parts(
-                spec,
-                1,
-                1,
-                &vec![0; spec.words_per_group()],
-                &[scale],
-                &[bias],
-            );
+            let p = host_parts(spec, 1, 1, &vec![0; spec.words_per_group()], &[scale], &[bias]);
             p.up(&m)
                 .run(&m)
                 .unwrap_or_else(|e| panic!("{name}: the op must record, not refuse: {e:?}"));
@@ -360,10 +317,7 @@ fn fault_is_attributed_in_recording_order() {
 #[test]
 fn a_faulted_word_is_zeroed_before_reuse() {
     let m = metal();
-    let (bad, ok) = (
-        overflowing(AffineSpec::q8()).up(&m),
-        good(AffineSpec::q8()).up(&m),
-    );
+    let (bad, ok) = (overflowing(AffineSpec::q8()).up(&m), good(AffineSpec::q8()).up(&m));
     let mut outs = Vec::new();
     // 130 dequants, the bad one early, no scan between: two forced settles free every word.
     for i in 0..130 {
@@ -377,8 +331,7 @@ fn a_faulted_word_is_zeroed_before_reuse() {
     for _ in 0..130 {
         outs.push(ok.run(&m).unwrap());
     }
-    m.sync()
-        .expect("a stale fault word reported a clean dequant");
+    m.sync().expect("a stale fault word reported a clean dequant");
 }
 
 fn ring_waits(m: &MetalBackend, before: &WaitCounts) -> u64 {
@@ -412,10 +365,7 @@ fn sixty_five_pending_dequants_force_a_settle_and_all_complete() {
 #[test]
 fn the_dequant_that_forces_the_settle_can_itself_fault() {
     let m = metal();
-    let (bad, ok) = (
-        overflowing(AffineSpec::q8()).up(&m),
-        good(AffineSpec::q8()).up(&m),
-    );
+    let (bad, ok) = (overflowing(AffineSpec::q8()).up(&m), good(AffineSpec::q8()).up(&m));
     m.sync().unwrap();
     let before = m.wait_counts();
     let mut outs: Vec<Tensor> = (0..RING).map(|_| ok.run(&m).unwrap()).collect();
@@ -465,9 +415,7 @@ fn an_offset_window_is_unsupported() {
     let m = metal();
     let h = host();
     // Two rows uploaded as one buffer; the second row is a window at byte offset 64.
-    let big = m
-        .upload(&Tensor::from_u32(&[0; 32], &[2, 16], &h).unwrap())
-        .unwrap();
+    let big = m.upload(&Tensor::from_u32(&[0; 32], &[2, 16], &h).unwrap()).unwrap();
     let row = big.narrow(16 * 4, &[1, 16], &[16, 1]).unwrap();
     assert_eq!(row.byte_offset(), 64);
     let ok = good(AffineSpec::q8()).up(&m);
@@ -475,10 +423,7 @@ fn an_offset_window_is_unsupported() {
     match r {
         Err(OjasError::Unsupported { op, detail }) => {
             assert_eq!(op, OP);
-            assert!(
-                detail.contains("offset 0") && detail.contains("byte 64"),
-                "{detail}"
-            );
+            assert!(detail.contains("offset 0") && detail.contains("byte 64"), "{detail}");
         }
         other => panic!("expected Unsupported, got {other:?}"),
     }
@@ -508,10 +453,7 @@ fn a_budget_one_byte_short_is_capacity_exceeded_with_nothing_charged() {
     let out_bytes = (rows * groups * 64 * 2) as u64;
     let short = pool.with_budget(Budget::new(out_bytes - 1));
     let r = dev.run(&short);
-    assert!(
-        matches!(r, Err(OjasError::CapacityExceeded { .. })),
-        "{r:?}"
-    );
+    assert!(matches!(r, Err(OjasError::CapacityExceeded { .. })), "{r:?}");
     assert_eq!(short.budget().live_bytes().unwrap(), 0, "a refusal charged");
     short.sync().unwrap();
     let exact = pool.with_budget(Budget::new(out_bytes));
@@ -532,9 +474,7 @@ fn a_malformed_triple_returns_the_validators_error() {
     let scales = up(Tensor::from_bf16_bits(&[0x3F80; 4], &[2, 2], &h).unwrap());
     let biases = up(Tensor::from_bf16_bits(&[0; 4], &[2, 2], &h).unwrap());
     let want = dequant_affine_bf16_dims(&packed, &scales, &biases, spec).unwrap_err();
-    let got = m
-        .dequant_affine_bf16(&packed, &scales, &biases, spec)
-        .unwrap_err();
+    let got = m.dequant_affine_bf16(&packed, &scales, &biases, spec).unwrap_err();
     assert_eq!(format!("{got:?}"), format!("{want:?}"));
     // A q4 triple presented as q8 is that same refusal, naming the width its words imply.
     let q4 = good(AffineSpec::q4()).up(&m);
@@ -569,29 +509,12 @@ fn cpu_and_metal_agree_on_every_refusal_of_the_validator() {
 #[test]
 fn f32_finite_result_that_rounds_to_a_bf16_infinity_faults_on_the_device() {
     let m = metal();
-    let p = host_parts(
-        AffineSpec::q8(),
-        1,
-        1,
-        &[0x0101_0101; 16],
-        &[0x7F7F],
-        &[0x7B00],
-    );
-    p.up(&m)
-        .run(&m)
-        .expect("a device-detected fault does not fail its op");
+    let p = host_parts(AffineSpec::q8(), 1, 1, &[0x0101_0101; 16], &[0x7F7F], &[0x7B00]);
+    p.up(&m).run(&m).expect("a device-detected fault does not fail its op");
     assert_fault(&m, "midpoint rounds to bf16 inf", OP);
-    let p = host_parts(
-        AffineSpec::q8(),
-        1,
-        1,
-        &[0x0101_0101; 16],
-        &[0x7F7F],
-        &[0x7AFF],
-    );
+    let p = host_parts(AffineSpec::q8(), 1, 1, &[0x0101_0101; 16], &[0x7F7F], &[0x7AFF]);
     let out = p.up(&m).run(&m).unwrap();
-    m.sync()
-        .expect("one step below the midpoint is bf16::MAX, finite");
+    m.sync().expect("one step below the midpoint is bf16::MAX, finite");
     assert!(bits_of(&out).iter().all(|&x| x == 0x7F7F));
 }
 
@@ -611,10 +534,7 @@ fn f32_bits(t: &Tensor) -> Vec<u32> {
 /// A q8 weight `[nout, kin]` dequantised on the device and widened to f32, and a twin of the same
 /// values uploaded plain, which no mark covers.
 fn dequantised_weight_and_twin(m: &MetalBackend, nout: usize, kin: usize) -> (Tensor, Tensor) {
-    let w16 = random_code_parts(AffineSpec::q8(), nout, kin, 7)
-        .up(m)
-        .run(m)
-        .unwrap();
+    let w16 = random_code_parts(AffineSpec::q8(), nout, kin, 7).up(m).run(m).unwrap();
     let w = m.to_f32(&w16).unwrap();
     let twin = common::up(m, &common::host(&common::down(&w), &[nout, kin]));
     m.sync().unwrap();
@@ -633,11 +553,7 @@ fn a_linear_over_a_dequantised_weight_skips_the_weights_scan() {
 
     let (y_q8, d_q8) = counted(&m, || m.linear_forward(&x, &w));
     let (y_twin, d_twin) = counted(&m, || m.linear_forward(&x, &twin));
-    assert_eq!(
-        d_q8 + 1,
-        d_twin,
-        "forward: the widened q8 weight is not rescanned"
-    );
+    assert_eq!(d_q8 + 1, d_twin, "forward: the widened q8 weight is not rescanned");
     let (_, d_again) = counted(&m, || m.linear_forward(&x, &w));
     assert_eq!(d_again, d_q8, "a repeat use does not rescan");
     m.sync().unwrap();
@@ -645,11 +561,7 @@ fn a_linear_over_a_dequantised_weight_skips_the_weights_scan() {
 
     let (dx_q8, d_q8) = counted(&m, || m.linear_backward_input(&x, &w, &g));
     let (dx_twin, d_twin) = counted(&m, || m.linear_backward_input(&x, &twin, &g));
-    assert_eq!(
-        d_q8 + 1,
-        d_twin,
-        "dX: the widened q8 weight is not rescanned"
-    );
+    assert_eq!(d_q8 + 1, d_twin, "dX: the widened q8 weight is not rescanned");
     m.sync().unwrap();
     assert_eq!(f32_bits(&dx_q8), f32_bits(&dx_twin), "dX bits");
 }
@@ -667,8 +579,7 @@ fn a_non_finite_dequant_used_by_a_linear_is_reported_as_the_dequant_and_unmarks_
     let g = common::up(&m, &common::rand(&[2, 1], 3, 1.0));
     m.linear_forward(&x, &w)
         .expect("a device-detected fault does not fail its op");
-    m.linear_backward_input(&x, &w, &g)
-        .expect("nor does the backward");
+    m.linear_backward_input(&x, &w, &g).expect("nor does the backward");
     assert_fault(&m, "dequant before the linear that used it", OP);
 
     // The ring word reported it, so the marks are gone: this use scans the weight and is the
@@ -676,10 +587,7 @@ fn a_non_finite_dequant_used_by_a_linear_is_reported_as_the_dequant_and_unmarks_
     let (_, d_rescan) = counted(&m, || m.linear_forward(&x, &w));
     let ones = common::up(&m, &common::host(&vec![1.0; 64], &[1, 64]));
     let (_, d_clean) = counted(&m, || m.linear_forward(&x, &ones));
-    assert_eq!(
-        d_rescan, d_clean,
-        "a faulted dequant's widened copy is scanned again"
-    );
+    assert_eq!(d_rescan, d_clean, "a faulted dequant's widened copy is scanned again");
     assert_fault(&m, "the unmarked weight", "linear_forward");
 }
 
@@ -698,10 +606,7 @@ fn writing_a_widened_dequant_copy_withdraws_its_mark() {
     m.accumulate_grad(&mut twin, &delta).unwrap();
     let (y_w, written) = counted(&m, || m.linear_forward(&x, &w));
     let (y_twin, plain) = counted(&m, || m.linear_forward(&x, &twin));
-    assert_eq!(
-        written, plain,
-        "a written copy is scanned like any plain buffer"
-    );
+    assert_eq!(written, plain, "a written copy is scanned like any plain buffer");
     assert_eq!(
         marked + 1,
         written,
@@ -741,19 +646,12 @@ fn batch_norm_over_a_dequantised_gamma_skips_its_scan_and_a_faulted_one_is_resca
         "batch_norm_forward skips the dequantised gamma's scan"
     );
     m.sync().unwrap();
-    assert_eq!(
-        f32_bits(&y_marked.output),
-        f32_bits(&y_twin.output),
-        "forward bits"
-    );
+    assert_eq!(f32_bits(&y_marked.output), f32_bits(&y_twin.output), "forward bits");
 
     let bad = gamma(overflowing(AffineSpec::q8()));
     bn(&bad).expect("a device-detected fault does not fail its op");
     assert_fault(&m, "dequant before the batch norm that used it", OP);
     let (_, d_rescan) = counted(&m, || bn(&bad));
-    assert_eq!(
-        d_rescan, d_twin,
-        "the withdrawn mark makes the next use scan the gamma"
-    );
+    assert_eq!(d_rescan, d_twin, "the withdrawn mark makes the next use scan the gamma");
     assert_fault(&m, "the rescanned gamma", "batch_norm_forward");
 }

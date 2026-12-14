@@ -38,10 +38,7 @@ fn frees_past_the_memory_cap_are_recycled_before_the_next_command() {
     // allocated since one: the drops below are the only reason to wait.
     drop(ok("silu", m.silu_forward(&x)));
     ok("sync", m.sync());
-    assert!(
-        device() >= held + 8 * MIB,
-        "the eight tensors are on the device"
-    );
+    assert!(device() >= held + 8 * MIB, "the eight tensors are on the device");
 
     let before = m.wait_counts();
     drop(big);

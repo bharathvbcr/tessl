@@ -18,11 +18,10 @@ name = "gusset"
 crate-type = ["staticlib", "rlib"]
 
 [dependencies]
-# Gusset is not on crates.io. The pin is the commit origin/main points at (the
-# one Jarvis pins), so the build is the same from any checkout or worktree; the
-# Go module requires the same commit (go/go.mod) and gusset's init() checks that
-# the two agree on the ABI.
-gusset_core = { package = "gusset", git = "https://github.com/bharathvbcr/gusset", rev = "984209b542885b10b43e3d9aaf2073fd871e9eb9" }
+# Gusset is not on crates.io. Pin the release tag matching go/go.mod (v0.0.3,
+# commit ffae8aa4577cdc3a8b21e0e4d67e282001c19dfd), so the build is reproducible
+# from any checkout or worktree and gusset's init() ABI check stays in sync.
+gusset_core = { package = "gusset", git = "https://github.com/bharathvbcr/gusset", tag = "v0.0.3" }
 tessl = { path = "../.." }
 
 [profile.release]

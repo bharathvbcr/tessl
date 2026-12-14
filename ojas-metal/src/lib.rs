@@ -53,13 +53,9 @@ mod device {
 
     use crate::link::{DeviceInfo, Msg, Res, Waits};
 
-    const NO_METAL: &str =
-        "ojas-metal was built without Metal (needs macOS and the `metal` feature)";
+    const NO_METAL: &str = "ojas-metal was built without Metal (needs macOS and the `metal` feature)";
 
-    pub(crate) fn spawn(
-        _waits: Arc<Waits>,
-        _budget: ojas_core::Budget,
-    ) -> Res<(mpsc::Sender<Msg>, DeviceInfo)> {
+    pub(crate) fn spawn(_waits: Arc<Waits>, _budget: ojas_core::Budget) -> Res<(mpsc::Sender<Msg>, DeviceInfo)> {
         Err(OjasError::Unsupported {
             op: "MetalBackend::new",
             detail: NO_METAL.to_string(),

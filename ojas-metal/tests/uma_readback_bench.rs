@@ -188,10 +188,7 @@ fn uma_readback_leaves() {
     // dimensions above are wrong, this bench is not measuring the step's readback.
     assert_eq!(sizes.len(), 342, "leaf count");
     assert_eq!(sizes.iter().sum::<usize>(), 15_630_336, "LoRA values");
-    assert!(
-        sizes.iter().all(|&n| n * 4 <= 1 << 20),
-        "a leaf spans read pieces"
-    );
+    assert!(sizes.iter().all(|&n| n * 4 <= 1 << 20), "a leaf spans read pieces");
     let m = metal();
     let hosts: Vec<Vec<f32>> = sizes
         .iter()

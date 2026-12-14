@@ -67,12 +67,7 @@ impl Worker {
             .ok_or_else(|| metal_err(format!("{OP}: {} x {} rows overflow", g.batch, g.seq)))?;
         let want = (rows as usize).checked_mul(g.dim as usize);
         let out_n = g.out_elems();
-        if g.batch == 0
-            || g.seq == 0
-            || g.dim == 0
-            || want != Some(xv.n)
-            || out_n.is_none()
-            || lv.n != g.batch as usize
+        if g.batch == 0 || g.seq == 0 || g.dim == 0 || want != Some(xv.n) || out_n.is_none() || lv.n != g.batch as usize
         {
             return Err(metal_err(format!(
                 "{OP}: buffers do not hold x [{}, {}, {}] and {} lengths",
@@ -99,8 +94,7 @@ impl Worker {
                 set_u32(b, g.dim, 5);
             })?;
         } else {
-            segment_mean_rows(&self.rt, &xv.buf, &seg.buf, &out.buf, g.batch, rows, g.dim)
-                .map_err(metal_err)?;
+            segment_mean_rows(&self.rt, &xv.buf, &seg.buf, &out.buf, g.batch, rows, g.dim).map_err(metal_err)?;
         }
         self.check(&st, &out, ST_OUT)?;
         Ok(self.keep(vec![out]))
@@ -149,14 +143,7 @@ impl Worker {
     /// `l2_normalize_backward`: `ojas_l2_normalize_bwd`, one row a thread.
     /// Both operands are scanned here, as the CPU scans both; the kernel
     /// flags its own output, as the GELU kernels do.
-    pub(super) fn l2_normalize_bwd(
-        &mut self,
-        x: Arg,
-        grad: Arg,
-        rows: u32,
-        dim: u32,
-        eps: f32,
-    ) -> Res<Reply> {
+    pub(super) fn l2_normalize_bwd(&mut self, x: Arg, grad: Arg, rows: u32, dim: u32, eps: f32) -> Res<Reply> {
         const OP: &str = "l2_normalize_backward";
         let xv = self.view(x)?;
         let gv = self.view(grad)?;
@@ -193,9 +180,7 @@ impl Worker {
         let xv = self.view(x)?;
         let want = (rows as usize).checked_mul(dim as usize);
         if rows == 0 || dim == 0 || want != Some(xv.n) {
-            return Err(metal_err(format!(
-                "{OP}: buffers do not hold {rows} rows of {dim}"
-            )));
+            return Err(metal_err(format!("{OP}: buffers do not hold {rows} rows of {dim}")));
         }
         let y = self.fresh(xv.n)?;
         let st = self.status(OP)?;

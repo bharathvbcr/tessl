@@ -83,10 +83,7 @@ impl Axes {
 
     /// The product of the extents.
     pub fn count(&self) -> u64 {
-        self.extent[..self.len]
-            .iter()
-            .map(|&e| u64::from(e))
-            .product()
+        self.extent[..self.len].iter().map(|&e| u64::from(e)).product()
     }
 }
 
@@ -132,9 +129,7 @@ pub(crate) fn canonical(rank: usize, oshape: &[u32], istride: &[u32]) -> Axes {
         if out.len > 0 {
             let top = out.len - 1;
             let merged = u64::from(out.extent[top]) * u64::from(extent);
-            if u64::from(out.stride[top]) == u64::from(stride) * u64::from(extent)
-                && merged <= u64::from(u32::MAX)
-            {
+            if u64::from(out.stride[top]) == u64::from(stride) * u64::from(extent) && merged <= u64::from(u32::MAX) {
                 out.extent[top] = merged as u32;
                 out.stride[top] = stride;
                 continue;
@@ -148,13 +143,7 @@ pub(crate) fn canonical(rank: usize, oshape: &[u32], istride: &[u32]) -> Axes {
 /// The plan for a permute with output shape `oshape` and input strides
 /// `istride` (entries past `rank` are ignored), reading the input at byte
 /// offset `x_off` and writing the output at `y_off`.
-pub(crate) fn plan(
-    rank: usize,
-    oshape: &[u32],
-    istride: &[u32],
-    x_off: usize,
-    y_off: usize,
-) -> Plan {
+pub(crate) fn plan(rank: usize, oshape: &[u32], istride: &[u32], x_off: usize, y_off: usize) -> Plan {
     if rank == 0 || rank > MAX_PERMUTE_RANK || oshape.len() < rank || istride.len() < rank {
         return Plan::Generic;
     }
@@ -167,9 +156,7 @@ pub(crate) fn plan(
         let outer = axes.head(1);
         let aligned = x_off.is_multiple_of(VECTOR_BYTES)
             && y_off.is_multiple_of(VECTOR_BYTES)
-            && outer.stride[..outer.len]
-                .iter()
-                .all(|s| s.is_multiple_of(VECTOR));
+            && outer.stride[..outer.len].iter().all(|s| s.is_multiple_of(VECTOR));
         if run.is_multiple_of(RUN_QUANTUM) && run >= MIN_RUN && aligned {
             return Plan::Runs { run, outer };
         }
@@ -206,9 +193,7 @@ pub(crate) fn covers(plan: &Plan) -> Option<u64> {
     match plan {
         Plan::Generic => None,
         Plan::Runs { run, outer } => Some(u64::from(*run) * outer.count()),
-        Plan::Transpose {
-            rows, cols, outer, ..
-        } => Some(u64::from(*rows) * u64::from(*cols) * outer.count()),
+        Plan::Transpose { rows, cols, outer, .. } => Some(u64::from(*rows) * u64::from(*cols) * outer.count()),
     }
 }
 
@@ -331,14 +316,9 @@ mod tests {
     fn an_unaligned_view_or_stride_keeps_the_generic_kernel() {
         let shape = [9usize, 576, 16, 64];
         let st = strides(&shape);
-        let (oshape, istride): (Vec<u32>, Vec<u32>) = [0usize, 2, 1, 3]
-            .iter()
-            .map(|&a| (shape[a] as u32, st[a]))
-            .unzip();
-        assert!(matches!(
-            plan(4, &oshape, &istride, 16, 32),
-            Plan::Runs { .. }
-        ));
+        let (oshape, istride): (Vec<u32>, Vec<u32>) =
+            [0usize, 2, 1, 3].iter().map(|&a| (shape[a] as u32, st[a])).unzip();
+        assert!(matches!(plan(4, &oshape, &istride, 16, 32), Plan::Runs { .. }));
         // A view 24 bytes into its buffer is not 16-byte aligned.
         assert_eq!(plan(4, &oshape, &istride, 24, 0), Plan::Generic);
         assert_eq!(plan(4, &oshape, &istride, 0, 8), Plan::Generic);

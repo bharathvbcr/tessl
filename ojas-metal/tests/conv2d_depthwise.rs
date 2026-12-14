@@ -45,10 +45,7 @@ fn check(
     let bias = with_bias.then(|| rand(&[c], seed + 2, 1.0));
     let want = ok("cpu", cpu.conv2d_forward(&x, &w, bias.as_ref(), p));
     let dev_bias = bias.as_ref().map(|b| up(m, b));
-    let got = ok(
-        "metal",
-        m.conv2d_forward(&up(m, &x), &up(m, &w), dev_bias.as_ref(), p),
-    );
+    let got = ok("metal", m.conv2d_forward(&up(m, &x), &up(m, &w), dev_bias.as_ref(), p));
     ok("sync", m.sync());
     if c > 1 {
         same_bits(what, &got, &want);
@@ -85,15 +82,7 @@ fn the_memory_encoder_depthwise_7x7_at_256_channels_matches_cpu() {
 #[test]
 fn odd_sizes_strides_and_edge_paddings_match_cpu() {
     let m = metal();
-    check(
-        &m,
-        "dw 3x3 p1",
-        &[2, 5, 9, 11],
-        [3, 3],
-        true,
-        ([1, 1], [1, 1]),
-        10,
-    );
+    check(&m, "dw 3x3 p1", &[2, 5, 9, 11], [3, 3], true, ([1, 1], [1, 1]), 10);
     check(
         &m,
         "dw 3x3 s2 p1 odd",
@@ -103,15 +92,7 @@ fn odd_sizes_strides_and_edge_paddings_match_cpu() {
         ([2, 2], [1, 1]),
         11,
     );
-    check(
-        &m,
-        "dw 7x7 p0",
-        &[1, 3, 10, 10],
-        [7, 7],
-        false,
-        ([1, 1], [0, 0]),
-        12,
-    );
+    check(&m, "dw 7x7 p0", &[1, 3, 10, 10], [7, 7], false, ([1, 1], [0, 0]), 12);
     check(
         &m,
         "dw 3x5 s(1,2) p(1,2)",
@@ -121,52 +102,12 @@ fn odd_sizes_strides_and_edge_paddings_match_cpu() {
         ([1, 2], [1, 2]),
         13,
     );
-    check(
-        &m,
-        "dw 1x1",
-        &[1, 6, 5, 5],
-        [1, 1],
-        true,
-        ([1, 1], [0, 0]),
-        14,
-    );
+    check(&m, "dw 1x1", &[1, 6, 5, 5], [1, 1], true, ([1, 1], [0, 0]), 14);
     // Padding at the kernel edge and past it: some windows see only zeros.
-    check(
-        &m,
-        "dw 3x3 p3",
-        &[1, 2, 4, 4],
-        [3, 3],
-        true,
-        ([1, 1], [3, 3]),
-        15,
-    );
-    check(
-        &m,
-        "dw 3x3 p5 s2",
-        &[1, 2, 4, 5],
-        [3, 3],
-        true,
-        ([2, 2], [5, 5]),
-        16,
-    );
-    check(
-        &m,
-        "dw 7x7 p7",
-        &[1, 2, 3, 3],
-        [7, 7],
-        false,
-        ([1, 1], [7, 7]),
-        17,
-    );
-    check(
-        &m,
-        "dw one pixel",
-        &[1, 1, 1, 1],
-        [3, 3],
-        true,
-        ([1, 1], [1, 1]),
-        18,
-    );
+    check(&m, "dw 3x3 p3", &[1, 2, 4, 4], [3, 3], true, ([1, 1], [3, 3]), 15);
+    check(&m, "dw 3x3 p5 s2", &[1, 2, 4, 5], [3, 3], true, ([2, 2], [5, 5]), 16);
+    check(&m, "dw 7x7 p7", &[1, 2, 3, 3], [7, 7], false, ([1, 1], [7, 7]), 17);
+    check(&m, "dw one pixel", &[1, 1, 1, 1], [3, 3], true, ([1, 1], [1, 1]), 18);
     check(
         &m,
         "dw a single channel, groups 1",
@@ -216,11 +157,7 @@ fn other_grouped_convolutions_and_dilation_stay_unsupported_and_named() {
             },
         ),
         // Channel multiplier 2: 4 groups, 8 output channels.
-        (
-            "depthwise multiplier 2",
-            &w_mult,
-            depthwise(4, [1, 1], [1, 1]),
-        ),
+        ("depthwise multiplier 2", &w_mult, depthwise(4, [1, 1], [1, 1])),
         (
             "dilated depthwise",
             &w_dw,
@@ -253,20 +190,8 @@ fn a_malformed_call_is_refused_as_the_validator_refuses_it() {
     let w = rand(&[4, 1, 3, 3], 71, 1.0);
     let p = depthwise(4, [1, 1], [1, 1]);
     let cases: Vec<(&str, Tensor, Tensor, Option<Tensor>, Conv2dParams)> = vec![
-        (
-            "weight channels",
-            x.clone(),
-            rand(&[4, 2, 3, 3], 1, 1.0),
-            None,
-            p,
-        ),
-        (
-            "bias length",
-            x.clone(),
-            w.clone(),
-            Some(rand(&[3], 2, 1.0)),
-            p,
-        ),
+        ("weight channels", x.clone(), rand(&[4, 2, 3, 3], 1, 1.0), None, p),
+        ("bias length", x.clone(), w.clone(), Some(rand(&[3], 2, 1.0)), p),
         (
             "groups not dividing",
             x.clone(),
@@ -274,22 +199,12 @@ fn a_malformed_call_is_refused_as_the_validator_refuses_it() {
             None,
             depthwise(3, [1, 1], [1, 1]),
         ),
-        (
-            "zero stride",
-            x.clone(),
-            w.clone(),
-            None,
-            depthwise(4, [0, 1], [1, 1]),
-        ),
+        ("zero stride", x.clone(), w.clone(), None, depthwise(4, [0, 1], [1, 1])),
     ];
     for (what, x, w, bias, p) in cases {
         let want = conv2d_forward_dims(&x, &w, bias.as_ref(), p).expect_err(what);
         let host_err = m.conv2d_forward(&x, &w, bias.as_ref(), p).expect_err(what);
-        assert_eq!(
-            format!("{host_err:?}"),
-            format!("{want:?}"),
-            "{what} (host)"
-        );
+        assert_eq!(format!("{host_err:?}"), format!("{want:?}"), "{what} (host)");
         let dev_bias = bias.as_ref().map(|b| up(&m, b));
         let r = m.conv2d_forward(&up(&m, &x), &up(&m, &w), dev_bias.as_ref(), p);
         let err = r.expect_err(what);

@@ -52,9 +52,7 @@ fn download_reports_the_fault_a_raw_read_left_pending() {
     let x = up(&m, &host(&[f32::INFINITY, 1.0], &[2]));
     let y = ok("silu records", m.silu_forward(&x));
     let raw = ok("raw read", y.to_host(&Budget::new(GIB)));
-    assert!(ok("decode", raw.to_f32_vec())
-        .iter()
-        .any(|v| !v.is_finite()));
+    assert!(ok("decode", raw.to_f32_vec()).iter().any(|v| !v.is_finite()));
     assert_eq!(nonfinite_op(m.download(&y)), "silu_forward");
     m.sync().expect("download reported it once");
 }

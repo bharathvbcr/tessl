@@ -74,9 +74,7 @@ fn cross(m: &MetalBackend, qs: [usize; 4], tk: usize, bias: bool) -> u64 {
         bias: bt.as_ref(),
         ..Default::default()
     };
-    let (o, lse) = m
-        .attention_forward_saving_flash(&q, &k, &v, opts)
-        .expect("flash");
+    let (o, lse) = m.attention_forward_saving_flash(&q, &k, &v, opts).expect("flash");
     fnv(&[&o, &lse])
 }
 
@@ -101,9 +99,7 @@ fn hashes(m: &MetalBackend) -> Vec<(&'static str, u64)> {
     };
     let o = m.attention_forward(&q, &k, &v, opts()).expect("fwd");
     let fwd = fnv(&[&o]);
-    let (o2, lse2) = m
-        .attention_forward_saving(&q, &k, &v, opts())
-        .expect("saving");
+    let (o2, lse2) = m.attention_forward_saving(&q, &k, &v, opts()).expect("saving");
     let saving = fnv(&[&o2, &lse2]);
     drop((q, k, v, o, o2, lse2));
 
@@ -111,10 +107,7 @@ fn hashes(m: &MetalBackend) -> Vec<(&'static str, u64)> {
         ("spiketrack_x36400_fwd", fwd),
         ("spiketrack_x36400_saving", saving),
         ("x_d32_q100_k333", cross(m, [1, 2, 100, 32], 333, false)),
-        (
-            "x_d32_q5184_k15600",
-            cross(m, [1, 8, 5184, 32], 15600, false),
-        ),
+        ("x_d32_q5184_k15600", cross(m, [1, 8, 5184, 32], 15600, false)),
         ("x_d64_q65_k129_b2h3", cross(m, [2, 3, 65, 64], 129, false)),
         ("x_d128_q40_k70", cross(m, [1, 2, 40, 128], 70, false)),
         ("x_d32_q100_k333_bias", cross(m, [1, 2, 100, 32], 333, true)),
@@ -122,14 +115,8 @@ fn hashes(m: &MetalBackend) -> Vec<(&'static str, u64)> {
         ("causal_d64_t150_w37", causal(m, [1, 2, 150, 64], Some(37))),
     ];
     m.set_bf16_accumulation(true);
-    out.push((
-        "bf16_x_d32_q100_k333",
-        cross(m, [1, 2, 100, 32], 333, false),
-    ));
-    out.push((
-        "bf16_x_d32_q100_k333_bias",
-        cross(m, [1, 2, 100, 32], 333, true),
-    ));
+    out.push(("bf16_x_d32_q100_k333", cross(m, [1, 2, 100, 32], 333, false)));
+    out.push(("bf16_x_d32_q100_k333_bias", cross(m, [1, 2, 100, 32], 333, true)));
     out.push(("bf16_causal_d32_t200", causal(m, [1, 2, 200, 32], None)));
     m.set_bf16_accumulation(false);
     out
@@ -152,10 +139,7 @@ fn flash_forward_bits_match_the_kernels_before_the_retile() {
     );
     for ((name, h), (want_name, want)) in got.iter().zip(GOLDEN.iter()) {
         assert_eq!(name, want_name, "case order differs from GOLDEN");
-        assert_eq!(
-            *h, *want,
-            "{name}: output bits moved ({h:016x}, recorded {want:016x})"
-        );
+        assert_eq!(*h, *want, "{name}: output bits moved ({h:016x}, recorded {want:016x})");
     }
     assert_eq!(got.len(), GOLDEN.len());
 }
@@ -173,9 +157,6 @@ fn bf16_accumulation_runs_its_own_forward_entry() {
         m.set_bf16_accumulation(false);
         let ran = (after.0 - before.0, after.1 - before.1);
         let want = if bf16 { (0, 2) } else { (2, 0) };
-        assert_eq!(
-            ran, want,
-            "bf16 accumulation {bf16}: ({F32_D32}, {BF16}) dispatches"
-        );
+        assert_eq!(ran, want, "bf16 accumulation {bf16}: ({F32_D32}, {BF16}) dispatches");
     }
 }

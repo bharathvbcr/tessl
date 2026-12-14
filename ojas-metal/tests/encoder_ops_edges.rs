@@ -9,10 +9,7 @@
 mod common;
 
 use common::*;
-use ojas_core::{
-    Autocast, BackendCore, BackendFloat, BackendModule, OjasError, MAX_BROADCAST_RANK,
-    MAX_PERMUTE_RANK,
-};
+use ojas_core::{Autocast, BackendCore, BackendFloat, BackendModule, OjasError, MAX_BROADCAST_RANK, MAX_PERMUTE_RANK};
 
 /// `Cmd::Bcast` sizes its shape and stride arrays by MAX_PERMUTE_RANK and
 /// `MetalBackend::broadcast` indexes them up to the broadcast rank, so the
@@ -25,10 +22,7 @@ fn layer_norm_matches_cpu_at_width_one_and_at_awkward_widths() {
     // 1: one lane; 31/33/63/65: either side of a simdgroup and of two;
     // 1000: not a power of two; 1024 * 4 and 4736: SAM's widths, past the
     // 1024-lane threadgroup cap so every lane strides.
-    for (i, dim) in [1usize, 2, 31, 33, 63, 65, 1000, 4096, 4736]
-        .into_iter()
-        .enumerate()
-    {
+    for (i, dim) in [1usize, 2, 31, 33, 63, 65, 1000, 4096, 4736].into_iter().enumerate() {
         let seed = 700 + 10 * i as u64;
         let x = rand(&[3, dim], seed, 3.0);
         let w = rand(&[dim], seed + 1, 2.0);
@@ -47,19 +41,11 @@ fn layer_norm_matches_cpu_at_width_one_and_at_awkward_widths() {
 fn layer_norm_of_a_large_mean_row_matches_an_f64_reference() {
     let m = metal();
     let (dim, offset, eps) = (4736usize, 1000.0f32, 1e-5f32);
-    let data: Vec<f32> = values(dim, 9, 1.7)
-        .into_iter()
-        .map(|x| x + offset)
-        .collect();
+    let data: Vec<f32> = values(dim, 9, 1.7).into_iter().map(|x| x + offset).collect();
     let (w, b) = (host(&vec![1.0; dim], &[dim]), host(&vec![0.0; dim], &[dim]));
     let got = down(&ok(
         "metal",
-        m.layer_norm_forward(
-            &up(&m, &host(&data, &[1, dim])),
-            &up(&m, &w),
-            &up(&m, &b),
-            eps,
-        ),
+        m.layer_norm_forward(&up(&m, &host(&data, &[1, dim])), &up(&m, &w), &up(&m, &b), eps),
     ));
     ok("sync", m.sync());
     let x64: Vec<f64> = data.iter().map(|&x| f64::from(x)).collect();
@@ -123,10 +109,7 @@ fn offset_device_views_give_the_cpu_answer() {
 
     let img = rand(&[2, 6, 5], 4, 2.0);
     let (cw, cb) = (rand(&[6], 5, 1.0), rand(&[6], 6, 1.0));
-    let want = ok(
-        "cpu chan",
-        c.channel_layer_norm_forward(&img, &cw, &cb, 1e-6),
-    );
+    let want = ok("cpu chan", c.channel_layer_norm_forward(&img, &cw, &cb, 1e-6));
     let got = ok(
         "metal chan",
         m.channel_layer_norm_forward(
@@ -170,19 +153,9 @@ fn softmax_of_a_masked_row_is_a_deferred_fault_like_the_cpus_refusal() {
     let mut data = values(2 * 8, 31, 1.0);
     data[3] = f32::NEG_INFINITY;
     let x = up(&m, &host(&data, &[2, 8]));
-    deferred(
-        &m,
-        "masked softmax",
-        m.softmax_forward(&x),
-        "softmax_forward",
-    );
+    deferred(&m, "masked softmax", m.softmax_forward(&x), "softmax_forward");
     let all_masked = up(&m, &host(&[f32::NEG_INFINITY; 4], &[1, 4]));
-    deferred(
-        &m,
-        "all -inf",
-        m.softmax_forward(&all_masked),
-        "softmax_forward",
-    );
+    deferred(&m, "all -inf", m.softmax_forward(&all_masked), "softmax_forward");
 }
 
 #[test]
@@ -203,10 +176,7 @@ fn autocast_over_metal_reaches_the_metal_methods_not_the_refusing_default() {
         ok(op, r);
     };
     unsupported("layer_norm", a.layer_norm_forward(&x, &w, &w, 1e-6));
-    unsupported(
-        "channel_layer_norm",
-        a.channel_layer_norm_forward(&chan, &w, &w, 1e-6),
-    );
+    unsupported("channel_layer_norm", a.channel_layer_norm_forward(&chan, &w, &w, 1e-6));
     unsupported("gelu", a.gelu_erf_forward(&x));
     unsupported("linear_bias", a.linear_bias_forward(&x, &wt, &bias3));
     unsupported("bcast add", a.broadcast_add_forward(&x, &w));

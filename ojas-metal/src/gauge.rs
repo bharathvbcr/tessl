@@ -93,9 +93,7 @@ thread_local! {
 }
 
 fn owner() -> ThreadId {
-    ACTING_FOR
-        .with(Cell::get)
-        .unwrap_or_else(|| thread::current().id())
+    ACTING_FOR.with(Cell::get).unwrap_or_else(|| thread::current().id())
 }
 
 /// A panicking holder must not fail the tests after it.
@@ -103,11 +101,7 @@ fn state() -> MutexGuard<'static, State> {
     GAUGE.0.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn wait_until(
-    what: &str,
-    queued: bool,
-    ready: impl Fn(&State) -> bool,
-) -> MutexGuard<'static, State> {
+fn wait_until(what: &str, queued: bool, ready: impl Fn(&State) -> bool) -> MutexGuard<'static, State> {
     let deadline = Instant::now() + WAIT_LIMIT;
     let mut g = state();
     while !ready(&g) {
@@ -126,11 +120,7 @@ fn wait_until(
                  is holding the lock"
             );
         };
-        g = GAUGE
-            .1
-            .wait_timeout(g, left)
-            .unwrap_or_else(PoisonError::into_inner)
-            .0;
+        g = GAUGE.1.wait_timeout(g, left).unwrap_or_else(PoisonError::into_inner).0;
     }
     g
 }
@@ -177,10 +167,7 @@ pub(crate) fn measuring() -> Measuring {
     let me = owner();
     {
         let mut g = state();
-        assert!(
-            g.measuring != Some(me),
-            "gauge: this test is already measuring"
-        );
+        assert!(g.measuring != Some(me), "gauge: this test is already measuring");
         assert!(
             g.held(me) == 0,
             "gauge: this test holds a runtime, so a measurement would wait on it; \
@@ -188,9 +175,7 @@ pub(crate) fn measuring() -> Measuring {
         );
         g.pending += 1;
     }
-    let mut g = wait_until("a measurement", true, |s| {
-        s.measuring.is_none() && s.leases.is_empty()
-    });
+    let mut g = wait_until("a measurement", true, |s| s.measuring.is_none() && s.leases.is_empty());
     g.pending -= 1;
     g.measuring = Some(me);
     Measuring(PhantomData)
@@ -337,10 +322,7 @@ mod tests {
         });
         started_rx.recv().unwrap();
         thread::sleep(SETTLE);
-        assert!(
-            !next.is_finished(),
-            "a measurement began over a live runtime"
-        );
+        assert!(!next.is_finished(), "a measurement began over a live runtime");
         drop(first);
         drop(second);
         next.join().unwrap();

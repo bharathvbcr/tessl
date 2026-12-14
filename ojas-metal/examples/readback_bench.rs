@@ -76,10 +76,7 @@ mod bench {
             .output()
             .expect("sysctl vm.loadavg");
         let text = String::from_utf8_lossy(&out.stdout).into_owned();
-        let v: Vec<f64> = text
-            .split_whitespace()
-            .filter_map(|t| t.parse().ok())
-            .collect();
+        let v: Vec<f64> = text.split_whitespace().filter_map(|t| t.parse().ok()).collect();
         assert!(v.len() >= 3, "unparsable vm.loadavg: {text:?}");
         [v[0], v[1], v[2]]
     }
@@ -208,11 +205,7 @@ mod bench {
     pub fn run() {
         let args: Vec<String> = std::env::args().collect();
         let warmups: usize = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(3);
-        let runs: usize = args
-            .get(2)
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(15)
-            .max(1);
+        let runs: usize = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(15).max(1);
         let only = args.get(3).cloned();
 
         let be = MetalBackend::new(Budget::new(BUDGET_BYTES)).expect("open the Metal device");
@@ -222,23 +215,15 @@ mod bench {
             "# load_start {:.2} {:.2} {:.2}",
             start_load[0], start_load[1], start_load[2]
         );
-        println!(
-            "# warmups {warmups} runs {runs} (decimal MB, f32, one pass = the tensor's bytes)"
-        );
+        println!("# warmups {warmups} runs {runs} (decimal MB, f32, one pass = the tensor's bytes)");
         for mb in SIZES_MB {
-            if only
-                .as_deref()
-                .is_some_and(|o| o.parse::<usize>().ok() != Some(mb))
-            {
+            if only.as_deref().is_some_and(|o| o.parse::<usize>().ok() != Some(mb)) {
                 continue;
             }
             run_size(&be, mb, warmups, runs);
         }
         let end_load = load();
-        println!(
-            "# load_end {:.2} {:.2} {:.2}",
-            end_load[0], end_load[1], end_load[2]
-        );
+        println!("# load_end {:.2} {:.2} {:.2}", end_load[0], end_load[1], end_load[2]);
         println!(
             "# verdict {}",
             if start_load[0] <= MAX_LOAD && end_load[0] <= MAX_LOAD {

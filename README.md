@@ -54,7 +54,7 @@ The name is short for *tessellation* — the design centers around how matrix op
 
 | | |
 | --- | --- |
-| **Status** | [`0.3.0`](https://crates.io/crates/tessl) — Metal 4 / MPP TensorOps verified on M5 Pro |
+| **Status** | [`0.3.0`](https://crates.io/crates/tessl) — Metal 4 / MPP TensorOps verified on M5 Pro | <!-- x-release-please-version -->
 | **API docs** | [docs.rs/tessl](https://docs.rs/tessl) — built on `aarch64-apple-darwin` with all features |
 | **Tests** | 2,081 `#[test]` attributes by source count on 2026-10-23: 1,727 across 168 integration test files and 354 in `src/` (299 in the library, 55 in bench and profile binaries and their shared helpers), plus doc tests; `ignore` is not subtracted. The last full GPU run on record (2026-10-15, `60a6240`, [docs/verification.md](docs/verification.md)) passed 1,255 with 0 failed and 16 ignored. Run it with `cargo test --release -- --test-threads=1`; the GPU suite needs an M-series Mac. |
 | **Kernel coverage** | All 45 promoted kernels have a numeric test, not only a name check |
@@ -87,7 +87,7 @@ The name is short for *tessellation* — the design centers around how matrix op
 - **Direct MLX 4-bit Weights (`Qwen35Model::load_mlx_q4`):** Loads MLX affine 4-bit quantized safetensors directly into Q4 model banks with validate-before-allocate checks, matching mlx-lm float32 (155/155 default prompt top-1 match, KL 3.7e-5).
 - **Numerically Stable Cross-Entropy:** Evaluates loss as `softplus(-margin)` with the target excluded from the log-sum-exp (Barron arXiv:2610.31642), preventing target gradient collapse past margin 16.6 in f32, with IEEE 754 bit-pattern classification for `-inf` and zero to avoid fast-math `-FLT_MAX` comparison hazards.
 - **Embedded Metallib:** `GpuRuntime::new` loads the shader library from bytes included at compile time (`newLibraryWithData`), so a binary no longer depends on the build directory's `.metallib` still existing. `add_metallib_bytes` is the same load for an overlay.
-- **Fused GEMM Epilogue:** `C = activation(alpha * A@B + beta * C_prev + bias)` in a single dispatch, applied while the accumulator is still in registers — measured 1.6–2.4× cheaper than the same work as a separate pass over $C$.
+- **Fused GEMM Epilogue:** `C = activation(alpha * A@B + beta * C_prev + bias)` in a single dispatch, applied while the accumulator is still in registers across `bf16`, `f16`, relaxed `f32`, and exact `f32` on `GemmBackend::TensorOps` (benchmarked via `bench_epilogue_cost` and `bench/epilogue_cost_mlx.py` under `bench_paired`; no current Apple Silicon evidence artifact is committed yet).
 - **Mixed Precision & Quantization:** `f32`, `bf16`, `tf32-relaxed`, IEEE `binary16` (`DType::F16`), and an exact `int8 x int8 -> int32` GEMM with fused per-column dequantization (`nn::gemm_i8_dequant`).
 - **Quantized TensorOps and fixed-order f32:** `nn::gemm_q8_tensorops` folds group-wise Q8 (`scale * (q - zero)`, groups 32/64/128) into a `float × int8` `matmul2d`. `i8_pipeline::gemm_i8` is int8×int8 with per-row and per-group scales, and `gemm_w4a8` is the int4b arm and the zero-point-8 unpack arm. `gqa_decode` is decode-only grouped-query attention at head dims 32, 64, 128, 256, and 512. `gemm_fixed_order_{nn,tn,nt}` is the ascending-k f32 fold with contraction off; it matches an IEEE CPU fold bit for bit only when no operand, product or partial sum is an f32 subnormal, because the GPU flushes those to zero (measured on an M5 Pro, see `gemm::gemm_fixed_order_nn`). No speedup is claimed for the quantized kernels.
 - **Strided Batched GEMM:** `gemm_batched` with explicit per-operand batch strides, so a batch dimension is expressed rather than inferred from a rank-2 shape.
@@ -154,40 +154,45 @@ flowchart TD
 
 ## Performance vs. PyTorch MPS & MLX
 
-Apple M5 Pro, `bench_paired --format rows:shape,backend,gflops` (recipe in
-[docs/benchmarking.md](docs/benchmarking.md)) against PyTorch (MPS) and MLX. The
-harness interleaves `tessl` and the baseline round by round so thermal throttling
-and frequency scaling hit both lanes alike — see [Benchmarking](docs/benchmarking.md).
-The torch and MLX versions are not recorded in the result files.
+Cross-runtime GEMM comparisons run through `scripts/bench_gemm_paired.sh` using
+`bench_paired --format rows:shape,backend,gflops --evidence --clean-env --max-spread 1.25`
+(recipe in [docs/benchmarking.md](docs/benchmarking.md)) against PyTorch (MPS) and MLX.
+Every timed lane of `bench_gemm_sweep` reads back matrix `C` outside the timed loop and
+verifies inline `f64` output parity before emitting GFLOP/s, and every JSON output from
+`bench_gemm_sweep`, `bench/gemm_sweep_mlx.py`, and `bench_paired` stamps exact `git_sha`,
+`torch_version`, `mlx_version`, `macos_version`, and `device_name` metadata.
 
-*Geomean of per-shape medians over 5 rounds across an 8-shape ladder, two runs
-(`bench/results/gemm_speed_ladder_m5pro.json` and `..._b.json`), each figure
-rounded down. These two files were imported from the MLSystemsLab copy of this
-crate, so they are that copy's measurements, not a run of this tree's kernels
-(see the provenance note in [docs/benchmarking.md](docs/benchmarking.md)):*
+Unverified external MLSystemsLab imports (`bench/results/PROVENANCE.md`) no longer back
+this table: they omitted PyTorch and MLX versions, mixed `tf32-relaxed` into the same
+table as exact `f32`, skipped inline output parity, and failed the hard 1.25×
+paired-spread gate. On HEAD, the 2026-11-09 M5 Pro re-measure against PyTorch 2.15.0 MPS
+was refused at the 1.25× noise floor (A/A controls spread up to 4.1× on `tessl` and 2.8×
+on PyTorch on the small shapes; see
+`bench/results/gemm_speed_bf16_vs_torch215_m5pro_verdict.txt`). Until a quiet Apple
+Silicon run passes both A/A controls and paired A/B rounds within 1.25× plus inline `f64`
+parity, no unverified HEAD speedup ratio is published.
 
-| Comparison | Geomean (run 1 / run 2) | Worst shape | Best shape | Shapes below 1.0 |
+### Precision-Matched GEMM Comparisons (`bf16` vs `bf16`, exact `f32` vs `f32`)
+
+| Comparison | Precision Match | Inline `f64` Parity | 1.25× Spread Gate | HEAD Status / Artifact |
 |---|---|---|---|---|
-| **bf16 vs. PyTorch MPS bf16** | **0.99× / 0.97×** | 0.89–0.91× | 1.03–1.06× | **3 / 5 of 8** |
-| **f32 exact vs. PyTorch MPS f32** | **1.07× / 1.04×** | 0.90–0.93× | 1.24–1.62× | 4 / 3 of 8 |
-| **tf32-relaxed vs. PyTorch MPS f32** | **2.09× / 2.14×** | 1.60–1.65× | 2.30–2.53× | 0 / 0 of 8 |
-| **bf16 vs. MLX bf16** | **2.66× / 2.63×** | 1.23–1.27× | 3.49–3.94× | 0 / 0 of 8 |
-| **f32 exact vs. MLX f32** | **0.97× / 0.99×** | 0.88–0.92× | 1.04–1.14× | 4 / 4 of 8 |
+| **bf16 vs. PyTorch MPS bf16** | `bf16` vs `bf16` | Required (`bench_gemm_sweep`) | **Refused** (A/A spread up to 4.1× / 2.8×) | No ratio published (`bench/results/gemm_speed_bf16_vs_torch215_m5pro_verdict.txt`) |
+| **f32 exact vs. PyTorch MPS f32** | exact `f32` vs `f32` | Required (`bench_gemm_sweep`) | **Pending quiet HEAD run** (≤ 1.25× gate) | No verified HEAD artifact yet (`scripts/bench_gemm_paired.sh`) |
+| **bf16 vs. MLX bf16** | `bf16` vs `bf16` | Required (`bench_gemm_sweep`) | **Pending quiet HEAD run** (≤ 1.25× gate) | No verified HEAD artifact yet (`scripts/bench_gemm_paired.sh`) |
+| **f32 exact vs. MLX f32** | exact `f32` vs `f32` | Required (`bench_gemm_sweep`) | **Pending quiet HEAD run** (≤ 1.25× gate) | No verified HEAD artifact yet (`scripts/bench_gemm_paired.sh`) |
 
-A separate 9-round bf16-only run (`bench/results/gemm_speed_bf16_confirm_m5pro.json`)
-read 1.02× against PyTorch MPS bf16, worst shape 0.85× (8192×3072×768), best 1.34×,
-4 of 8 below 1.0.
-
-A re-measure of bf16 against torch 2.15.0 MPS with this tree's kernels was attempted twice on 2026-11-09 and was inconclusive: bench_paired refused every series at its 1.25× bound, and the A/A controls (tessl against tessl, torch against torch) already spread up to 4.1× (tessl) and 2.8× (torch) on the small shapes. No ratio is reported; see `bench/results/gemm_speed_bf16_vs_torch215_m5pro_verdict.txt`.
+### Accuracy-Trading GEMM Comparisons (`tf32-relaxed` vs `f32`)
 
 > [!IMPORTANT]
-> **bf16 against MPS is parity, not a win.** An earlier version of this table
-> claimed 1.11× with a worst shape of 1.01×, which reads as "never loses". Re-run
-> with the same harness it is 0.97–1.02× and it loses on 3 to 5 of the 8 shapes,
-> by as much as 0.85× at 8192×3072×768. The number that is worth something is the
-> **tf32 lane at 2.09–2.14×**, which wins on every shape, and the bf16 comparison
-> against MLX at 2.63–2.66×, also clean. Apple's own bf16 GEMM is well tuned;
-> matching it is the honest claim, and exact f32 is at parity with both MPS and MLX.
+> **Precision difference.** `tensorops-tf32` trades mantissa precision relative to
+> full-precision `f32` and is never grouped with exact `f32` comparisons. It is measured
+> in a separate `bench_paired` invocation (`gemm_tf32_relaxed.json`) by
+> `scripts/bench_gemm_paired.sh`.
+
+| Comparison | Precision Pair | Inline `f64` Parity | 1.25× Spread Gate | HEAD Status / Artifact |
+|---|---|---|---|---|
+| **tf32-relaxed vs. PyTorch MPS f32** | `tf32-relaxed` vs full `f32` (accuracy-trading) | Required (`bench_gemm_sweep`, tf32 budget) | **Pending quiet HEAD run** (≤ 1.25× gate) | No verified HEAD artifact yet (`scripts/bench_gemm_paired.sh`) |
+| **tf32-relaxed vs. MLX f32** | `tf32-relaxed` vs MLX `f32` (accuracy-trading) | Required (`bench_gemm_sweep`, tf32 budget) | **Pending quiet HEAD run** (≤ 1.25× gate) | No verified HEAD artifact yet (`scripts/bench_gemm_paired.sh`) |
 
 **End to end, tessl is not the fastest Mac runtime.** Qwen3.5-2B prefill plus
 scoring of 17 answer rows, bf16, M5 Pro, 2026-10-23: paired and interleaved
@@ -483,23 +488,39 @@ Bias is per-column and broadcasts across rows through a **row-stride-0 tensor
 view**, so the same cooperative `load` that fetches `C_prev` fetches the bias
 with no separate indexing.
 
-| Shape | `gemm` | Fused | `gemm` + one pass over C | Epilogue cost | vs. one pass |
-|---|---:|---:|---:|---:|---:|
-| 512³ | 0.377 ms | 0.558 ms | 0.661 ms | 0.181 ms | **1.57× cheaper** |
-| 1024³ | 0.471 ms | 0.584 ms | 0.746 ms | 0.113 ms | **2.43× cheaper** |
-| 2048×2048×512 | 0.916 ms | 1.139 ms | 1.297 ms | 0.223 ms | **1.71× cheaper** |
+> **Evidence status.** Previous front-page epilogue speedup figures (1.57×–2.43×) came from an
+> unvalidated 2-pass example using undisclosed relaxed precision, independent-minimum subtraction,
+> no spread gate, no output-parity readback, and no external baseline, and have been retracted.
+> Run the paired harness below on an Apple Silicon macOS 26+ host with Metal, PyTorch MPS, and MLX
+> installed to produce a provenance-tagged artifact before quoting epilogue speedups.
 
-`cargo run --release --example epilogue_cost`. The comparison arm is `gemm` plus
-a *single* `add_inplace_f32` sweep — strictly less work than a real bias
-broadcast, and half the work of bias plus a separate activation. Fusing beats
-even that lower bound at every shape. All three arms are GPU-side in one
-interleaved run, so machine load during measurement affects them alike.
+Supported precision modes on `GemmBackend::TensorOps`:
+- **`bf16`** (`DType::BF16` operands, f32 register accumulate)
+- **`f16`** (`DType::F16` operands, f32 register accumulate)
+- **relaxed `f32`** (`DType::F32` operands with `set_relaxed_precision(true)`)
+- **exact `f32`** (`DType::F32` operands with `set_relaxed_precision(false)`, routed to `epi_exact_f32_kernel`)
 
-It requires the cooperative-destination path — bf16 operands, or f32 with
-relaxed precision. The exact-f32 and simdgroup kernels write `C` straight from
-the matmul with no register accumulator, so there is nothing to fuse into; those
-are refused rather than silently falling back to separate dispatches, which
-would make the call quietly slower than the unfused code it replaced.
+Only the `GemmBackend::Simdgroup` fallback (which has no register-accumulator epilogue path) is
+refused rather than silently falling back to separate dispatches.
+
+```bash
+# Standalone paired A/B across bf16, f32_relaxed, and f32_exact (parity-checked,
+# alternating rounds, median of per-round ratios, exits 3 on spread > 10% / 1.25x):
+cargo run --release --bin bench_epilogue_cost
+
+# Cross-runtime paired evidence run against PyTorch MPS (MPSGraph) and MLX:
+cargo build --release --bin bench_epilogue_cost --bin bench_paired
+target/release/bench_paired \
+  --format rows:shape,backend,median_ms --evidence --max-spread 1.25 --clean-env \
+  --keys "512x512x512,1024x1024x1024,2048x2048x512" \
+  --compare tessl-fused-bf16:tessl-unfused-bf16 \
+  --compare tessl-fused-bf16:mps-bf16 --compare tessl-fused-bf16:mlx-bf16 \
+  --compare tessl-fused-f32_exact:tessl-unfused-f32_exact \
+  --compare tessl-fused-f32_exact:mps-f32 --compare tessl-fused-f32_exact:mlx-f32 \
+  --out bench/results/epilogue_cost_run.json \
+  "tessl:BENCH_ITERS=30,BENCH_WARMUP=10=target/release/bench_epilogue_cost --rows" \
+  "py=python3 bench/epilogue_cost_mlx.py --lanes mlx,torch --dtypes bf16,f32 --iters 30 --warmup 10"
+```
 
 ---
 
@@ -536,19 +557,12 @@ they pair a kernel with against the `constexpr int SM/SN` parameters compiled in
 (`NN_COOP_KERNEL`, `TN_NT_COOP_KERNEL`). A mismatch would make the host dispatch
 incorrect threadgroup grids, silently leaving output tiles unwritten.
 
-**Shape fuzzer** `gemm_fuzz_quick` / `gemm_fuzz_deep` check numerical correctness
-across non-standard dimensions, reporting the failing seed for replay via
-`STRESS_SEED`.
-
-> [!NOTE]
-> An earlier version of this section claimed the fuzzer "asserts its own
-> coverage — the test panics if any selectable NN kernel is exercised in fewer
-> than 1% of fuzz iterations". No such assertion is implemented. It named a test
-> (`gemm_randomized_shape_fuzz`) and environment variables (`GEMM_FUZZ_SEED`,
-> `GEMM_FUZZ_CASES`) that do not exist either, so the documented command ran zero
-> tests and reported success. Per-kernel coverage accounting would be worth
-> adding; until it is, the fuzzer checks correctness on the shapes it happens to
-> draw and nothing more.
+**Shape fuzzer** `gemm_fuzz_quick` (160 cases) / `gemm_fuzz_deep` (2500 cases) check numerical
+correctness across non-standard dimensions, print per-kernel selection counts across all six
+selectable NN kernels (`nn_coop_kernel` wide/narrow, `nn_f32_route` single/split-K, and
+`dispatch_simdgroup` aligned/edges), and fail if any selectable NN kernel is selected in fewer than
+1% of NN cases. `STRESS_SEED` accepts a non-zero decimal or `0x`-prefixed `u64` hex seed and panics
+loudly on empty, zero, malformed, or overflowing input.
 
 ---
 

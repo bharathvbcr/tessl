@@ -65,7 +65,7 @@ bin qwen35_mlx_q4_layout 15
 bin qwen35_mlx_q4_adversarial 15
 bin relaxed_predicate 1
 bin results_report 24
-bin release_check 14
+bin release_check 15
 bin safetensors 12
 bin timesfm3_host 7
 bin timesfm3_forecast_host 10
@@ -121,7 +121,7 @@ exact empirical_challenge_m2 challenge_adamw_scalar_bit_identity_across_boundary
 
 # Unit tests of the src/bin targets (bench drivers, probes, and bench common::tests):
 # every one of them is device-free. One cargo invocation, counted as a total.
-bins 548
+bins 561
 
 # Library tests.
 lib ab_flags::tests:: 15
@@ -130,7 +130,7 @@ lib embedgemma2_vision::tests:: 8
 lib embedgemma2_audio::tests:: 9
 lib embedgemma2_pre::tests:: 24
 lib embedgemma2_tok::tests:: 7
-lib emeans::tests:: 6
+lib emeans::tests:: 7
 lib gemm::coop_tile_select:: 5
 lib gemm::fuzz_gate_tests:: 4
 lib gemm::small_m_select:: 4

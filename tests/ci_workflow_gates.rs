@@ -448,3 +448,472 @@ fn a_second_workflow_file_is_checked_too() {
     let real: Vec<String> = workflow_files().into_iter().map(|(n, _)| n).collect();
     assert!(real.len() >= 3, "every workflow file is scanned, saw {real:?}");
 }
+
+fn unquote(s: &str) -> &str {
+    let s = s.trim();
+    if s.len() >= 2 && ((s.starts_with('"') && s.ends_with('"')) || (s.starts_with('\'') && s.ends_with('\''))) {
+        &s[1..s.len() - 1]
+    } else {
+        s
+    }
+}
+
+fn is_block_scalar_header(inline: &str) -> bool {
+    let v = strip_comment(inline).trim();
+    v.starts_with('|') || v.starts_with('>')
+}
+
+/// Split either `key: val` or `- key: val`, returning `(key_indent, key, inline_val)`.
+fn split_key_or_item(line: &str) -> Option<(usize, String, String)> {
+    let base = indent(line);
+    let trimmed = &line[base..];
+    if let Some(after_dash) = trimmed.strip_prefix("- ") {
+        let extra = after_dash.len() - after_dash.trim_start_matches(' ').len();
+        let (k, v) = split_key(&after_dash[extra..])?;
+        return Some((base + 2 + extra, k, v));
+    }
+    let (k, v) = split_key(trimmed)?;
+    Some((base, k, v))
+}
+
+fn is_full_lower_hex_sha(s: &str) -> bool {
+    s.len() == 40 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// Non-local `uses:` entries (step-level or job-level) not pinned to a 40-char
+/// lowercase hex commit SHA.
+fn unpinned_uses_violations(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut block_indent: Option<usize> = None;
+
+    for (idx, line) in text.lines().enumerate() {
+        let lineno = idx + 1;
+        if let Some(bi) = block_indent {
+            if line.trim().is_empty() || indent(line) > bi {
+                continue;
+            }
+            block_indent = None;
+        }
+        if is_blank_or_comment(line) {
+            continue;
+        }
+        let Some((_, key, inline)) = split_key_or_item(line) else {
+            continue;
+        };
+        if is_block_scalar_header(&inline) {
+            block_indent = Some(indent(line));
+            continue;
+        }
+        if key == "uses" {
+            let raw = unquote(strip_comment(&inline).trim());
+            if raw.starts_with("./") {
+                continue;
+            }
+            let pinned = raw
+                .rsplit_once('@')
+                .is_some_and(|(target, rev)| !target.is_empty() && is_full_lower_hex_sha(rev));
+            if !pinned {
+                out.push(format!("line {lineno}: unpinned uses '{raw}'"));
+            }
+        }
+    }
+    out
+}
+
+/// `actions/checkout` steps that do not explicitly set `persist-credentials: false`.
+fn checkout_persist_credentials_violations(text: &str) -> Vec<String> {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut out = Vec::new();
+    let mut block_indent: Option<usize> = None;
+    let mut i = 0;
+
+    while i < lines.len() {
+        let line = lines[i];
+        if let Some(bi) = block_indent {
+            if line.trim().is_empty() || indent(line) > bi {
+                i += 1;
+                continue;
+            }
+            block_indent = None;
+        }
+        if is_blank_or_comment(line) {
+            i += 1;
+            continue;
+        }
+        let Some((key_indent, key, inline)) = split_key_or_item(line) else {
+            i += 1;
+            continue;
+        };
+        if is_block_scalar_header(&inline) {
+            block_indent = Some(indent(line));
+            i += 1;
+            continue;
+        }
+        if key == "steps" && strip_comment(&inline).trim().is_empty() {
+            let section_start = i + 1;
+            let section_end = lines[section_start..]
+                .iter()
+                .position(|l| !is_blank_or_comment(l) && indent(l) <= key_indent)
+                .map_or(lines.len(), |n| section_start + n);
+            check_steps_slice(&lines[section_start..section_end], section_start, &mut out);
+            i = section_end;
+            continue;
+        }
+        i += 1;
+    }
+    out
+}
+
+fn check_steps_slice(section: &[&str], base_line_idx: usize, out: &mut Vec<String>) {
+    let Some(item_indent) = section.iter().find(|l| !is_blank_or_comment(l)).map(|l| indent(l)) else {
+        return;
+    };
+
+    let mut i = 0;
+    while i < section.len() {
+        let l = section[i];
+        if is_blank_or_comment(l) || indent(l) != item_indent || !l[item_indent..].starts_with('-') {
+            i += 1;
+            continue;
+        }
+        let end = section[i + 1..]
+            .iter()
+            .position(|next| !is_blank_or_comment(next) && indent(next) <= item_indent)
+            .map_or(section.len(), |n| i + 1 + n);
+        check_single_step(&section[i..end], item_indent, base_line_idx + i, out);
+        i = end;
+    }
+}
+
+fn check_single_step(step: &[&str], item_indent: usize, start_line_idx: usize, out: &mut Vec<String>) {
+    let mut checkout_lineno: Option<usize> = None;
+    let mut has_persist_false = false;
+    let mut block_indent: Option<usize> = None;
+    let mut i = 0;
+
+    while i < step.len() {
+        let line = step[i];
+        if let Some(bi) = block_indent {
+            if line.trim().is_empty() || indent(line) > bi {
+                i += 1;
+                continue;
+            }
+            block_indent = None;
+        }
+        if is_blank_or_comment(line) {
+            i += 1;
+            continue;
+        }
+        let is_first_item_line = i == 0 && indent(line) == item_indent;
+        let Some((key_indent, key, inline)) = split_key_or_item(line) else {
+            i += 1;
+            continue;
+        };
+        if !is_first_item_line && indent(line) <= item_indent {
+            i += 1;
+            continue;
+        }
+        if is_block_scalar_header(&inline) {
+            block_indent = Some(indent(line));
+            i += 1;
+            continue;
+        }
+        if key == "uses" {
+            let raw = unquote(strip_comment(&inline).trim());
+            let target = raw.split('@').next().unwrap_or(raw);
+            if target.eq_ignore_ascii_case("actions/checkout") {
+                checkout_lineno = Some(start_line_idx + i + 1);
+            }
+        } else if key == "with" && strip_comment(&inline).trim().is_empty() {
+            let with_start = i + 1;
+            let with_end = step[with_start..]
+                .iter()
+                .position(|next| !is_blank_or_comment(next) && indent(next) <= key_indent)
+                .map_or(step.len(), |n| with_start + n);
+            let mut with_block_indent: Option<usize> = None;
+            for wl in &step[with_start..with_end] {
+                if let Some(bi) = with_block_indent {
+                    if wl.trim().is_empty() || indent(wl) > bi {
+                        continue;
+                    }
+                    with_block_indent = None;
+                }
+                if is_blank_or_comment(wl) {
+                    continue;
+                }
+                if let Some((wk, wv)) = split_key(wl) {
+                    if is_block_scalar_header(&wv) {
+                        with_block_indent = Some(indent(wl));
+                        continue;
+                    }
+                    if wk == "persist-credentials" && unquote(strip_comment(&wv).trim()) == "false" {
+                        has_persist_false = true;
+                    }
+                }
+            }
+            i = with_end;
+            continue;
+        }
+        i += 1;
+    }
+
+    if let Some(lineno) = checkout_lineno {
+        if !has_persist_false {
+            out.push(format!(
+                "line {lineno}: actions/checkout missing persist-credentials: false"
+            ));
+        }
+    }
+}
+
+/// Parses an explicit top-level `permissions:` declaration. Returns `None` if
+/// absent, empty, malformed, or overly broad (`write-all`).
+fn top_level_permissions(text: &str) -> Option<Vec<(String, String)>> {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut block_indent: Option<usize> = None;
+
+    for (i, line) in lines.iter().enumerate() {
+        if let Some(bi) = block_indent {
+            if line.trim().is_empty() || indent(line) > bi {
+                continue;
+            }
+            block_indent = None;
+        }
+        if is_blank_or_comment(line) {
+            continue;
+        }
+        if indent(line) != 0 {
+            continue;
+        }
+        let Some((key, inline)) = split_key(line) else {
+            continue;
+        };
+        if is_block_scalar_header(&inline) {
+            block_indent = Some(0);
+            continue;
+        }
+        if key != "permissions" {
+            continue;
+        }
+        let clean = strip_comment(&inline).trim();
+        if clean == "{}" {
+            return Some(Vec::new());
+        }
+        if clean == "read-all" {
+            return Some(vec![("*".to_string(), "read".to_string())]);
+        }
+        if !clean.is_empty() {
+            return None;
+        }
+        let mut entries = Vec::new();
+        for next in &lines[i + 1..] {
+            if is_blank_or_comment(next) {
+                continue;
+            }
+            if indent(next) == 0 {
+                break;
+            }
+            let (scope, val) = split_key(next)?;
+            let access = unquote(strip_comment(&val).trim());
+            if access.is_empty() || access == "write-all" {
+                return None;
+            }
+            entries.push((scope, access.to_string()));
+        }
+        return if entries.is_empty() { None } else { Some(entries) };
+    }
+    None
+}
+
+fn permissions_violations(text: &str) -> Vec<String> {
+    if top_level_permissions(text).is_none() {
+        vec!["missing or invalid top-level permissions:".to_string()]
+    } else {
+        Vec::new()
+    }
+}
+
+#[test]
+fn every_workflow_pins_actions_to_full_commit_sha() {
+    let files = workflow_files();
+    assert!(files.iter().any(|(n, _)| n == "ci.yml"), "ci.yml must be scanned");
+    for (name, text) in &files {
+        let v = unpinned_uses_violations(text);
+        assert!(v.is_empty(), "{name}: unpinned action references: {v:?}");
+    }
+}
+
+#[test]
+fn every_workflow_checkout_disables_persist_credentials() {
+    let files = workflow_files();
+    assert!(files.iter().any(|(n, _)| n == "ci.yml"), "ci.yml must be scanned");
+    for (name, text) in &files {
+        let v = checkout_persist_credentials_violations(text);
+        assert!(
+            v.is_empty(),
+            "{name}: actions/checkout without persist-credentials: false: {v:?}"
+        );
+    }
+}
+
+#[test]
+fn every_workflow_declares_top_level_permissions() {
+    let files = workflow_files();
+    assert!(files.iter().any(|(n, _)| n == "ci.yml"), "ci.yml must be scanned");
+    for (name, text) in &files {
+        let v = permissions_violations(text);
+        assert!(v.is_empty(), "{name}: {v:?}");
+        if name == "ci.yml" || name == "metal-compile.yml" {
+            let perms = top_level_permissions(text).expect("permissions parsed");
+            assert_eq!(
+                perms,
+                vec![("contents".to_string(), "read".to_string())],
+                "{name}: expected minimal contents: read permissions"
+            );
+        }
+    }
+}
+
+#[test]
+fn planted_unpinned_actions_are_rejected() {
+    const SHA: &str = "11d5960a326750d5838078e36cf38b85af677262";
+    let bad = [
+        (
+            "mutable major tag",
+            "jobs:\n  a:\n    steps:\n      - uses: actions/checkout@v4\n",
+        ),
+        (
+            "mutable branch ref",
+            "jobs:\n  a:\n    steps:\n      - uses: dtolnay/rust-toolchain@stable\n",
+        ),
+        (
+            "short sha",
+            "jobs:\n  a:\n    steps:\n      - uses: actions/checkout@11d5960a\n",
+        ),
+        (
+            "uppercase hex sha",
+            "jobs:\n  a:\n    steps:\n      - uses: actions/checkout@11D5960A326750D5838078E36CF38B85AF677262\n",
+        ),
+        (
+            "missing ref",
+            "jobs:\n  a:\n    steps:\n      - uses: actions/checkout\n",
+        ),
+        (
+            "named step mutable tag",
+            "jobs:\n  a:\n    steps:\n      - name: Py\n        uses: actions/setup-python@v5\n",
+        ),
+        (
+            "reusable workflow tag",
+            "jobs:\n  a:\n    uses: owner/repo/.github/workflows/ci.yml@main\n",
+        ),
+        (
+            "quoted mutable tag",
+            "jobs:\n  a:\n    steps:\n      - \"uses\": 'actions/checkout@v4'\n",
+        ),
+    ];
+    for (what, text) in bad {
+        assert!(!unpinned_uses_violations(text).is_empty(), "{what} must be rejected");
+    }
+
+    let ok = format!(
+        "jobs:\n  a:\n    steps:\n      - uses: actions/checkout@{SHA} # v4.4.0\n      - uses: ./local-action\n      - run: |\n          echo \"uses: actions/checkout@v4\"\n"
+    );
+    assert!(
+        unpinned_uses_violations(&ok).is_empty(),
+        "valid pinned SHA, local action, and run block text must pass: {:?}",
+        unpinned_uses_violations(&ok)
+    );
+}
+
+#[test]
+fn planted_checkout_without_persist_credentials_false_is_rejected() {
+    const SHA: &str = "11d5960a326750d5838078e36cf38b85af677262";
+    let bad = [
+        (
+            "no with block",
+            format!("jobs:\n  a:\n    steps:\n      - uses: actions/checkout@{SHA}\n"),
+        ),
+        (
+            "with block missing persist-credentials",
+            format!(
+                "jobs:\n  a:\n    steps:\n      - uses: actions/checkout@{SHA}\n        with:\n          path: repo\n"
+            ),
+        ),
+        (
+            "persist-credentials true",
+            format!(
+                "jobs:\n  a:\n    steps:\n      - uses: actions/checkout@{SHA}\n        with:\n          persist-credentials: true\n"
+            ),
+        ),
+        (
+            "commented out persist-credentials",
+            format!(
+                "jobs:\n  a:\n    steps:\n      - uses: actions/checkout@{SHA}\n        with:\n          # persist-credentials: false\n          path: repo\n"
+            ),
+        ),
+        (
+            "named step missing persist-credentials",
+            format!(
+                "jobs:\n  a:\n    steps:\n      - name: Checkout\n        uses: actions/checkout@{SHA}\n        with:\n          path: repo\n"
+            ),
+        ),
+    ];
+    for (what, text) in &bad {
+        assert!(
+            !checkout_persist_credentials_violations(text).is_empty(),
+            "{what} must be rejected"
+        );
+    }
+
+    let ok = format!(
+        "jobs:\n  a:\n    steps:\n      - uses: actions/checkout@{SHA} # v4.4.0\n        with:\n          path: repo\n          persist-credentials: false\n      - name: Checkout sibling\n        uses: actions/checkout@{SHA} # v4.4.0\n        with:\n          persist-credentials: false\n"
+    );
+    assert!(
+        checkout_persist_credentials_violations(&ok).is_empty(),
+        "valid checkouts must pass: {:?}",
+        checkout_persist_credentials_violations(&ok)
+    );
+}
+
+#[test]
+fn planted_missing_or_empty_permissions_is_rejected() {
+    let bad = [
+        (
+            "missing permissions",
+            "name: x\non: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n",
+        ),
+        (
+            "commented permissions",
+            "name: x\non: push\n# permissions:\n#   contents: read\njobs:\n  a:\n    runs-on: ubuntu-latest\n",
+        ),
+        (
+            "empty permissions block",
+            "name: x\non: push\npermissions:\njobs:\n  a:\n    runs-on: ubuntu-latest\n",
+        ),
+        (
+            "write-all permissions",
+            "name: x\non: push\npermissions: write-all\njobs:\n  a:\n    runs-on: ubuntu-latest\n",
+        ),
+        (
+            "job-only permissions without top-level",
+            "name: x\non: push\njobs:\n  a:\n    permissions:\n      contents: read\n    runs-on: ubuntu-latest\n",
+        ),
+    ];
+    for (what, text) in bad {
+        assert!(!permissions_violations(text).is_empty(), "{what} must be rejected");
+    }
+
+    for (what, text) in [
+        (
+            "contents read",
+            "name: x\non: push\npermissions:\n  contents: read\njobs: {}\n",
+        ),
+        ("empty flow map", "name: x\non: push\npermissions: {}\njobs: {}\n"),
+    ] {
+        assert!(
+            permissions_violations(text).is_empty(),
+            "{what} must pass: {:?}",
+            permissions_violations(text)
+        );
+    }
+}

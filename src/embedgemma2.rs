@@ -145,10 +145,13 @@ pub const MAX_TIMESTAMP_SECONDS: f64 = 1.0e9;
 /// Shape and masking rule of one [`encoder_attn`] call.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EncoderAttnDims {
+    /// Batch size.
     pub batch: u32,
     /// Padded sequence length: every row of Q/K/V/O holds `seq` positions.
     pub seq: u32,
+    /// Number of attention heads.
     pub heads: u32,
+    /// Heads kv (`heads_kv`).
     pub heads_kv: u32,
     /// 32, 64, 256 or 512 (the instantiated head dims).
     pub head_dim: u32,
@@ -776,22 +779,34 @@ fn elems(dims: &[u32], what: &str) -> Result<usize, String> {
 pub struct LayerSpec {
     /// `true`: the symmetric sliding window; `false`: every key.
     pub sliding: bool,
+    /// Per-head feature dimension.
     pub head_dim: u32,
+    /// Number of key/value heads.
     pub kv_heads: u32,
+    /// RoPE base frequency theta.
     pub rope_theta: f32,
 }
 
 /// The text encoder's shapes, read from `config.json` (`text_config`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct EmbedGemma2Config {
+    /// Hidden dimension size.
     pub hidden: u32,
+    /// Ple dim (`ple_dim`).
     pub ple_dim: u32,
+    /// Feed-forward intermediate dimension.
     pub intermediate: u32,
+    /// Vocabulary size.
     pub vocab: u32,
+    /// Output embedding dimension.
     pub embedding_dim: u32,
+    /// Number of query heads.
     pub q_heads: u32,
+    /// Sliding-window attention span in tokens.
     pub sliding_window: u32,
+    /// Epsilon added for RMSNorm numerical stability.
     pub rms_norm_eps: f32,
+    /// Number of transformer layers.
     pub layers: Vec<LayerSpec>,
     /// The special token ids the multimodal entry needs; each is `None` when
     /// `config.json` does not carry it (a text-only config).
@@ -809,18 +824,24 @@ pub struct SpecialTokens {
     pub pad: Option<u32>,
     /// `text_config.bos_token_id` and `eos_token_id`: the ends of a sequence.
     pub bos: Option<u32>,
+    /// End-of-sequence token ID.
     pub eos: Option<u32>,
     /// Top-level `image_token_id`, `video_token_id` and `audio_token_id`: the
     /// placeholders that soft tokens replace.
     pub image: Option<u32>,
+    /// Video token ID or video configuration.
     pub video: Option<u32>,
+    /// Audio token ID or audio configuration.
     pub audio: Option<u32>,
     /// `boi_token_id`, `eoi_token_id`, `boa_token_id` and `eoa_token_index`
     /// (spelled so in the checkpoint's config): the markers around an image's
     /// and an audio clip's placeholders.
     pub boi: Option<u32>,
+    /// End-of-image token ID.
     pub eoi: Option<u32>,
+    /// Beginning-of-audio token ID.
     pub boa: Option<u32>,
+    /// End-of-audio token ID.
     pub eoa: Option<u32>,
 }
 
@@ -832,14 +853,22 @@ pub enum LayoutSegment<'a> {
     /// Text, tokenized together with the text next to it.
     Text(&'a str),
     /// An image of `soft` soft tokens.
-    Image { soft: usize },
+    Image {
+        /// Soft (`soft`).
+        soft: usize,
+    },
     /// A clip of `soft` soft tokens.
-    Audio { soft: usize },
+    Audio {
+        /// Soft (`soft`).
+        soft: usize,
+    },
     /// A video: the soft tokens of each of its frames, and with `timestamps`
     /// (one time in seconds per frame) the `mm:ss` labels the processor writes
     /// under `add_timestamps = true`.
     Video {
+        /// Soft per frame (`soft_per_frame`).
         soft_per_frame: &'a [usize],
+        /// Timestamps (`timestamps`).
         timestamps: Option<&'a [f64]>,
     },
 }
@@ -847,9 +876,13 @@ pub enum LayoutSegment<'a> {
 /// The ids [`EmbedGemma2Model::encode_multimodal`] works with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MmTokens {
+    /// Padding token ID.
     pub pad: u32,
+    /// Image token ID or image configuration.
     pub image: u32,
+    /// Video token ID or video configuration.
     pub video: u32,
+    /// Audio token ID or audio configuration.
     pub audio: u32,
 }
 
@@ -1452,6 +1485,7 @@ impl EmbedGemma2Config {
         Ok(())
     }
 
+    /// Loads configuration from a JSON file.
     pub fn from_config_file(path: &std::path::Path) -> Result<Self, String> {
         let text = config_json::read_file(path)?;
         Self::from_config_json(&text).map_err(|e| format!("{}: {e}", path.display()))
@@ -2034,6 +2068,7 @@ impl EmbedGemma2Model {
         })
     }
 
+    /// Returns the configuration.
     pub fn config(&self) -> &EmbedGemma2Config {
         &self.cfg
     }
@@ -2078,6 +2113,7 @@ impl EmbedGemma2Model {
         t(&self.embed) + t(&self.ple_w) + t(&self.projection) + self.ple_norm.nbytes() + self.final_norm.nbytes() + l
     }
 
+    /// Executes or returns max tokens.
     pub fn max_tokens(&self) -> u32 {
         self.max_tokens
     }

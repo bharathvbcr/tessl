@@ -95,25 +95,40 @@ enum ResolvedBackend {
 /// Configuration for [`EmeansGpuRunner`].
 #[derive(Debug, Clone)]
 pub struct EmeansGpuConfig {
+    /// Number of clusters or key tensor.
     pub k: u32,
+    /// Feature dimension.
     pub d: u32,
+    /// Max chunk rows (`max_chunk_rows`).
     pub max_chunk_rows: u32,
+    /// Numeric precision mode.
     pub precision: EmeansGpuPrecision,
+    /// Execution backend selection.
     pub backend: EmeansGpuBackend,
+    /// Whether to L2-normalize vectors onto the unit sphere.
     pub spherical: bool,
+    /// Usage threshold below which a cluster is considered dead.
     pub unused_threshold: f32,
+    /// Perturbation scale used when splitting a cluster.
     pub split_epsilon: f32,
+    /// Initial cluster usage count.
     pub init_usage: f32,
+    /// Random seed.
     pub seed: u64,
 }
 
 /// One mini-batch (or full-batch) step within [`EmeansGpuRunner::run_resident_epoch`].
 #[derive(Debug, Clone, Copy)]
 pub struct EpochBatchPlan {
+    /// Starting row index in the input table.
     pub row_offset: u32,
+    /// Number of rows to process.
     pub row_count: u32,
+    /// Exponential moving average learning rate.
     pub alpha: f32,
+    /// Current step counter.
     pub step: u64,
+    /// Whether to check and revive unused clusters on this step.
     pub check_revive: bool,
 }
 

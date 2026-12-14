@@ -49,6 +49,7 @@ impl QuantDType {
         }
     }
 
+    /// Executes or returns bytes per elem hint.
     pub fn bytes_per_elem_hint(self) -> f32 {
         match self {
             QuantDType::Int8 => 1.0,
@@ -70,10 +71,15 @@ impl QuantDType {
 /// 512, 1024, 2048}. No speedup is claimed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NaxVerifyReadiness {
+    /// Int8 tensorops dtype (`int8_tensorops_dtype`).
     pub int8_tensorops_dtype: bool,
+    /// Int4 tensorops dtype (`int4_tensorops_dtype`).
     pub int4_tensorops_dtype: bool,
+    /// Fp8 e8m0 tensorops dtype (`fp8_e8m0_tensorops_dtype`).
     pub fp8_e8m0_tensorops_dtype: bool,
+    /// Quant prefill gemm wired (`quant_prefill_gemm_wired`).
     pub quant_prefill_gemm_wired: bool,
+    /// Note (`note`).
     pub note: &'static str,
 }
 
@@ -187,10 +193,12 @@ impl GpuTensor {
         &self.dims
     }
 
+    /// Executes or returns gpu resource id.
     pub fn gpu_resource_id(&self) -> MTLResourceID {
         self.tensor.gpuResourceID()
     }
 
+    /// Executes or returns data type.
     pub fn data_type(&self) -> MTLTensorDataType {
         self.tensor.dataType()
     }

@@ -37,15 +37,20 @@ pub const ATTENTION_HEAD_DIMS: [u32; 5] = [32, 64, 128, 256, 512];
 /// `f16_output_overflows_to_infinity_for_finite_inputs` pins this.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum I8Out {
+    /// `F32` variant (f32).
     F32,
+    /// `F16` variant (f16).
     F16,
+    /// `Bf16` variant (bf16).
     Bf16,
 }
 
 /// Activation scale. `Rows` is one finite f32 per row of A.
 #[derive(Clone, Copy)]
 pub enum I8AScale<'a> {
+    /// `Scalar` variant (scalar).
     Scalar(f32),
+    /// `Rows` variant (rows).
     Rows(&'a GpuBuffer),
 }
 
@@ -53,12 +58,16 @@ pub enum I8AScale<'a> {
 /// ask for both.
 #[derive(Clone, Copy)]
 pub enum I8BScale<'a> {
+    /// `None` variant (none).
     None,
+    /// `PerColumn` variant (per column).
     PerColumn(&'a GpuBuffer),
     /// `scales` is `[K / group, N]`, group in {64, 128, 256}. Groups flush in
     /// ascending order: `acc += (float)sum_g * scales[g, n]`, then `*= a_scale`.
     PerGroup {
+        /// Scales (`scales`).
         scales: &'a GpuBuffer,
+        /// Group (`group`).
         group: u32,
     },
 }
@@ -66,22 +75,35 @@ pub enum I8BScale<'a> {
 /// `RowMajorKN` is B `[K, N]`. `TransposedNK` is B `[N, K]` (safetensors / MLX).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum I8BLayout {
+    /// `RowMajorKN` variant (row major kn).
     RowMajorKN,
+    /// `TransposedNK` variant (transposed nk).
     TransposedNK,
 }
 
 /// One int8×int8→int32 GEMM with a fused dequant epilogue.
 pub struct I8Gemm<'a> {
+    /// A (`a`).
     pub a: &'a GpuBuffer,
+    /// B (`b`).
     pub b: &'a GpuBuffer,
+    /// C (`c`).
     pub c: &'a GpuBuffer,
+    /// M (`m`).
     pub m: u32,
+    /// N (`n`).
     pub n: u32,
+    /// Number of clusters or key tensor.
     pub k: u32,
+    /// A scale (`a_scale`).
     pub a_scale: I8AScale<'a>,
+    /// B scale (`b_scale`).
     pub b_scale: I8BScale<'a>,
+    /// Bias (`bias`).
     pub bias: Option<&'a GpuBuffer>,
+    /// B layout (`b_layout`).
     pub b_layout: I8BLayout,
+    /// Out (`out`).
     pub out: I8Out,
 }
 
@@ -97,16 +119,27 @@ pub enum W4Arm {
 
 /// int8 activations times packed int4 weights `[N, K]`.
 pub struct W4Gemm<'a> {
+    /// A (`a`).
     pub a: &'a GpuBuffer,
+    /// Packed (`packed`).
     pub packed: &'a GpuBuffer,
+    /// C (`c`).
     pub c: &'a GpuBuffer,
+    /// M (`m`).
     pub m: u32,
+    /// N (`n`).
     pub n: u32,
+    /// Number of clusters or key tensor.
     pub k: u32,
+    /// A scale (`a_scale`).
     pub a_scale: I8AScale<'a>,
+    /// B scale (`b_scale`).
     pub b_scale: I8BScale<'a>,
+    /// Bias (`bias`).
     pub bias: Option<&'a GpuBuffer>,
+    /// Out (`out`).
     pub out: I8Out,
+    /// Arm (`arm`).
     pub arm: W4Arm,
 }
 

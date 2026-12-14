@@ -78,12 +78,19 @@ const ROPE_MAX_TIMESCALE: f64 = 10000.0;
 /// value of a recognised switch is refused by name.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Timesfm3Config {
+    /// Host (`host`).
     pub host: HostConfig,
+    /// Model dims (`model_dims`).
     pub model_dims: u32,
+    /// Ff hidden (`ff_hidden`).
     pub ff_hidden: u32,
+    /// Number of attention heads.
     pub heads: u32,
+    /// Number of transformer layers.
     pub layers: u32,
+    /// Resblock hidden (`resblock_hidden`).
     pub resblock_hidden: u32,
+    /// Use variate attention (`use_variate_attention`).
     pub use_variate_attention: bool,
     /// `use_memory_efficient_attention`: SDPA at scale √d (true) or 1.
     pub mea_scale: bool,
@@ -92,6 +99,7 @@ pub struct Timesfm3Config {
 }
 
 impl Timesfm3Config {
+    /// Executes or returns from config json.
     pub fn from_config_json(text: &str) -> Result<Self, String> {
         let c = config_json::parse_object(text)?;
         let uint = |o: &ojas_io::json::JsonValue, k: &str| config_json::uint(o, k);
@@ -193,6 +201,7 @@ impl Timesfm3Config {
         Ok(cfg)
     }
 
+    /// Loads configuration from a JSON file.
     pub fn from_config_file(path: &std::path::Path) -> Result<Self, String> {
         let text = config_json::read_file(path)?;
         Self::from_config_json(&text).map_err(|e| format!("{}: {e}", path.display()))
@@ -247,10 +256,15 @@ pub struct ForwardOutput {
 /// covariates, as upstream's `decode()` returns them).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Forecast {
+    /// Batch size.
     pub batch: usize,
+    /// Variates (`variates`).
     pub variates: usize,
+    /// Horizon (`horizon`).
     pub horizon: usize,
+    /// Quantiles (`quantiles`).
     pub quantiles: usize,
+    /// Values (`values`).
     pub values: Vec<f32>,
 }
 
@@ -382,6 +396,7 @@ impl Timesfm3Model {
         })
     }
 
+    /// Returns the configuration.
     pub fn config(&self) -> &Timesfm3Config {
         &self.cfg
     }

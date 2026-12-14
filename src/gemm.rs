@@ -233,6 +233,7 @@ fn morton_tg_count(tiles_n: usize, tiles_m: usize) -> usize {
 const USE_TN_NT_DESCRIPTORS: bool = true;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Enumeration `GemmBackend`.
 pub enum GemmBackend {
     /// MPP TensorOps `matmul2d` (Metal 4 / macOS 26+, M5 accelerators).
     TensorOps,
@@ -241,6 +242,7 @@ pub enum GemmBackend {
 }
 
 impl GemmBackend {
+    /// Executes or returns kernel name f32.
     pub fn kernel_name_f32(self) -> &'static str {
         match self {
             GemmBackend::TensorOps => "matmul2d_tensorops_f32",

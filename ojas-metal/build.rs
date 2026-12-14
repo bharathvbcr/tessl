@@ -27,7 +27,15 @@ fn main() {
     for name in SOURCES {
         println!("cargo:rerun-if-changed=kernels/{name}");
     }
+    println!("cargo:rerun-if-env-changed=DOCS_RS");
     let os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    if env::var_os("DOCS_RS").is_some() {
+        let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
+        let stub = out_dir.join("ojas_per_head_gate.metallib");
+        let _ = std::fs::write(&stub, []);
+        println!("cargo:rustc-env=OJAS_GATE_METALLIB={}", stub.display());
+        return;
+    }
     if os != "macos" || env::var_os("CARGO_FEATURE_METAL").is_none() {
         println!("cargo:rustc-env=OJAS_GATE_METALLIB=");
         return;

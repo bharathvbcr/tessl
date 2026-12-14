@@ -466,9 +466,13 @@ pub fn dtw(cost: &[f32], rows: usize, cols: usize) -> Result<(Vec<usize>, Vec<us
 /// One aligned word with start/end seconds and average token probability.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WordTimestamp {
+    /// Word (`word`).
     pub word: String,
+    /// Start (`start`).
     pub start: f64,
+    /// End (`end`).
     pub end: f64,
+    /// Probability (`probability`).
     pub probability: f64,
 }
 
@@ -773,8 +777,11 @@ fn ends_sentence(word: &str) -> bool {
 /// One word inside a [`CaptionGroup`], matching `caption-skin.html`'s `GROUPS[g].words[i]`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CaptionWord {
+    /// Text (`text`).
     pub text: String,
+    /// Start (`start`).
     pub start: f64,
+    /// End (`end`).
     pub end: f64,
     /// Optional CSS class suffix (e.g. `"cap-num"`, `"cap-brand"`, `"cap-cta"`).
     pub kind: Option<String>,
@@ -783,8 +790,11 @@ pub struct CaptionWord {
 /// One lower-third subtitle group displayed together in HyperFrames `caption-skin.html`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CaptionGroup {
+    /// Start (`start`).
     pub start: f64,
+    /// End (`end`).
     pub end: f64,
+    /// Words (`words`).
     pub words: Vec<CaptionWord>,
 }
 
@@ -818,13 +828,21 @@ impl Default for CaptionGroupOptions {
 /// One transcribed segment (used by SRT, VTT, and Whisper JSON formatters).
 #[derive(Clone, Debug, PartialEq)]
 pub struct TranscriptSegment {
+    /// Id (`id`).
     pub id: usize,
+    /// Start (`start`).
     pub start: f64,
+    /// End (`end`).
     pub end: f64,
+    /// Text (`text`).
     pub text: String,
+    /// Words (`words`).
     pub words: Vec<WordTimestamp>,
+    /// Avg logprob (`avg_logprob`).
     pub avg_logprob: f64,
+    /// No speech prob (`no_speech_prob`).
     pub no_speech_prob: f64,
+    /// Compression ratio (`compression_ratio`).
     pub compression_ratio: f64,
 }
 

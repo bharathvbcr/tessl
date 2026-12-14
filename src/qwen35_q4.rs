@@ -71,30 +71,63 @@ pub enum MlxQ4Error {
     /// The config has no `quantization` (or `quantization_config`) object.
     NotQuantized,
     /// The config's `quantization` is not what mlx-lm writes: the key and why.
-    MalformedConfig { key: String, why: String },
+    MalformedConfig {
+        /// Key (`key`).
+        key: String,
+        /// Why (`why`).
+        why: String,
+    },
     /// `bits` is not 4.
-    Bits { bits: u32 },
+    Bits {
+        /// Bits (`bits`).
+        bits: u32,
+    },
     /// `group_size` is not 64.
-    GroupSize { group_size: u32 },
+    GroupSize {
+        /// Group size (`group_size`).
+        group_size: u32,
+    },
     /// `mode` is not `"affine"` (`mxfp4`, `nvfp4`, `mxfp8` are other formats).
-    Mode { mode: String },
+    Mode {
+        /// Mode (`mode`).
+        mode: String,
+    },
     /// `quantization` carries per-layer entries: a mixed checkpoint.
-    Mixed { overrides: Vec<String> },
+    Mixed {
+        /// Overrides (`overrides`).
+        overrides: Vec<String>,
+    },
     /// A projection or table whose weight is not packed (it is a dense tensor
     /// in a quantized checkpoint).
-    DenseWeight { tensor: String, dtype: String },
+    DenseWeight {
+        /// Underlying GPU tensor.
+        tensor: String,
+        /// Dtype (`dtype`).
+        dtype: String,
+    },
     /// A packed weight with no `.scales` or no `.biases`.
-    MissingSidecar { tensor: String, missing: &'static str },
+    MissingSidecar {
+        /// Underlying GPU tensor.
+        tensor: String,
+        /// Missing (`missing`).
+        missing: &'static str,
+    },
     /// A tensor of the wrong dtype.
     Dtype {
+        /// Underlying GPU tensor.
         tensor: String,
+        /// Found (`found`).
         found: String,
+        /// Want (`want`).
         want: &'static str,
     },
     /// A tensor of the wrong shape (including a `cols` the group does not divide).
     Shape {
+        /// Underlying GPU tensor.
         tensor: String,
+        /// Found (`found`).
         found: Vec<usize>,
+        /// Want (`want`).
         want: Vec<usize>,
     },
     /// The device has no TensorOps, which every prefill of more than one row
@@ -103,17 +136,37 @@ pub enum MlxQ4Error {
     NoTensorOps,
     /// A matrix with no rows or no columns: nothing to load, so a config that
     /// asks for one is wrong.
-    Empty { tensor: String, rows: usize, cols: usize },
+    Empty {
+        /// Underlying GPU tensor.
+        tensor: String,
+        /// Rows (`rows`).
+        rows: usize,
+        /// Cols (`cols`).
+        cols: usize,
+    },
     /// `cols` is not a multiple of the group size, so no group layout exists.
-    Cols { tensor: String, cols: usize },
+    Cols {
+        /// Underlying GPU tensor.
+        tensor: String,
+        /// Cols (`cols`).
+        cols: usize,
+    },
     /// The checkpoint's conv and norm conventions disagree between layers, or
     /// cannot be told (no GDN layer to read them from).
-    Convention { why: String },
+    Convention {
+        /// Why (`why`).
+        why: String,
+    },
     /// The checkpoint has no tower under either known key prefix.
     NoTower,
     /// Tensors outside the tower's prefix that are neither the head nor a
     /// group this loader knows to skip.
-    Unexpected { count: usize, first: Vec<String> },
+    Unexpected {
+        /// Count (`count`).
+        count: usize,
+        /// First (`first`).
+        first: Vec<String>,
+    },
 }
 
 impl fmt::Display for MlxQ4Error {
@@ -193,7 +246,9 @@ impl From<MlxQ4Error> for String {
 /// A checkpoint's quantization, once it is the one supported kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MlxQuant {
+    /// Bits (`bits`).
     pub bits: u32,
+    /// Group size (`group_size`).
     pub group_size: u32,
 }
 

@@ -479,8 +479,11 @@ pub fn attn_qk_norm_rope_bwd_part_len(shape: &AttnShape) -> usize {
 /// head_dim]` (the layouts the forward wrote, caches of capacity `seq`).
 #[derive(Clone, Copy, Debug)]
 pub struct AttnQkvGrads<'a> {
+    /// Gradient with respect to query.
     pub dq: &'a GpuBuffer,
+    /// Gradient with respect to key.
     pub dk: &'a GpuBuffer,
+    /// Gradient with respect to value.
     pub dv: &'a GpuBuffer,
 }
 
@@ -615,6 +618,7 @@ pub struct EmbedBwdWorkspace {
 }
 
 impl EmbedBwdWorkspace {
+    /// Creates a new instance.
     pub fn new(rt: &Arc<GpuRuntime>, max_rows: u32) -> Result<Self, String> {
         if max_rows == 0 {
             return Err("EmbedBwdWorkspace: max_rows must be non-zero".into());
@@ -629,6 +633,7 @@ impl EmbedBwdWorkspace {
         })
     }
 
+    /// Executes or returns max rows.
     pub fn max_rows(&self) -> u32 {
         self.max_rows
     }

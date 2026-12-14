@@ -191,9 +191,13 @@ pub enum Gray16 {
 /// Options for [`decode_image`] and [`decode_image_file`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ImageOptions {
+    /// Layout (`layout`).
     pub layout: ImageLayout,
+    /// Orientation (`orientation`).
     pub orientation: ExifOrientation,
+    /// Color (`color`).
     pub color: ColorHandling,
+    /// Gray16 (`gray16`).
     pub gray16: Gray16,
     /// Refuse images with more pixels than this, before decoding them.
     pub max_pixels: usize,
@@ -228,10 +232,15 @@ pub enum DecodePath {
 /// The colour model of the decoded image.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ColorModel {
+    /// `Gray` variant (gray).
     Gray,
+    /// `Rgb` variant (rgb).
     Rgb,
+    /// `Cmyk` variant (cmyk).
     Cmyk,
+    /// `Indexed` variant (indexed).
     Indexed,
+    /// `Other` variant (other).
     Other,
 }
 
@@ -242,6 +251,7 @@ pub struct ImageInfo {
     pub format: String,
     /// Bits per component of the decoded `CGImage`.
     pub bits_per_component: usize,
+    /// Color model (`color_model`).
     pub color_model: ColorModel,
     /// The colour space's name when it has one (`kCGColorSpaceSRGB` ...).
     pub color_space: Option<String>,
@@ -249,17 +259,22 @@ pub struct ImageInfo {
     pub exif_orientation: u32,
     /// Whether the image carried an alpha channel (premultiplied or not).
     pub has_alpha: bool,
+    /// Path (`path`).
     pub path: DecodePath,
 }
 
 /// A decoded image: `height * width * channels` bytes, row-major HWC.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DecodedImage {
+    /// Image or frame width in pixels.
     pub width: usize,
+    /// Image or frame height in pixels.
     pub height: usize,
     /// 3 ([`ImageLayout::Rgb`]) or 4 ([`ImageLayout::Rgba`]).
     pub channels: usize,
+    /// Raw byte buffer.
     pub data: Vec<u8>,
+    /// Info (`info`).
     pub info: ImageInfo,
 }
 

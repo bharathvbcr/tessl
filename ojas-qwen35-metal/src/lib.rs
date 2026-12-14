@@ -5,6 +5,7 @@
 //! training integration tests here in `tessl`.
 
 #![forbid(unsafe_code)]
+#![deny(missing_docs)]
 
 use ojas_qwen35::{Qwen35Error, Qwen35TextConfig, Result};
 

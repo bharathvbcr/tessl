@@ -201,6 +201,7 @@ pub(crate) fn validate_rms_scalars(dim: u32, eps: f32, what: &str) -> Result<(),
     validate_rms_eps(eps, what)
 }
 
+/// Executes or returns attn kv capacity.
 pub fn attn_kv_capacity(k: &GpuBuffer, v: &GpuBuffer, batch: u32, heads_kv: u32, head_dim: u32) -> Result<u32, String> {
     attn_kv_capacity_for::<f32>(k, v, batch, heads_kv, head_dim, "attention")
 }
@@ -1369,12 +1370,16 @@ pub const DECODE_KV_CHUNK: usize = 256;
 /// Keys per chunk for a decode dispatch.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum DecodeChunk {
+    /// `C64` variant (c64).
     C64,
+    /// `C128` variant (c128).
     C128,
+    /// `C256` variant (c256).
     C256,
 }
 
 impl DecodeChunk {
+    /// Executes or returns keys.
     pub fn keys(self) -> usize {
         match self {
             DecodeChunk::C64 => 64,
@@ -1383,6 +1388,7 @@ impl DecodeChunk {
         }
     }
 
+    /// Executes or returns parse.
     pub fn parse(v: &str) -> Result<Self, String> {
         match v {
             "64" => Ok(DecodeChunk::C64),
@@ -1450,6 +1456,7 @@ impl DecodeHeadBlock {
         ((1..=32).contains(&n) && heads.is_multiple_of(n)).then_some(n)
     }
 
+    /// Executes or returns parse.
     pub fn parse(v: &str) -> Result<Self, String> {
         match v {
             "one" => Ok(DecodeHeadBlock::One),
@@ -1460,10 +1467,14 @@ impl DecodeHeadBlock {
     }
 }
 
+/// Constant `DECODE_HEAD_BLOCK_D128`.
 pub const DECODE_HEAD_BLOCK_D128: DecodeHeadBlock = DecodeHeadBlock::Group;
+/// Constant `DECODE_HEAD_BLOCK_D256`.
 pub const DECODE_HEAD_BLOCK_D256: DecodeHeadBlock = DecodeHeadBlock::Group;
+/// Constant `DECODE_HEAD_BLOCK_D512`.
 pub const DECODE_HEAD_BLOCK_D512: DecodeHeadBlock = DecodeHeadBlock::AllHeads;
 
+/// Executes or returns decode head block for.
 pub fn decode_head_block_for(d: u32) -> DecodeHeadBlock {
     match d {
         512 => DECODE_HEAD_BLOCK_D512,
@@ -1508,9 +1519,12 @@ pub const DECODE_REDUCE_THREADS: usize = 256;
 /// where that balances depends on how many threadgroups `B*H` already supplies
 /// and how much K/V reuse a threadgroup already has.
 pub const DECODE_CHUNK_D128: DecodeChunk = DecodeChunk::C256;
+/// Constant `DECODE_CHUNK_D256`.
 pub const DECODE_CHUNK_D256: DecodeChunk = DecodeChunk::C128;
+/// Constant `DECODE_CHUNK_D512`.
 pub const DECODE_CHUNK_D512: DecodeChunk = DecodeChunk::C128;
 
+/// Executes or returns decode chunk for.
 pub fn decode_chunk_for(d: u32) -> DecodeChunk {
     match d {
         512 => DECODE_CHUNK_D512,
@@ -1621,9 +1635,12 @@ fn decode_missing(key_dim: u32, value_dim: u32) -> String {
 /// Choosing wrong is expensive even where choosing right gains little: R=16 at
 /// D=512 is **9.3x** slower than R=32.
 pub const DECODE_LANES_D128: RowsLanes = RowsLanes::R8;
+/// Constant `DECODE_LANES_D256`.
 pub const DECODE_LANES_D256: RowsLanes = RowsLanes::R16;
+/// Constant `DECODE_LANES_D512`.
 pub const DECODE_LANES_D512: RowsLanes = RowsLanes::R32;
 
+/// Executes or returns decode lanes for.
 pub fn decode_lanes_for(d: u32) -> RowsLanes {
     match d {
         512 => DECODE_LANES_D512,
@@ -1686,6 +1703,7 @@ impl DecodeScratch {
             .ok_or_else(|| "DecodeScratch: byte size overflows".to_string())
     }
 
+    /// Executes or returns buffer.
     pub fn buffer(&self) -> &GpuBuffer {
         &self.buf
     }
@@ -2181,12 +2199,16 @@ fn bind_decode_live(
 /// host and shader agreeing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RowsGroups {
+    /// `G8` variant (g8).
     G8,
+    /// `G16` variant (g16).
     G16,
+    /// `G32` variant (g32).
     G32,
 }
 
 impl RowsGroups {
+    /// Executes or returns count.
     pub fn count(self) -> usize {
         match self {
             RowsGroups::G8 => 8,
@@ -2195,6 +2217,7 @@ impl RowsGroups {
         }
     }
 
+    /// Executes or returns parse.
     pub fn parse(v: &str) -> Result<Self, String> {
         match v {
             "8" => Ok(RowsGroups::G8),
@@ -2216,12 +2239,16 @@ impl RowsGroups {
 /// `bench_flash_attn` sweeps it with `BENCH_ATTN_ROWS_R`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum RowsLanes {
+    /// `R8` variant (r8).
     R8,
+    /// `R16` variant (r16).
     R16,
+    /// `R32` variant (r32).
     R32,
 }
 
 impl RowsLanes {
+    /// Executes or returns width.
     pub fn width(self) -> usize {
         match self {
             RowsLanes::R8 => 8,
@@ -2230,6 +2257,7 @@ impl RowsLanes {
         }
     }
 
+    /// Executes or returns parse.
     pub fn parse(v: &str) -> Result<Self, String> {
         match v {
             "8" => Ok(RowsLanes::R8),
@@ -2273,7 +2301,9 @@ pub fn rows_lanes_for(d: u32) -> RowsLanes {
 /// file spills — which is the cliff visible at D=256/R=8 and D=512/R=16, both
 /// of which want 32 dims per lane.
 pub const ROWS_LANES_D128: RowsLanes = RowsLanes::R8;
+/// Constant `ROWS_LANES_D256`.
 pub const ROWS_LANES_D256: RowsLanes = RowsLanes::R16;
+/// Constant `ROWS_LANES_D512`.
 pub const ROWS_LANES_D512: RowsLanes = RowsLanes::R32;
 
 /// Simdgroups per threadgroup, per head dimension.
@@ -2296,9 +2326,12 @@ pub const ROWS_LANES_D512: RowsLanes = RowsLanes::R32;
 /// Prefill is ~100% kernel, so this is swept at one launch per submit: the
 /// batched arm buys nothing here and costs 32x the wall clock.
 pub const ROWS_GROUPS_D128: RowsGroups = RowsGroups::G8;
+/// Constant `ROWS_GROUPS_D256`.
 pub const ROWS_GROUPS_D256: RowsGroups = RowsGroups::G32;
+/// Constant `ROWS_GROUPS_D512`.
 pub const ROWS_GROUPS_D512: RowsGroups = RowsGroups::G32;
 
+/// Executes or returns rows groups for.
 pub fn rows_groups_for(d: u32) -> RowsGroups {
     match d {
         512 => ROWS_GROUPS_D512,

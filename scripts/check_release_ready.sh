@@ -148,6 +148,7 @@ rustc --edition 2021 -O -o "$RUN_DIR/release_check" src/bin/release_check.rs
 
 "$RUN_DIR/release_check" readme README.md "$version"
 "$RUN_DIR/release_check" changelog CHANGELOG.md "$version"
+"$RUN_DIR/release_check" unreleased CHANGELOG.md
 
 # grep: rc 0 = match, 1 = no match, 2 or more = it could not read the file. Only
 # 1 means "no match"; anything else is an error and must not pass as one.

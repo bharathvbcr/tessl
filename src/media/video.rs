@@ -248,10 +248,15 @@ pub enum Conversion {
     /// [`yuv::to_rgb24`] with this layout, matrix, range and flavor (and, for
     /// 10-bit 4:2:0, chroma filter).
     Swscale {
+        /// Layout (`layout`).
         layout: Layout,
+        /// Matrix (`matrix`).
         matrix: Matrix,
+        /// Range (`range`).
         range: Range,
+        /// Flavor (`flavor`).
         flavor: Flavor,
+        /// Filter (`filter`).
         filter: ChromaFilter,
     },
     /// AVFoundation's BGRA conversion.
@@ -261,6 +266,7 @@ pub enum Conversion {
 /// Options for opening and decoding a video.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VideoOptions {
+    /// Rotation (`rotation`).
     pub rotation: Rotation,
     /// How decoded YCbCr becomes RGB.
     pub color: ColorPath,
@@ -296,7 +302,9 @@ impl Default for VideoOptions {
 /// description carries. `None` where the stream does not say.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StreamTags {
+    /// Matrix code (`matrix_code`).
     pub matrix_code: Option<u8>,
+    /// Full range (`full_range`).
     pub full_range: Option<bool>,
 }
 
@@ -328,6 +336,7 @@ pub struct VideoInfo {
     pub layout: Result<Layout, String>,
     /// The size of the stored frames, before rotation.
     pub stored_width: usize,
+    /// Stored height (`stored_height`).
     pub stored_height: usize,
 }
 
@@ -336,6 +345,7 @@ pub struct VideoInfo {
 pub struct DecodedVideo {
     /// Width of every frame (after rotation, if applied).
     pub width: usize,
+    /// Image or frame height in pixels.
     pub height: usize,
     /// The reference's average frame rate ([`VideoInfo::fps`]).
     pub fps: f64,
@@ -355,7 +365,9 @@ pub struct DecodedVideo {
 /// as FFmpeg's `yuv420p10le` holds them) for deeper ones.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Samples {
+    /// `U8` variant (u8).
     U8(Vec<u8>),
+    /// `U16` variant (u16).
     U16(Vec<u16>),
 }
 
@@ -380,13 +392,17 @@ impl Samples {
 /// Not rotated.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NativeFrame {
+    /// Image or frame width in pixels.
     pub width: usize,
+    /// Image or frame height in pixels.
     pub height: usize,
     /// Bit depth and chroma subsampling.
     pub layout: Layout,
     /// Whether the buffer is a full-range format (`420f`, `xf20`, ...).
     pub full_range: bool,
+    /// Y (`y`).
     pub y: Samples,
+    /// Uv (`uv`).
     pub uv: Samples,
 }
 

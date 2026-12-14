@@ -92,6 +92,7 @@ pub enum WhisperPrecision {
 }
 
 impl WhisperPrecision {
+    /// Executes or returns parse.
     pub fn parse(s: &str) -> Result<Self, String> {
         match s.trim().to_ascii_lowercase().as_str() {
             "f32" | "fp32" | "float32" => Ok(Self::F32),
@@ -104,6 +105,7 @@ impl WhisperPrecision {
         }
     }
 
+    /// Executes or returns as str.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::F32 => "f32",
@@ -122,17 +124,29 @@ impl WhisperPrecision {
 /// `config.json` (and optional `generation_config.json`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct WhisperConfig {
+    /// D model (`d_model`).
     pub d_model: u32,
+    /// Encoder layers (`encoder_layers`).
     pub encoder_layers: u32,
+    /// Decoder layers (`decoder_layers`).
     pub decoder_layers: u32,
+    /// Encoder attention heads (`encoder_attention_heads`).
     pub encoder_attention_heads: u32,
+    /// Decoder attention heads (`decoder_attention_heads`).
     pub decoder_attention_heads: u32,
+    /// Encoder ffn dim (`encoder_ffn_dim`).
     pub encoder_ffn_dim: u32,
+    /// Decoder ffn dim (`decoder_ffn_dim`).
     pub decoder_ffn_dim: u32,
+    /// Num mel bins (`num_mel_bins`).
     pub num_mel_bins: u32,
+    /// Max source positions (`max_source_positions`).
     pub max_source_positions: u32,
+    /// Max target positions (`max_target_positions`).
     pub max_target_positions: u32,
+    /// Vocab size (`vocab_size`).
     pub vocab_size: u32,
+    /// Layer norm eps (`layer_norm_eps`).
     pub layer_norm_eps: f32,
     /// Decoder `(layer_idx, head_idx)` pairs used for word-level timestamp DTW alignment.
     pub alignment_heads: Vec<(usize, usize)>,
@@ -142,9 +156,13 @@ pub struct WhisperConfig {
     pub begin_suppress_tokens: Vec<u32>,
     /// Language code -> token ID overrides from `generation_config.json`, if present.
     pub lang_to_id: BTreeMap<String, u32>,
+    /// Decoder start token id (`decoder_start_token_id`).
     pub decoder_start_token_id: Option<u32>,
+    /// Eos token id (`eos_token_id`).
     pub eos_token_id: Option<u32>,
+    /// No timestamps token id (`no_timestamps_token_id`).
     pub no_timestamps_token_id: Option<u32>,
+    /// Max initial timestamp index (`max_initial_timestamp_index`).
     pub max_initial_timestamp_index: u32,
 }
 
@@ -248,6 +266,7 @@ impl WhisperConfig {
         cfg
     }
 
+    /// Executes or returns head dim.
     pub fn head_dim(&self) -> u32 {
         self.d_model.checked_div(self.encoder_attention_heads).unwrap_or(0)
     }
@@ -514,45 +533,70 @@ fn opt_uint_array(c: &JsonValue, k: &str, file: &str) -> Result<Option<Vec<u32>>
 /// Host-side LayerNorm parameters (`[d_model]` each).
 #[derive(Clone, Debug)]
 pub struct LayerNormWeights {
+    /// Weight (`weight`).
     pub weight: Vec<f32>,
+    /// Bias (`bias`).
     pub bias: Vec<f32>,
 }
 
 /// Host-side linear projection (`weight: [out_features, in_features]`, optional `bias: [out_features]`).
 #[derive(Clone, Debug)]
 pub struct LinearHostWeights {
+    /// Weight (`weight`).
     pub weight: Vec<f32>,
+    /// Bias (`bias`).
     pub bias: Option<Vec<f32>>,
 }
 
 /// Host-side Whisper encoder block weights.
 #[derive(Clone, Debug)]
 pub struct WhisperEncoderLayerWeights {
+    /// Self attn ln (`self_attn_ln`).
     pub self_attn_ln: LayerNormWeights,
+    /// Q proj (`q_proj`).
     pub q_proj: LinearHostWeights,
+    /// K proj (`k_proj`).
     pub k_proj: LinearHostWeights,
+    /// V proj (`v_proj`).
     pub v_proj: LinearHostWeights,
+    /// Out proj (`out_proj`).
     pub out_proj: LinearHostWeights,
+    /// Final ln (`final_ln`).
     pub final_ln: LayerNormWeights,
+    /// Fc1 (`fc1`).
     pub fc1: LinearHostWeights,
+    /// Fc2 (`fc2`).
     pub fc2: LinearHostWeights,
 }
 
 /// Host-side Whisper decoder block weights.
 #[derive(Clone, Debug)]
 pub struct WhisperDecoderLayerWeights {
+    /// Self attn ln (`self_attn_ln`).
     pub self_attn_ln: LayerNormWeights,
+    /// Self q proj (`self_q_proj`).
     pub self_q_proj: LinearHostWeights,
+    /// Self k proj (`self_k_proj`).
     pub self_k_proj: LinearHostWeights,
+    /// Self v proj (`self_v_proj`).
     pub self_v_proj: LinearHostWeights,
+    /// Self out proj (`self_out_proj`).
     pub self_out_proj: LinearHostWeights,
+    /// Cross attn ln (`cross_attn_ln`).
     pub cross_attn_ln: LayerNormWeights,
+    /// Cross q proj (`cross_q_proj`).
     pub cross_q_proj: LinearHostWeights,
+    /// Cross k proj (`cross_k_proj`).
     pub cross_k_proj: LinearHostWeights,
+    /// Cross v proj (`cross_v_proj`).
     pub cross_v_proj: LinearHostWeights,
+    /// Cross out proj (`cross_out_proj`).
     pub cross_out_proj: LinearHostWeights,
+    /// Final ln (`final_ln`).
     pub final_ln: LayerNormWeights,
+    /// Fc1 (`fc1`).
     pub fc1: LinearHostWeights,
+    /// Fc2 (`fc2`).
     pub fc2: LinearHostWeights,
 }
 
@@ -565,13 +609,17 @@ pub struct WhisperHostWeights {
     pub conv2: LinearHostWeights,
     /// `[max_source_positions, d_model]`.
     pub enc_embed_positions: Vec<f32>,
+    /// Enc layers (`enc_layers`).
     pub enc_layers: Vec<WhisperEncoderLayerWeights>,
+    /// Enc ln (`enc_ln`).
     pub enc_ln: LayerNormWeights,
     /// `[vocab_size, d_model]`.
     pub dec_embed_tokens: Vec<f32>,
     /// `[max_target_positions, d_model]`.
     pub dec_embed_positions: Vec<f32>,
+    /// Dec layers (`dec_layers`).
     pub dec_layers: Vec<WhisperDecoderLayerWeights>,
+    /// Dec ln (`dec_ln`).
     pub dec_ln: LayerNormWeights,
     /// Optional untied LM head `[vocab_size, d_model]`; `None` ties to `dec_embed_tokens`.
     pub proj_out: Option<Vec<f32>>,
@@ -1220,10 +1268,12 @@ pub struct WhisperDecoderSession {
 }
 
 impl WhisperDecoderSession {
+    /// Executes or returns position.
     pub fn position(&self) -> u32 {
         self.pos
     }
 
+    /// Executes or returns reset.
     pub fn reset(&mut self) {
         self.pos = 0;
     }
@@ -1707,26 +1757,32 @@ impl WhisperModel {
         })
     }
 
+    /// Returns the configuration.
     pub fn config(&self) -> &WhisperConfig {
         &self.cfg
     }
 
+    /// Executes or returns precision.
     pub fn precision(&self) -> WhisperPrecision {
         self.precision
     }
 
+    /// Executes or returns runtime.
     pub fn runtime(&self) -> &Arc<GpuRuntime> {
         &self.rt
     }
 
+    /// Executes or returns weight bytes.
     pub fn weight_bytes(&self) -> usize {
         self.weight_bytes
     }
 
+    /// Executes or returns tokenizer.
     pub fn tokenizer(&self) -> Option<&WhisperTokenizer> {
         self.tokenizer.as_ref()
     }
 
+    /// Executes or returns with tokenizer.
     pub fn with_tokenizer(mut self, tok: WhisperTokenizer) -> Self {
         self.tokenizer = Some(tok);
         self
@@ -4196,23 +4252,36 @@ impl WhisperModel {
 /// Whisper decoding task.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WhisperTask {
+    /// `Transcribe` variant (transcribe).
     Transcribe,
+    /// `Translate` variant (translate).
     Translate,
 }
 
 /// Options governing [`WhisperModel::transcribe_pcm`] and [`WhisperModel::transcribe_file`].
 #[derive(Clone, Debug)]
 pub struct TranscribeOptions {
+    /// Language (`language`).
     pub language: Option<String>,
+    /// Task (`task`).
     pub task: WhisperTask,
+    /// Word timestamps (`word_timestamps`).
     pub word_timestamps: bool,
+    /// Temperature (`temperature`).
     pub temperature: f32,
+    /// Compression ratio threshold (`compression_ratio_threshold`).
     pub compression_ratio_threshold: Option<f64>,
+    /// Logprob threshold (`logprob_threshold`).
     pub logprob_threshold: Option<f64>,
+    /// No speech threshold (`no_speech_threshold`).
     pub no_speech_threshold: Option<f64>,
+    /// Max tokens per chunk (`max_tokens_per_chunk`).
     pub max_tokens_per_chunk: usize,
+    /// Beam size (`beam_size`).
     pub beam_size: usize,
+    /// Align options (`align_options`).
     pub align_options: AlignOptions,
+    /// Medfilt width (`medfilt_width`).
     pub medfilt_width: usize,
 }
 
@@ -4235,6 +4304,7 @@ impl Default for TranscribeOptions {
 }
 
 impl TranscribeOptions {
+    /// Executes or returns validate.
     pub fn validate(&self) -> Result<(), String> {
         if !self.temperature.is_finite() || self.temperature < 0.0 {
             return Err(format!(
@@ -4264,22 +4334,34 @@ impl TranscribeOptions {
 /// Wall-clock breakdown of a [`WhisperModel::transcribe_pcm`] call.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct TranscriptionTiming {
+    /// Mel ms (`mel_ms`).
     pub mel_ms: f64,
+    /// Encode ms (`encode_ms`).
     pub encode_ms: f64,
+    /// Decode ms (`decode_ms`).
     pub decode_ms: f64,
+    /// Align ms (`align_ms`).
     pub align_ms: f64,
+    /// Total ms (`total_ms`).
     pub total_ms: f64,
+    /// Chunks (`chunks`).
     pub chunks: usize,
+    /// Tokens generated (`tokens_generated`).
     pub tokens_generated: usize,
 }
 
 /// Full output of [`WhisperModel::transcribe_pcm`] / [`WhisperModel::transcribe_file`].
 #[derive(Clone, Debug)]
 pub struct TranscriptionResult {
+    /// Text (`text`).
     pub text: String,
+    /// Language (`language`).
     pub language: Option<String>,
+    /// Duration (`duration`).
     pub duration: f64,
+    /// Segments (`segments`).
     pub segments: Vec<TranscriptSegment>,
+    /// Timing (`timing`).
     pub timing: TranscriptionTiming,
 }
 

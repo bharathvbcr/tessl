@@ -89,6 +89,7 @@ impl IcbCopySmoke {
         Self::new_with_bridge(rt, n, IcbBindBridge::InheritArgTable)
     }
 
+    /// Executes or returns new with bridge.
     pub fn new_with_bridge(rt: &GpuRuntime, n: usize, bridge: IcbBindBridge) -> Result<Self, String> {
         if n == 0 {
             return Err("icb smoke: n must be > 0".into());
@@ -155,18 +156,22 @@ impl IcbCopySmoke {
         })
     }
 
+    /// Executes or returns n.
     pub fn n(&self) -> usize {
         self.n
     }
 
+    /// Executes or returns bridge.
     pub fn bridge(&self) -> IcbBindBridge {
         self.bridge
     }
 
+    /// Executes or returns encoded.
     pub fn encoded(&self) -> bool {
         self.encoded
     }
 
+    /// Executes or returns execute count.
     pub fn execute_count(&self) -> u64 {
         self.execute_count
     }
@@ -177,6 +182,7 @@ impl IcbCopySmoke {
         self.last_execute_was_nop
     }
 
+    /// Executes or returns status line.
     pub fn status_line(&self) -> String {
         format!(
             "icb_copy_smoke n={} bridge={:?} encoded={} optimized={} executes={} cmds=1",

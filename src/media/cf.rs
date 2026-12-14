@@ -25,22 +25,34 @@ pub const K_CF_NUMBER_SINT64_TYPE: CfIndex = 4;
 
 #[link(name = "CoreFoundation", kind = "framework")]
 extern "C" {
+    /// Executes or returns CFRelease.
     pub fn CFRelease(cf: CfTypeRef);
+    /// Executes or returns CFEqual.
     pub fn CFEqual(a: CfTypeRef, b: CfTypeRef) -> Boolean;
+    /// Executes or returns CFGet Type ID.
     pub fn CFGetTypeID(cf: CfTypeRef) -> usize;
+    /// Executes or returns CFNumber Get Type ID.
     pub fn CFNumberGetTypeID() -> usize;
+    /// Executes or returns CFString Get Type ID.
     pub fn CFStringGetTypeID() -> usize;
+    /// Executes or returns CFData Create.
     pub fn CFDataCreate(allocator: CfTypeRef, bytes: *const u8, length: CfIndex) -> CfTypeRef;
+    /// Executes or returns CFData Get Length.
     pub fn CFDataGetLength(data: CfTypeRef) -> CfIndex;
+    /// Executes or returns CFData Get Byte Ptr.
     pub fn CFDataGetBytePtr(data: CfTypeRef) -> *const u8;
+    /// Executes or returns CFURLCreate From File System Representation.
     pub fn CFURLCreateFromFileSystemRepresentation(
         allocator: CfTypeRef,
         buffer: *const u8,
         buf_len: CfIndex,
         is_directory: Boolean,
     ) -> CfTypeRef;
+    /// Executes or returns CFDictionary Get Value.
     pub fn CFDictionaryGetValue(dict: CfTypeRef, key: *const c_void) -> *const c_void;
+    /// Executes or returns CFNumber Get Value.
     pub fn CFNumberGetValue(number: CfTypeRef, the_type: CfIndex, value_ptr: *mut c_void) -> Boolean;
+    /// Executes or returns CFString Get CString.
     pub fn CFStringGetCString(string: CfTypeRef, buffer: *mut u8, buffer_size: CfIndex, encoding: u32) -> Boolean;
 }
 

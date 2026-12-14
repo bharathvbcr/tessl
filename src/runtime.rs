@@ -121,11 +121,14 @@ pub enum BufferKind {
 /// `recommended_working_set`.
 #[derive(Clone, Copy, Debug)]
 pub struct DeviceMemoryInfo {
+    /// Recommended working set (`recommended_working_set`).
     pub recommended_working_set: u64,
+    /// Memory size (`memory_size`).
     pub memory_size: u64,
     /// Fraction of `recommended_working_set` stored by [`GpuRuntime::set_wired_fraction`].
     /// Default 0.9 at assemble. Printed by the arch02 banner. Not an admission cap.
     pub wired_budget: u64,
+    /// Pool cache cap (`pool_cache_cap`).
     pub pool_cache_cap: usize,
     /// `MTLDevice::hasUnifiedMemory`: the GPU has no dedicated local memory and
     /// shares system memory with the CPU (Apple silicon, Intel integrated).
@@ -615,8 +618,11 @@ impl BufferPool {
     }
 }
 
+/// Struct `PersistentArgumentTable`.
 pub struct PersistentArgumentTable {
+    /// Table (`table`).
     pub table: Retained<ProtocolObject<dyn MTL4ArgumentTable>>,
+    /// Max buffers (`max_buffers`).
     pub max_buffers: u64,
 }
 
@@ -1075,6 +1081,7 @@ impl ParamsBuffer {
         self.push_u32(v.to_bits())
     }
 
+    /// Executes or returns buffer.
     pub fn buffer(&self) -> &crate::tensor::GpuBuffer {
         &self.buffer
     }
@@ -1134,7 +1141,9 @@ pub struct GpuRuntime {
     /// Times `MTL4CommitFeedback` has been delivered. The command buffer
     /// protocol has no status; this counts the feedback path that does.
     commit_feedback_reports: Arc<AtomicU64>,
+    /// Device (`device`).
     pub device: Retained<ProtocolObject<dyn MTLDevice>>,
+    /// Library (`library`).
     pub library: Retained<ProtocolObject<dyn MTLLibrary>>,
     /// Extra metallibs (e.g. gemma-metal overlay) searched after [`Self::library`].
     overlay_libraries: Mutex<Vec<Retained<ProtocolObject<dyn MTLLibrary>>>>,
@@ -1401,6 +1410,7 @@ impl GpuRuntime {
             .set("Metal 4 SharedEvent wait timed out (poison_as_shared_event_timeout_for_test)");
     }
 
+    /// Creates a new instance.
     pub fn new() -> Result<Arc<Self>, String> {
         Self::from_embedded_metallib(/*timestamps*/ true, Shared::new())
     }
@@ -1455,10 +1465,12 @@ impl GpuRuntime {
         Self::assemble(device, library, timestamps, shared)
     }
 
+    /// Executes or returns from metallib path.
     pub fn from_metallib_path(path: &Path) -> Result<Arc<Self>, String> {
         Self::from_metallib_path_opts(path, /*timestamps*/ true)
     }
 
+    /// Executes or returns from metallib path opts.
     pub fn from_metallib_path_opts(path: &Path, timestamps: bool) -> Result<Arc<Self>, String> {
         let device =
             MTLCreateSystemDefaultDevice().ok_or_else(|| "MTLCreateSystemDefaultDevice returned nil".to_string())?;
@@ -1561,10 +1573,12 @@ impl GpuRuntime {
         Ok(rt)
     }
 
+    /// Executes or returns has tensorops.
     pub fn has_tensorops(&self) -> bool {
         self.has_tensorops
     }
 
+    /// Executes or returns device name.
     pub fn device_name(&self) -> String {
         self.device.name().to_string()
     }
@@ -1581,10 +1595,12 @@ impl GpuRuntime {
         self.device.maxThreadgroupMemoryLength()
     }
 
+    /// Executes or returns set precision.
     pub fn set_precision(&self, mode: PrecisionMode) {
         self.precision.store(mode.to_u8(), Ordering::Release);
     }
 
+    /// Executes or returns precision.
     pub fn precision(&self) -> PrecisionMode {
         PrecisionMode::from_u8(self.precision.load(Ordering::Acquire))
     }
@@ -1598,18 +1614,22 @@ impl GpuRuntime {
         self.relaxed_precision.store(on, Ordering::Release);
     }
 
+    /// Executes or returns relaxed precision.
     pub fn relaxed_precision(&self) -> bool {
         self.relaxed_precision.load(Ordering::Acquire)
     }
 
+    /// Executes or returns set flash tensorops.
     pub fn set_flash_tensorops(&self, on: bool) {
         self.flash_tensorops.store(on, Ordering::Release);
     }
 
+    /// Executes or returns flash tensorops.
     pub fn flash_tensorops(&self) -> bool {
         self.flash_tensorops.load(Ordering::Acquire)
     }
 
+    /// Executes or returns memory info.
     pub fn memory_info(&self) -> DeviceMemoryInfo {
         *self.memory_info.lock().unwrap()
     }
@@ -2379,6 +2399,7 @@ impl GpuRuntime {
         Ok(())
     }
 
+    /// Executes or returns take dispatch count.
     pub fn take_dispatch_count(&self) -> usize {
         self.dispatch_count.swap(0, Ordering::AcqRel)
     }
@@ -2524,6 +2545,7 @@ impl GpuRuntime {
         Ok(overlays.clone())
     }
 
+    /// Executes or returns alloc buffer.
     pub fn alloc_buffer(&self, nbytes: usize) -> Result<crate::tensor::GpuBuffer, String> {
         self.alloc_buffer_kind(nbytes, BufferKind::Cold)
     }
@@ -2597,10 +2619,12 @@ impl GpuRuntime {
         })
     }
 
+    /// Executes or returns alloc buffer hot.
     pub fn alloc_buffer_hot(&self, nbytes: usize) -> Result<crate::tensor::GpuBuffer, String> {
         self.alloc_buffer_kind(nbytes, BufferKind::Hot)
     }
 
+    /// Executes or returns alloc buffer kind.
     pub fn alloc_buffer_kind(&self, nbytes: usize, kind: BufferKind) -> Result<crate::tensor::GpuBuffer, String> {
         if self.poison.is_set() {
             return Err(self.poison.error());
@@ -2643,6 +2667,7 @@ impl GpuRuntime {
         })
     }
 
+    /// Executes or returns recycle buffer.
     pub fn recycle_buffer(&self, buf: crate::tensor::GpuBuffer) {
         // Last Arc Drop schedules cold recycle after CB complete.
         drop(buf);
@@ -2724,6 +2749,7 @@ impl GpuRuntime {
         Ok(())
     }
 
+    /// Executes or returns bump enabled.
     pub fn bump_enabled(&self) -> bool {
         self.bump.lock().ok().map(|b| b.is_some()).unwrap_or(false)
     }
@@ -2746,6 +2772,7 @@ impl GpuRuntime {
         self.alloc_tensor_f32(shape)
     }
 
+    /// Executes or returns alloc tensor f32.
     pub fn alloc_tensor_f32(self: &Arc<Self>, shape: &[usize]) -> Result<crate::tensor::Tensor, String> {
         self.alloc_tensor_kind(shape, crate::tensor::DType::F32, BufferKind::Cold, true)
     }
@@ -2764,14 +2791,17 @@ impl GpuRuntime {
         self.alloc_tensor_kind(shape, crate::tensor::DType::F16, BufferKind::Cold, true)
     }
 
+    /// Executes or returns alloc tensor f16 hot.
     pub fn alloc_tensor_f16_hot(self: &Arc<Self>, shape: &[usize]) -> Result<crate::tensor::Tensor, String> {
         self.alloc_tensor_kind(shape, crate::tensor::DType::F16, BufferKind::Hot, true)
     }
 
+    /// Executes or returns alloc tensor bf16.
     pub fn alloc_tensor_bf16(self: &Arc<Self>, shape: &[usize]) -> Result<crate::tensor::Tensor, String> {
         self.alloc_tensor_kind(shape, crate::tensor::DType::BF16, BufferKind::Cold, true)
     }
 
+    /// Executes or returns alloc tensor bf16 hot.
     pub fn alloc_tensor_bf16_hot(self: &Arc<Self>, shape: &[usize]) -> Result<crate::tensor::Tensor, String> {
         self.alloc_tensor_kind(shape, crate::tensor::DType::BF16, BufferKind::Hot, true)
     }
@@ -3901,6 +3931,7 @@ fn try_init_metal4(device: &ProtocolObject<dyn MTLDevice>, timestamps: bool) -> 
     })
 }
 
+/// Executes or returns mtl size.
 pub fn mtl_size(w: usize, h: usize, d: usize) -> MTLSize {
     MTLSize {
         width: w,

@@ -4,6 +4,7 @@
 //! ```text
 //! release_check readme            README.md    VERSION
 //! release_check changelog         CHANGELOG.md VERSION
+//! release_check unreleased        CHANGELOG.md
 //! release_check lock              Cargo.lock   CRATE VERSION
 //! release_check changelog-section CHANGELOG.md VERSION
 //! ```
@@ -174,9 +175,28 @@ fn run(args: &[String]) -> Result<Option<String>, String> {
             Some(body) => Ok(Some(body)),
             None => Err(format!("CHANGELOG section for {} not found", args[2])),
         },
+        (Some("unreleased"), 2) => {
+            let text = read(&args[1])?;
+            if let Some(body) = changelog_section(&text, "Unreleased") {
+                let bullets: Vec<&str> = body
+                    .lines()
+                    .map(str::trim_start)
+                    .filter(|l| l.starts_with("- ") || l.starts_with("* "))
+                    .collect();
+                if !bullets.is_empty() {
+                    return Err(format!(
+                        "error: CHANGELOG.md still has {} item(s) under ## [Unreleased]; \
+                         move them into the release section before tagging",
+                        bullets.len()
+                    ));
+                }
+            }
+            Ok(None)
+        }
         _ => Err(
             "usage: release_check readme README VERSION | changelog CHANGELOG VERSION | \
-                  lock CARGO_LOCK CRATE VERSION | changelog-section CHANGELOG VERSION"
+                  unreleased CHANGELOG | lock CARGO_LOCK CRATE VERSION | \
+                  changelog-section CHANGELOG VERSION"
                 .to_string(),
         ),
     }

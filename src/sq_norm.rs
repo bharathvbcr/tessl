@@ -46,12 +46,19 @@ pub const SQ_OUT_WORDS: usize = 6;
 /// element `off`, of `buf` starting `byte_off` bytes in, f32 or bf16.
 #[derive(Clone, Copy)]
 pub struct SqWindow<'a> {
+    /// Buf (`buf`).
     pub buf: &'a GpuBuffer,
+    /// Byte off (`byte_off`).
     pub byte_off: usize,
+    /// Dtype (`dtype`).
     pub dtype: DType,
+    /// Rows (`rows`).
     pub rows: usize,
+    /// Image or frame width in pixels.
     pub width: usize,
+    /// Ld (`ld`).
     pub ld: usize,
+    /// Off (`off`).
     pub off: usize,
 }
 

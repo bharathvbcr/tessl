@@ -329,10 +329,12 @@ impl EmbedGemma2Multimodal {
         &mut self.text
     }
 
+    /// Executes or returns vision.
     pub fn vision(&self) -> &EmbedGemma2VisionModel {
         &self.vision
     }
 
+    /// Executes or returns audio.
     pub fn audio(&self) -> &EmbedGemma2Audio {
         &self.audio
     }

@@ -2607,6 +2607,44 @@ inline float ojas_gn_total(device const float *part, uint row, uint chunks, uint
     return total;
 }
 
+struct OjasGnStats {
+    float mean0;
+    float rstd;
+    float resid;
+};
+
+/// Compute GroupNorm row statistics (`mean0`, `rstd`, `resid`) from the
+/// partial sums of `ojas_gn_sum` and `ojas_gn_sq`, flagging `ST_OUT` when
+/// `mean0 + resid` or `var_raw` is non-finite before clamping `var_raw`.
+inline OjasGnStats ojas_gn_stats_of(
+    device const float *part_sum,
+    device const float *part_dev,
+    device const float *part_sq,
+    uint row,
+    uint width,
+    uint chunks,
+    float eps,
+    uint bf16_acc,
+    device atomic_uint *st)
+{
+    const float n = (float)width;
+    const float mean0 = precise::divide(ojas_gn_total(part_sum, row, chunks, bf16_acc), n);
+    const float sum_d = (bf16_acc != 0u) ? 0.0f : ojas_gn_total(part_dev, row, chunks, 0u);
+    const float sum_sq = ojas_gn_total(part_sq, row, chunks, bf16_acc);
+    const float resid = (bf16_acc != 0u) ? 0.0f : precise::divide(sum_d, n);
+    // sum(d)^2 / n is resid * sum(d): the same value, overflowing much later.
+    const float var_raw = precise::divide(sum_sq - resid * sum_d, n);
+    // A mean or variance that overflowed would turn every output into the
+    // bias (forward) or finite zero gradients (backward), unflagged: refuse
+    // it. The variance is tested before the clamp, which would hide a -inf
+    // and make a NaN unspecified.
+    if (!isfinite(mean0 + resid) || !isfinite(var_raw)) ojas_flag(st, ST_OUT);
+    const float var = max(var_raw, 0.0f);
+    const float rstd = precise::divide(1.0f, precise::sqrt(var + eps));
+    OjasGnStats out = { mean0, rstd, resid };
+    return out;
+}
+
 kernel void ojas_gn_sum(
     device const float *x [[buffer(0)]],
     device float *part [[buffer(1)]],
@@ -2712,21 +2750,11 @@ kernel void ojas_gn_apply(
 {
     threadgroup float stats[3];
     if (tid == 0u) {
-        const float n = (float)width;
-        const float mean0 = precise::divide(ojas_gn_total(part_sum, tg.y, chunks, bf16_acc), n);
-        const float sum_d = (bf16_acc != 0u) ? 0.0f : ojas_gn_total(part_dev, tg.y, chunks, 0u);
-        const float sum_sq = ojas_gn_total(part_sq, tg.y, chunks, bf16_acc);
-        const float resid = (bf16_acc != 0u) ? 0.0f : precise::divide(sum_d, n);
-        // sum(d)^2 / n is resid * sum(d): the same value, overflowing much later.
-        const float var_raw = precise::divide(sum_sq - resid * sum_d, n);
-        const float var = max(var_raw, 0.0f);
-        stats[0] = mean0;
-        stats[1] = precise::divide(1.0f, precise::sqrt(var + eps));
-        stats[2] = resid;
-        // A mean or variance that overflowed would turn every output into the
-        // bias, finite and unflagged: refuse it. The variance is tested before
-        // the clamp, which would hide a -inf and make a NaN unspecified.
-        if (!isfinite(mean0 + resid) || !isfinite(var_raw)) ojas_flag(st, ST_OUT);
+        const OjasGnStats s = ojas_gn_stats_of(
+            part_sum, part_dev, part_sq, tg.y, width, chunks, eps, bf16_acc, st);
+        stats[0] = s.mean0;
+        stats[1] = s.rstd;
+        stats[2] = s.resid;
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
     const float mean0 = stats[0];
@@ -4501,6 +4529,7 @@ kernel void ojas_gn_bwd_stats(
     constant uint &per_group [[buffer(13)]],
     constant uint &groups [[buffer(14)]],
     constant float &eps [[buffer(15)]],
+    constant uint &bf16_acc [[buffer(16)]],
     uint2 tg [[threadgroup_position_in_grid]],
     uint tid [[thread_index_in_threadgroup]],
     uint sg [[simdgroup_index_in_threadgroup]],
@@ -4510,17 +4539,11 @@ kernel void ojas_gn_bwd_stats(
     threadgroup float sh_gwx[GN_THREADS / 32u];
     threadgroup float stats[3];
     if (tid == 0u) {
-        const float n = (float)width;
-        const float mean0 = precise::divide(ojas_gn_total(part_sum, tg.y, chunks, 0u), n);
-        const float sum_d = ojas_gn_total(part_dev, tg.y, chunks, 0u);
-        const float sum_sq = ojas_gn_total(part_sq, tg.y, chunks, 0u);
-        const float resid = precise::divide(sum_d, n);
-        const float var_raw = precise::divide(sum_sq - resid * sum_d, n);
-        const float var = max(var_raw, 0.0f);
-        stats[0] = mean0;
-        stats[1] = precise::divide(1.0f, precise::sqrt(var + eps));
-        stats[2] = resid;
-        if (!isfinite(mean0 + resid) || !isfinite(var_raw)) ojas_flag(st, ST_OUT);
+        const OjasGnStats s = ojas_gn_stats_of(
+            part_sum, part_dev, part_sq, tg.y, width, chunks, eps, bf16_acc, st);
+        stats[0] = s.mean0;
+        stats[1] = s.rstd;
+        stats[2] = s.resid;
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
     const float mean0 = stats[0];
@@ -4530,6 +4553,22 @@ kernel void ojas_gn_bwd_stats(
     const uint first = (tg.y % groups) * per_group;
     const uint lo = min(width, tg.x * chunk_len);
     const uint hi = (uint)min((ulong)width, (ulong)lo + chunk_len);
+    if (bf16_acc != 0u) {
+        if (tid == 0u) {
+            float total_gw = 0.0f;
+            float total_gwx = 0.0f;
+            for (ulong i = (ulong)lo; i < hi; ++i) {
+                const uint ch = first + (uint)(i / spatial);
+                const float xhat = ojas_bf16(((x[base + i] - mean0) - resid) * rstd);
+                const float gw = ojas_bf16(ojas_bf16(gy[base + i]) * ojas_bf16(weight[ch]));
+                total_gw = ojas_bf16(total_gw + gw);
+                total_gwx = ojas_bf16(total_gwx + ojas_bf16(gw * xhat));
+            }
+            part_gw[(ulong)tg.y * chunks + tg.x] = total_gw;
+            part_gwx[(ulong)tg.y * chunks + tg.x] = total_gwx;
+        }
+        return;
+    }
     float acc_gw = 0.0f;
     float acc_gwx = 0.0f;
     for (ulong i = (ulong)lo + tid; i < hi; i += GN_THREADS) {
@@ -4565,23 +4604,20 @@ kernel void ojas_gn_bwd_dx(
     constant uint &per_group [[buffer(14)]],
     constant uint &groups [[buffer(15)]],
     constant float &eps [[buffer(16)]],
+    constant uint &bf16_acc [[buffer(17)]],
     uint2 tg [[threadgroup_position_in_grid]],
     uint tid [[thread_index_in_threadgroup]])
 {
     threadgroup float stats[5];
     if (tid == 0u) {
         const float n = (float)width;
-        const float mean0 = precise::divide(ojas_gn_total(part_sum, tg.y, chunks, 0u), n);
-        const float sum_d = ojas_gn_total(part_dev, tg.y, chunks, 0u);
-        const float sum_sq = ojas_gn_total(part_sq, tg.y, chunks, 0u);
-        const float resid = precise::divide(sum_d, n);
-        const float var_raw = precise::divide(sum_sq - resid * sum_d, n);
-        const float var = max(var_raw, 0.0f);
-        stats[0] = mean0;
-        stats[1] = precise::divide(1.0f, precise::sqrt(var + eps));
-        stats[2] = resid;
-        stats[3] = precise::divide(ojas_gn_total(part_gw, tg.y, chunks, 0u), n);
-        stats[4] = precise::divide(ojas_gn_total(part_gwx, tg.y, chunks, 0u), n);
+        const OjasGnStats s = ojas_gn_stats_of(
+            part_sum, part_dev, part_sq, tg.y, width, chunks, eps, bf16_acc, st);
+        stats[0] = s.mean0;
+        stats[1] = s.rstd;
+        stats[2] = s.resid;
+        stats[3] = precise::divide(ojas_gn_total(part_gw, tg.y, chunks, bf16_acc), n);
+        stats[4] = precise::divide(ojas_gn_total(part_gwx, tg.y, chunks, bf16_acc), n);
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
     const float mean0 = stats[0];
@@ -4622,6 +4658,7 @@ kernel void ojas_gn_bwd_param(
     constant uint &width [[buffer(13)]],
     constant uint &chunks [[buffer(14)]],
     constant float &eps [[buffer(15)]],
+    constant uint &bf16_acc [[buffer(16)]],
     uint c [[threadgroup_position_in_grid]],
     uint tid [[thread_index_in_threadgroup]],
     uint sg [[simdgroup_index_in_threadgroup]],
@@ -4632,30 +4669,45 @@ kernel void ojas_gn_bwd_param(
     threadgroup float sh_db[GN_THREADS / 32u];
     threadgroup float stats[3];
     const uint grp = c / per_group;
-    const float nf = (float)width;
     float acc_dw = 0.0f;
     float acc_db = 0.0f;
+    if (bf16_acc != 0u) {
+        if (tid == 0u) {
+            for (uint b = 0u; b < batch; ++b) {
+                const uint row = b * groups + grp;
+                const OjasGnStats s = ojas_gn_stats_of(
+                    part_sum, part_dev, part_sq, row, width, chunks, eps, bf16_acc, st);
+                const ulong base = ((ulong)b * channels + c) * spatial;
+                for (uint sp = 0u; sp < spatial; ++sp) {
+                    const float gv = gy[base + sp];
+                    const float xhat = ((x[base + sp] - s.mean0) - s.resid) * s.rstd;
+                    acc_dw = ojas_bf16(acc_dw + ojas_bf16(ojas_bf16(gv) * ojas_bf16(xhat)));
+                    acc_db = ojas_bf16(acc_db + ojas_bf16(gv));
+                }
+            }
+            dw[c] = acc_dw;
+            db[c] = acc_db;
+            if (!isfinite(acc_dw) || !isfinite(acc_db)) ojas_flag(st, ST_OUT);
+        }
+        return;
+    }
     for (uint b = 0u; b < batch; ++b) {
         const uint row = b * groups + grp;
         if (tid == 0u) {
-            const float mean0 = precise::divide(ojas_gn_total(part_sum, row, chunks, 0u), nf);
-            const float sum_d = ojas_gn_total(part_dev, row, chunks, 0u);
-            const float sum_sq = ojas_gn_total(part_sq, row, chunks, 0u);
-            const float resid = precise::divide(sum_d, nf);
-            const float var_raw = precise::divide(sum_sq - resid * sum_d, nf);
-            const float var = max(var_raw, 0.0f);
-            stats[0] = mean0;
-            stats[1] = precise::divide(1.0f, precise::sqrt(var + eps));
-            stats[2] = resid;
+            const OjasGnStats s = ojas_gn_stats_of(
+                part_sum, part_dev, part_sq, row, width, chunks, eps, bf16_acc, st);
+            stats[0] = s.mean0;
+            stats[1] = s.rstd;
+            stats[2] = s.resid;
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
         const float mean0 = stats[0];
         const float rstd = stats[1];
         const float resid = stats[2];
         const ulong base = ((ulong)b * channels + c) * spatial;
-        for (uint s = tid; s < spatial; s += GN_THREADS) {
-            const float gv = gy[base + s];
-            const float xhat = ((x[base + s] - mean0) - resid) * rstd;
+        for (uint sp = tid; sp < spatial; sp += GN_THREADS) {
+            const float gv = gy[base + sp];
+            const float xhat = ((x[base + sp] - mean0) - resid) * rstd;
             acc_dw += gv * xhat;
             acc_db += gv;
         }

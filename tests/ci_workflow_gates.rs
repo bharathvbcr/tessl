@@ -16,8 +16,11 @@
 
 use std::path::PathBuf;
 
-/// The canonical `if:` expression, whitespace-normalised.
+/// The canonical `if:` expression for dedicated bare-metal jobs (`bench`), whitespace-normalised.
 const GUARD: &str = "vars.HAS_METAL_RUNNER == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)";
+
+/// The canonical `if:` expression for ephemeral cloud GPU jobs (`gpu`), whitespace-normalised.
+const EPHEMERAL_GPU_GUARD: &str = "vars.EPHEMERAL_METAL_RUNNER_ENABLED == 'true' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'run-gpu')))";
 
 const HOSTED_PREFIXES: &[&str] = &["macos-", "ubuntu-", "windows-"];
 
@@ -140,7 +143,8 @@ fn guard_matches(value: &str) -> bool {
         Some(inner) => inner.trim(),
         None => v,
     };
-    norm(v) == GUARD
+    let normalized = norm(v);
+    normalized == GUARD || normalized == EPHEMERAL_GPU_GUARD
 }
 
 fn parse_jobs(text: &str) -> Vec<Job> {
@@ -251,6 +255,13 @@ fn the_real_ci_workflow_guards_gpu_and_bench_and_hosts_the_rest() {
             .unwrap_or_else(|| panic!("job {id} not parsed"));
         assert!(j.guarded && !j.hosted, "{j:?}");
     }
+    for id in ["provision-metal-gpu", "teardown-metal-gpu"] {
+        let j = jobs
+            .iter()
+            .find(|j| j.id == id)
+            .unwrap_or_else(|| panic!("job {id} not parsed"));
+        assert!(j.hosted, "{j:?}");
+    }
     for id in ["fmt", "kernel-emulator", "check", "go", "msrv"] {
         let j = jobs
             .iter()
@@ -328,6 +339,10 @@ fn adversarial_variants_are_rejected() {
             "hosted label with a self-hosted label",
             wf("  a:\n    runs-on: ubuntu-latest, self-hosted\n"),
         ),
+        (
+            "ephemeral gpu variable gate only",
+            wf("  a:\n    if: ${{ vars.EPHEMERAL_METAL_RUNNER_ENABLED == 'true' }}\n    runs-on: self-hosted\n"),
+        ),
         ("lookalike prefix", wf("  a:\n    runs-on: macosx\n")),
     ];
     for (what, text) in &bad {
@@ -361,6 +376,12 @@ fn correct_variants_pass() {
         (
             "guarded literal |",
             wf(&format!("  a:\n    if: |\n      {G}\n    runs-on: self-hosted\n")),
+        ),
+        (
+            "ephemeral gpu guard",
+            wf(&format!(
+                "  a:\n    if: ${{{{ {EPHEMERAL_GPU_GUARD} }}}}\n    runs-on: ${{{{ needs.provision-metal-gpu.outputs.runner_label }}}}\n"
+            )),
         ),
         (
             "guarded group map",

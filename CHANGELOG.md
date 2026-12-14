@@ -34,13 +34,12 @@ and post-release `-dev` versioning are added for subsequent releases.
 - **Fused NT bias epilogue and `RelaxedF32` GEMM mode** (`src/gemm.rs`,
   `kernels/`, PRs `#13`, `#14`, `#16`). Added fused NT bias support and
   `RelaxedF32` precision mode selection.
-- **`#![deny(missing_docs)]` and documentation parity gates** (`src/lib.rs`,
-  `ojas-metal/src/lib.rs`, `ojas-cluster-metal/src/lib.rs`,
-  `ojas-qwen35-metal/src/lib.rs`, `go/engine/src/lib.rs`,
-  `scripts/check_docs_parity.py`, `src/bin/release_check.rs`,
-  `scripts/check_release_ready.sh`). Enforced `#![deny(missing_docs)]` across
-  every library crate, added a Python/kernel-count parity gate in CI, and added
-  an `[Unreleased]` hygiene check to `release_check`.
+- **Documentation parity and `[Unreleased]` release-check gates**
+  (`scripts/check_docs_parity.py`, `tests/docs_name_real_tools.rs`,
+  `src/bin/release_check.rs`, `scripts/check_release_ready.sh`,
+  `.github/workflows/ci.yml`). Added a Python/kernel-count parity gate and
+  `--features quant-prep` rustdoc check in CI, and added a `release_check
+  unreleased` gate enforced on `--release` runs.
 
 ### Changed
 

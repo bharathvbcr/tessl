@@ -163,6 +163,21 @@ fn changelog_section(text: &str, version: &str) -> Option<String> {
     })
 }
 
+/// The body of the `## [Unreleased]` section up to the next `## [` heading line
+/// (including one immediately on the following line) or EOF.
+fn unreleased_section(text: &str) -> Option<&str> {
+    let at = line_starts(text).find(|&i| text[i..].starts_with("## [Unreleased]"))?;
+    let after = at + "## [Unreleased]".len();
+    let Some(nl) = text[after..].find('\n') else {
+        return Some("");
+    };
+    let body = &text[after + nl + 1..];
+    let end = line_starts(body)
+        .find(|&i| body[i..].starts_with("## ["))
+        .unwrap_or(body.len());
+    Some(&body[..end])
+}
+
 fn read(path: &str) -> Result<String, String> {
     let raw = std::fs::read(path).map_err(|e| format!("error: cannot read {path}: {e}"))?;
     let text = String::from_utf8(raw).map_err(|e| format!("error: {path} is not UTF-8: {e}"))?;
@@ -240,11 +255,11 @@ fn run(args: &[String]) -> Result<Option<String>, String> {
         },
         (Some("unreleased"), 2) => {
             let text = read(&args[1])?;
-            if let Some(body) = changelog_section(&text, "Unreleased") {
+            if let Some(body) = unreleased_section(&text) {
                 let bullets: Vec<&str> = body
                     .lines()
                     .map(str::trim_start)
-                    .filter(|l| l.starts_with("- ") || l.starts_with("* "))
+                    .filter(|l| l.starts_with("- ") || l.starts_with("* ") || l.starts_with("+ "))
                     .collect();
                 if !bullets.is_empty() {
                     return Err(format!(

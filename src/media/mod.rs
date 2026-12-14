@@ -56,59 +56,21 @@ pub use video::{decode_video_file, preprocess_decoded_video, DecodedVideo, Video
 #[derive(Debug)]
 pub enum MediaError {
     /// The file could not be read.
-    Io {
-        /// Path (`path`).
-        path: PathBuf,
-        /// Source (`source`).
-        source: std::io::Error,
-    },
+    Io { path: PathBuf, source: std::io::Error },
     /// There were no bytes.
-    Empty {
-        /// What (`what`).
-        what: &'static str,
-    },
+    Empty { what: &'static str },
     /// The system does not recognize the bytes as this kind of media.
-    Unrecognized {
-        /// What (`what`).
-        what: &'static str,
-        /// Detail (`detail`).
-        detail: String,
-    },
+    Unrecognized { what: &'static str, detail: String },
     /// The system recognizes the container but not what is inside it.
-    Unsupported {
-        /// What (`what`).
-        what: &'static str,
-        /// Detail (`detail`).
-        detail: String,
-    },
+    Unsupported { what: &'static str, detail: String },
     /// The data is damaged or truncated.
-    Decode {
-        /// What (`what`).
-        what: &'static str,
-        /// Detail (`detail`).
-        detail: String,
-    },
+    Decode { what: &'static str, detail: String },
     /// An input is larger than a bound allows.
-    Limit {
-        /// What (`what`).
-        what: &'static str,
-        /// Detail (`detail`).
-        detail: String,
-    },
+    Limit { what: &'static str, detail: String },
     /// An argument is unusable.
-    Invalid {
-        /// What (`what`).
-        what: &'static str,
-        /// Detail (`detail`).
-        detail: String,
-    },
+    Invalid { what: &'static str, detail: String },
     /// A framework call failed in a way none of the above names.
-    Framework {
-        /// Api (`api`).
-        api: &'static str,
-        /// Detail (`detail`).
-        detail: String,
-    },
+    Framework { api: &'static str, detail: String },
     /// The decoded media was refused by preprocessing.
     Preprocess(String),
 }

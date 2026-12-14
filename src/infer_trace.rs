@@ -26,17 +26,14 @@ static HOST_ZEROS: AtomicU64 = AtomicU64::new(0);
 static HOST_ZERO_BYTES: AtomicU64 = AtomicU64::new(0);
 static RESIDENCY_FLUSHES: AtomicU64 = AtomicU64::new(0);
 
-/// Executes or returns set enabled.
 pub fn set_enabled(on: bool) {
     ENABLED.store(on, Ordering::Relaxed);
 }
 
-/// Executes or returns enabled.
 pub fn enabled() -> bool {
     ENABLED.load(Ordering::Relaxed)
 }
 
-/// Executes or returns reset token counters.
 pub fn reset_token_counters() {
     DISPATCHES.store(0, Ordering::Relaxed);
     BARRIERS.store(0, Ordering::Relaxed);
@@ -50,25 +47,17 @@ pub fn reset_token_counters() {
 }
 
 #[derive(Clone, Copy, Debug, Default)]
-/// Struct `Snapshot`.
 pub struct Snapshot {
-    /// Dispatches (`dispatches`).
     pub dispatches: u64,
-    /// Barriers (`barriers`).
     pub barriers: u64,
-    /// Commits (`commits`).
     pub commits: u64,
-    /// Cold allocs (`cold_allocs`).
     pub cold_allocs: u64,
-    /// Sync wait us (`sync_wait_us`).
     pub sync_wait_us: u64,
     /// Host waits on the GPU (waited commits and allocator catch-ups).
     pub sync_waits: u64,
     /// Tensor allocations zeroed on the host, and their bytes.
     pub host_zeros: u64,
-    /// Host zero bytes (`host_zero_bytes`).
     pub host_zero_bytes: u64,
-    /// Residency flushes (`residency_flushes`).
     pub residency_flushes: u64,
 }
 
@@ -89,7 +78,6 @@ impl Snapshot {
     }
 }
 
-/// Executes or returns snapshot.
 pub fn snapshot() -> Snapshot {
     Snapshot {
         dispatches: DISPATCHES.load(Ordering::Relaxed),
@@ -105,7 +93,6 @@ pub fn snapshot() -> Snapshot {
 }
 
 #[inline]
-/// Executes or returns on dispatch.
 pub fn on_dispatch() {
     if enabled() {
         DISPATCHES.fetch_add(1, Ordering::Relaxed);
@@ -113,7 +100,6 @@ pub fn on_dispatch() {
 }
 
 #[inline]
-/// Executes or returns on barrier.
 pub fn on_barrier() {
     if enabled() {
         BARRIERS.fetch_add(1, Ordering::Relaxed);
@@ -121,7 +107,6 @@ pub fn on_barrier() {
 }
 
 #[inline]
-/// Executes or returns on commit.
 pub fn on_commit() {
     if enabled() {
         COMMITS.fetch_add(1, Ordering::Relaxed);
@@ -129,7 +114,6 @@ pub fn on_commit() {
 }
 
 #[inline]
-/// Executes or returns on cold alloc.
 pub fn on_cold_alloc() {
     if enabled() {
         COLD_ALLOCS.fetch_add(1, Ordering::Relaxed);
@@ -137,7 +121,6 @@ pub fn on_cold_alloc() {
 }
 
 #[inline]
-/// Executes or returns on host zero.
 pub fn on_host_zero(bytes: usize) {
     if enabled() {
         HOST_ZEROS.fetch_add(1, Ordering::Relaxed);
@@ -146,7 +129,6 @@ pub fn on_host_zero(bytes: usize) {
 }
 
 #[inline]
-/// Executes or returns on residency flush.
 pub fn on_residency_flush() {
     if enabled() {
         RESIDENCY_FLUSHES.fetch_add(1, Ordering::Relaxed);

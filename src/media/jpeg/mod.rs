@@ -114,15 +114,10 @@ pub(crate) fn invalid<T>(msg: impl Into<String>) -> R<T> {
 /// (`default_decompress_parms`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum JpegColorSpace {
-    /// `Grayscale` variant (grayscale).
     Grayscale,
-    /// `YCbCr` variant (ycb cr).
     YCbCr,
-    /// `Rgb` variant (rgb).
     Rgb,
-    /// `Cmyk` variant (cmyk).
     Cmyk,
-    /// `Ycck` variant (ycck).
     Ycck,
     /// Two components, or more than four.
     Unknown,
@@ -148,9 +143,7 @@ pub enum JpegCoding {
 pub struct JpegInfo {
     /// Components stored in the file (1, 3 or 4).
     pub components: usize,
-    /// Color space (`color_space`).
     pub color_space: JpegColorSpace,
-    /// Coding (`coding`).
     pub coding: JpegCoding,
     /// The scans decoded (1 for a sequential file with all components in one).
     pub scans: usize,
@@ -167,13 +160,9 @@ pub struct JpegInfo {
 /// A decoded picture: `height * width * 3` bytes of RGB, row-major.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JpegImage {
-    /// Image or frame width in pixels.
     pub width: usize,
-    /// Image or frame height in pixels.
     pub height: usize,
-    /// Rgb (`rgb`).
     pub rgb: Vec<u8>,
-    /// Info (`info`).
     pub info: JpegInfo,
 }
 

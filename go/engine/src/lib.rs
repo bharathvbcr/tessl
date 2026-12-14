@@ -10,8 +10,6 @@
 //! The Go package `go/embedgemma2` is the only caller. It owns the wire format
 //! ([`wire`]) from its side and the opcode numbers below.
 
-#![deny(missing_docs)]
-
 use gusset_core::{register_engine, set_engine_handler, Counting, JobContext};
 
 pub mod ops;

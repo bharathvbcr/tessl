@@ -186,13 +186,10 @@ const ROPE_HEADS_PER_UNIT: u32 = 6;
 /// Shape of one [`axial_qkv_norm_rope`] call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AxialQkvShape {
-    /// Batch size.
     pub batch: u32,
     /// Patches per image: row `b * seq + t` of the projection is patch `t` of image `b`.
     pub seq: u32,
-    /// Number of query heads.
     pub q_heads: u32,
-    /// Number of key/value heads.
     pub kv_heads: u32,
     /// Divisible by 4: each of the two axes rotates `head_dim / 2` channels in
     /// pairs.
@@ -502,25 +499,17 @@ fn check_pixel_len(what: &str, total: usize, pd: usize, len: usize) -> Result<()
 /// the width of the text encoder it feeds (`text_config.hidden_size`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct VisionConfig {
-    /// Hidden dimension size.
     pub hidden: u32,
-    /// Number of transformer layers.
     pub layers: u32,
-    /// Number of attention heads.
     pub heads: u32,
-    /// Per-head feature dimension.
     pub head_dim: u32,
-    /// Feed-forward intermediate dimension.
     pub intermediate: u32,
-    /// Square image patch size in pixels.
     pub patch_size: u32,
     /// Side of the average-pool cell (`pooling_kernel_size`): at least 2.
     pub pooling_kernel: u32,
     /// Rows of each axis' position table.
     pub position_embedding_size: u32,
-    /// Epsilon added for RMSNorm numerical stability.
     pub rms_norm_eps: f32,
-    /// RoPE base frequency theta.
     pub rope_theta: f32,
     /// Width of a soft token: the text encoder's hidden size.
     pub text_hidden: u32,
@@ -690,7 +679,6 @@ impl VisionConfig {
         Ok(cfg)
     }
 
-    /// Loads configuration from a JSON file.
     pub fn from_config_file(path: &std::path::Path) -> Result<Self, String> {
         let text = config_json::read_file(path)?;
         Self::from_config_json(&text).map_err(|e| format!("{}: {e}", path.display()))
@@ -1242,7 +1230,6 @@ impl EmbedGemma2VisionModel {
         })
     }
 
-    /// Returns the configuration.
     pub fn config(&self) -> &VisionConfig {
         &self.cfg
     }

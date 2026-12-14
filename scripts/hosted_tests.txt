@@ -65,7 +65,7 @@ bin qwen35_mlx_q4_layout 15
 bin qwen35_mlx_q4_adversarial 15
 bin relaxed_predicate 1
 bin results_report 24
-bin release_check 15
+bin release_check 16
 bin safetensors 13
 bin timesfm3_host 7
 bin timesfm3_forecast_host 10

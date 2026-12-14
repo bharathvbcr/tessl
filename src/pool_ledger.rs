@@ -53,11 +53,8 @@ pub enum LedgerClass {
 /// caller deciding "over budget" never matches message fragments of its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LedgerRefused {
-    /// Requested (`requested`).
     pub requested: u64,
-    /// Logit soft-capping threshold.
     pub cap: u64,
-    /// Live (`live`).
     pub live: u64,
 }
 

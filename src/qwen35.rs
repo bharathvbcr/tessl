@@ -109,7 +109,6 @@ fn score_tg_bytes(n_answers: u32) -> usize {
 /// element `r * ld + off` of `buf`.
 #[derive(Clone, Copy, Debug)]
 pub struct Cols<'a> {
-    /// Buf (`buf`).
     pub buf: &'a GpuBuffer,
     /// Row stride, in elements.
     pub ld: u32,
@@ -233,7 +232,6 @@ pub struct GdnProjLayout {
 }
 
 impl GdnProjLayout {
-    /// Creates a new instance.
     pub fn new(k_heads: u32, v_heads: u32, v_dim: u32) -> Result<Self, String> {
         let l = Self {
             k_heads,
@@ -249,15 +247,12 @@ impl GdnProjLayout {
         }
         Ok(l)
     }
-    /// Executes or returns k heads.
     pub fn k_heads(&self) -> u32 {
         self.k_heads
     }
-    /// Executes or returns v heads.
     pub fn v_heads(&self) -> u32 {
         self.v_heads
     }
-    /// Executes or returns v dim.
     pub fn v_dim(&self) -> u32 {
         self.v_dim
     }
@@ -271,11 +266,9 @@ impl GdnProjLayout {
             v_dim: self.v_dim,
         }
     }
-    /// Executes or returns key dim.
     pub fn key_dim(&self) -> u32 {
         self.k_heads * GDN_KEY_DIM
     }
-    /// Executes or returns value dim.
     pub fn value_dim(&self) -> u32 {
         self.v_heads * self.v_dim
     }
@@ -283,15 +276,12 @@ impl GdnProjLayout {
     pub fn conv_dim(&self) -> u32 {
         2 * self.key_dim() + self.value_dim()
     }
-    /// Executes or returns z off.
     pub fn z_off(&self) -> u32 {
         self.conv_dim()
     }
-    /// Executes or returns b off.
     pub fn b_off(&self) -> u32 {
         self.z_off() + self.value_dim()
     }
-    /// Executes or returns a off.
     pub fn a_off(&self) -> u32 {
         self.b_off() + self.v_heads
     }
@@ -349,7 +339,6 @@ pub struct AttnProjLayout {
 }
 
 impl AttnProjLayout {
-    /// Creates a new instance.
     pub fn new(q_heads: u32, kv_heads: u32, head_dim: u32) -> Result<Self, String> {
         if q_heads == 0 || kv_heads == 0 || head_dim == 0 {
             return Err("AttnProjLayout: head counts and head_dim must be non-zero".into());
@@ -364,35 +353,27 @@ impl AttnProjLayout {
             head_dim,
         })
     }
-    /// Executes or returns q heads.
     pub fn q_heads(&self) -> u32 {
         self.q_heads
     }
-    /// Executes or returns kv heads.
     pub fn kv_heads(&self) -> u32 {
         self.kv_heads
     }
-    /// Executes or returns head dim.
     pub fn head_dim(&self) -> u32 {
         self.head_dim
     }
-    /// Executes or returns q off.
     pub fn q_off(&self) -> u32 {
         0
     }
-    /// Executes or returns k off.
     pub fn k_off(&self) -> u32 {
         2 * self.q_heads * self.head_dim
     }
-    /// Executes or returns v off.
     pub fn v_off(&self) -> u32 {
         self.k_off() + self.kv_heads * self.head_dim
     }
-    /// Executes or returns width.
     pub fn width(&self) -> u32 {
         self.v_off() + self.kv_heads * self.head_dim
     }
-    /// Executes or returns part widths.
     pub fn part_widths(&self) -> [usize; 3] {
         [
             (2 * self.q_heads * self.head_dim) as usize,
@@ -810,9 +791,7 @@ pub fn gdn_gates(
 /// Shape of one GDN call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GdnDims {
-    /// Batch size.
     pub batch: u32,
-    /// Sequence length.
     pub seq: u32,
     /// `linear_num_key_heads`. Key head dim is fixed at [`GDN_KEY_DIM`].
     pub k_heads: u32,
@@ -861,15 +840,10 @@ impl GdnDims {
 /// `v_off + h*v_dim ..`.
 #[derive(Clone, Copy, Debug)]
 pub struct GdnQkv<'a> {
-    /// Buf (`buf`).
     pub buf: &'a GpuBuffer,
-    /// Ld (`ld`).
     pub ld: u32,
-    /// Q off (`q_off`).
     pub q_off: u32,
-    /// K off (`k_off`).
     pub k_off: u32,
-    /// V off (`v_off`).
     pub v_off: u32,
 }
 
@@ -877,22 +851,16 @@ pub struct GdnQkv<'a> {
 /// head, as the fused projection holds them.
 #[derive(Clone, Copy, Debug)]
 pub struct GdnGateLogits<'a> {
-    /// Buf (`buf`).
     pub buf: &'a GpuBuffer,
-    /// Ld (`ld`).
     pub ld: u32,
-    /// A off (`a_off`).
     pub a_off: u32,
-    /// B off (`b_off`).
     pub b_off: u32,
 }
 
 /// Per-head parameters, `[v_heads]` f32 each.
 #[derive(Clone, Copy, Debug)]
 pub struct GdnParams<'a> {
-    /// A log (`a_log`).
     pub a_log: &'a GpuBuffer,
-    /// Dt bias (`dt_bias`).
     pub dt_bias: &'a GpuBuffer,
 }
 
@@ -1780,9 +1748,7 @@ fn gdn_recurrent_simd_impl(
 /// An output window with its element type ([`DType::F32`] or [`DType::BF16`]).
 #[derive(Clone, Copy, Debug)]
 pub struct OutCols<'a> {
-    /// Cols (`cols`).
     pub cols: Cols<'a>,
-    /// Dtype (`dtype`).
     pub dtype: DType,
 }
 
@@ -1875,15 +1841,10 @@ pub fn gated_rms_norm(
 /// Shape of one full-attention call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AttnShape {
-    /// Batch size.
     pub batch: u32,
-    /// Sequence length.
     pub seq: u32,
-    /// Number of query heads.
     pub q_heads: u32,
-    /// Number of key/value heads.
     pub kv_heads: u32,
-    /// Per-head feature dimension.
     pub head_dim: u32,
     /// Leading dims that rotate: `head_dim * partial_rotary_factor` (64 of 256
     /// for Qwen3.5). Even, and at most `head_dim`.
@@ -1901,9 +1862,7 @@ pub struct AttnShape {
 pub struct AttnTargets<'a> {
     /// `[batch, seq, q_heads, head_dim]`.
     pub q_out: &'a GpuBuffer,
-    /// K cache (`k_cache`).
     pub k_cache: &'a GpuBuffer,
-    /// V cache (`v_cache`).
     pub v_cache: &'a GpuBuffer,
 }
 
@@ -2847,18 +2806,13 @@ pub fn gate_up_silu(
 /// `qwen35_attn_tiled_h256_q{BQ}_k{BK}_sg{NSG}`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AttnTile {
-    /// `Q32K32Sg4` variant (q32 k32 sg4).
     Q32K32Sg4,
-    /// `Q32K64Sg4` variant (q32 k64 sg4).
     Q32K64Sg4,
-    /// `Q64K32Sg8` variant (q64 k32 sg8).
     Q64K32Sg8,
-    /// `Q64K64Sg8` variant (q64 k64 sg8).
     Q64K64Sg8,
 }
 
 impl AttnTile {
-    /// Constant `ALL`.
     pub const ALL: [AttnTile; 4] = [
         AttnTile::Q32K32Sg4,
         AttnTile::Q32K64Sg4,
@@ -3066,11 +3020,8 @@ const PREFIX_ATTN_SIMDGROUPS: usize = 32;
 /// with no batch dimension, holding positions `0 .. len`.
 #[derive(Clone, Copy, Debug)]
 pub struct SharedPrefix<'a> {
-    /// Number of clusters or key tensor.
     pub k: &'a GpuBuffer,
-    /// Value tensor.
     pub v: &'a GpuBuffer,
-    /// Len (`len`).
     pub len: u32,
 }
 
@@ -3504,9 +3455,7 @@ fn validate_prefix_attn(
 pub struct LmHead<'a> {
     /// `[vocab, hidden]` row-major, [`DType::F32`] or [`DType::BF16`].
     pub weight: &'a GpuBuffer,
-    /// Dtype (`dtype`).
     pub dtype: DType,
-    /// Vocabulary size.
     pub vocab: u32,
 }
 

@@ -168,21 +168,13 @@ extern "C" {
 /// hint, `AudioFile.h`). [`AudioContainer::Auto`] lets AudioToolbox sniff.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AudioContainer {
-    /// `Auto` variant (auto).
     Auto,
-    /// `Wave` variant (wave).
     Wave,
-    /// `Aiff` variant (aiff).
     Aiff,
-    /// `Caf` variant (caf).
     Caf,
-    /// `Mp3` variant (mp3).
     Mp3,
-    /// `M4a` variant (m4a).
     M4a,
-    /// `Flac` variant (flac).
     Flac,
-    /// `AacAdts` variant (aac adts).
     AacAdts,
 }
 
@@ -262,9 +254,7 @@ impl Default for AudioOptions {
 /// A decoded clip: mono `f32` samples at [`AudioOptions::sample_rate`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct DecodedAudio {
-    /// Samples (`samples`).
     pub samples: Vec<f32>,
-    /// Sample rate (`sample_rate`).
     pub sample_rate: u32,
     /// The file's own sampling rate.
     pub source_rate: f64,

@@ -80,9 +80,7 @@ pub enum Reduction {
 /// are `[off, off + hidden)` of each row. `hidden` is the weight's width.
 #[derive(Clone, Copy, Debug)]
 pub struct CeHidden<'a> {
-    /// Rows (`rows`).
     pub rows: &'a Tensor,
-    /// Off (`off`).
     pub off: u32,
 }
 
@@ -91,9 +89,7 @@ pub struct CeHidden<'a> {
 /// `dw` is dense f32 `[vocab, hidden]`. Both are overwritten
 /// ([`cross_entropy_rows_accumulating`] adds into `dw` instead).
 pub struct CeGrads<'a> {
-    /// Dh (`dh`).
     pub dh: &'a Tensor,
-    /// Dw (`dw`).
     pub dw: &'a Tensor,
     /// The upstream gradient of the loss.
     pub scale: f32,
@@ -138,7 +134,6 @@ pub struct CeWorkspace {
 }
 
 impl CeWorkspace {
-    /// Creates a new instance.
     pub fn new(
         rt: &Arc<GpuRuntime>,
         max_rows: u32,
@@ -249,7 +244,6 @@ impl CeWorkspace {
         ]
     }
 
-    /// Executes or returns chunk.
     pub fn chunk(&self) -> u32 {
         self.chunk
     }

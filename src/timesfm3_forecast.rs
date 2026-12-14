@@ -62,15 +62,10 @@ pub enum CovariatePadding {
 pub struct PredictOptions {
     /// Queries per `decode()` call (upstream's `per_core_batch_size`).
     pub per_core_batch_size: usize,
-    /// Use symmetric averaging (`use_symmetric_averaging`).
     pub use_symmetric_averaging: bool,
-    /// Make positive (`make_positive`).
     pub make_positive: bool,
-    /// Sort quantiles (`sort_quantiles`).
     pub sort_quantiles: bool,
-    /// Use znorm (`use_znorm`).
     pub use_znorm: bool,
-    /// Padding (`padding`).
     pub padding: CovariatePadding,
 }
 
@@ -91,9 +86,7 @@ impl Default for PredictOptions {
 /// missing point.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Rows {
-    /// Rows (`rows`).
     pub rows: usize,
-    /// Values (`values`).
     pub values: Vec<f32>,
 }
 
@@ -118,24 +111,17 @@ impl Rows {
 /// (the context plus the horizon).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Series {
-    /// Target (`target`).
     pub target: Rows,
-    /// Past only (`past_only`).
     pub past_only: Option<Rows>,
-    /// Past future (`past_future`).
     pub past_future: Option<Rows>,
 }
 
 /// One series' forecast: `[variates, horizon, quantiles]`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SeriesForecast {
-    /// Variates (`variates`).
     pub variates: usize,
-    /// Horizon (`horizon`).
     pub horizon: usize,
-    /// Quantiles (`quantiles`).
     pub quantiles: usize,
-    /// Values (`values`).
     pub values: Vec<f32>,
 }
 
@@ -520,11 +506,8 @@ fn group_call(
 /// A slice of one plan call: batch elements `start..end` of `calls[call]`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Piece {
-    /// Call (`call`).
     pub call: usize,
-    /// Start (`start`).
     pub start: usize,
-    /// End (`end`).
     pub end: usize,
 }
 

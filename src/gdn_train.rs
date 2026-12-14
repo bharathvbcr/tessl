@@ -56,13 +56,9 @@ const PREP_THREADS: usize = 2 * THREADS;
 /// Problem shape. `heads` is the value-head count (after any repeat).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GdnTrainDims {
-    /// Batch size.
     pub batch: u32,
-    /// Sequence length.
     pub seq: u32,
-    /// Number of attention heads.
     pub heads: u32,
-    /// Value head dimension.
     pub v_dim: u32,
 }
 
@@ -384,7 +380,6 @@ impl GdnTrainWorkspace {
             .fold(0, u64::saturating_add)
     }
 
-    /// Returns the configured dimensions.
     pub fn dims(&self) -> GdnTrainDims {
         self.dims
     }
@@ -441,7 +436,6 @@ fn pipeline_threads(
 /// may be wider than the window and `tensor` a view into a larger buffer.
 #[derive(Clone, Copy)]
 pub struct GdnWindow<'a> {
-    /// Underlying GPU tensor.
     pub tensor: &'a Tensor,
     /// Elements between consecutive tokens' rows.
     pub ld: u32,
@@ -511,15 +505,10 @@ impl<'a> GdnWindow<'a> {
 /// `[B, T, H, Dv]`.
 #[derive(Clone, Copy)]
 pub struct GdnTrainInputs<'a> {
-    /// Query tensor.
     pub q: &'a Tensor,
-    /// Number of clusters or key tensor.
     pub k: &'a Tensor,
-    /// Value tensor.
     pub v: &'a Tensor,
-    /// Gate tensor.
     pub g: &'a Tensor,
-    /// Beta scaling tensor.
     pub beta: &'a Tensor,
     /// The initial state; zeros when `None`.
     pub s0: Option<&'a Tensor>,
@@ -566,17 +555,11 @@ impl<'a> GdnTrainInputs<'a> {
 /// `dims.heads` must be a multiple of `key_heads`.
 #[derive(Clone, Copy)]
 pub struct GdnTrainWindowedInputs<'a> {
-    /// Query tensor.
     pub q: GdnWindow<'a>,
-    /// Number of clusters or key tensor.
     pub k: GdnWindow<'a>,
-    /// Value tensor.
     pub v: GdnWindow<'a>,
-    /// Number of key heads.
     pub key_heads: u32,
-    /// Gate tensor.
     pub g: &'a Tensor,
-    /// Beta scaling tensor.
     pub beta: &'a Tensor,
     /// The initial state; zeros when `None`.
     pub s0: Option<&'a Tensor>,
@@ -831,15 +814,10 @@ fn forward_chunked(
 /// Gradients of every input, written in full. Dense: `dq`, `dk`
 /// `[B, T, H, 128]`, `dv` `[B, T, H, Dv]`.
 pub struct GdnTrainGrads<'a> {
-    /// Gradient with respect to query.
     pub dq: &'a Tensor,
-    /// Gradient with respect to key.
     pub dk: &'a Tensor,
-    /// Gradient with respect to value.
     pub dv: &'a Tensor,
-    /// Gradient with respect to gate.
     pub dg: &'a Tensor,
-    /// Gradient with respect to beta.
     pub dbeta: &'a Tensor,
     /// Required exactly when the forward had an initial state.
     pub ds0: Option<&'a Tensor>,
@@ -863,15 +841,10 @@ impl<'a> GdnTrainGrads<'a> {
 /// `dq` and `dk` hold the forward's `key_heads` heads, summed over each key
 /// head's value heads. The three may be disjoint windows of one matrix.
 pub struct GdnTrainWindowedGrads<'a> {
-    /// Gradient with respect to query.
     pub dq: GdnWindow<'a>,
-    /// Gradient with respect to key.
     pub dk: GdnWindow<'a>,
-    /// Gradient with respect to value.
     pub dv: GdnWindow<'a>,
-    /// Gradient with respect to gate.
     pub dg: &'a Tensor,
-    /// Gradient with respect to beta.
     pub dbeta: &'a Tensor,
     /// Required exactly when the forward had an initial state.
     pub ds0: Option<&'a Tensor>,

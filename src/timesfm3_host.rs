@@ -28,21 +28,13 @@
 /// The model constants the host steps need (from `config.json`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct HostConfig {
-    /// Input patch len (`input_patch_len`).
     pub input_patch_len: usize,
-    /// Output patch len (`output_patch_len`).
     pub output_patch_len: usize,
-    /// Num quantiles (`num_quantiles`).
     pub num_quantiles: usize,
-    /// Value clip (`value_clip`).
     pub value_clip: f32,
-    /// Use stitching (`use_stitching`).
     pub use_stitching: bool,
-    /// Use linear detrending (`use_linear_detrending`).
     pub use_linear_detrending: bool,
-    /// Linear detrending threshold (`linear_detrending_threshold`).
     pub linear_detrending_threshold: f32,
-    /// Use iterative cpm revin (`use_iterative_cpm_revin`).
     pub use_iterative_cpm_revin: bool,
 }
 
@@ -116,29 +108,17 @@ impl HostConfig {
 /// and a masked point is zeroed anyway).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DecodeInput {
-    /// Batch size.
     pub batch: usize,
-    /// Context (`context`).
     pub context: usize,
-    /// Horizon (`horizon`).
     pub horizon: usize,
-    /// Num target (`num_target`).
     pub num_target: usize,
-    /// Target (`target`).
     pub target: Vec<f32>,
-    /// Target mask (`target_mask`).
     pub target_mask: Option<Vec<u8>>,
-    /// Num past only (`num_past_only`).
     pub num_past_only: usize,
-    /// Past only (`past_only`).
     pub past_only: Option<Vec<f32>>,
-    /// Past only mask (`past_only_mask`).
     pub past_only_mask: Option<Vec<u8>>,
-    /// Num past future (`num_past_future`).
     pub num_past_future: usize,
-    /// Past future (`past_future`).
     pub past_future: Option<Vec<f32>>,
-    /// Past future mask (`past_future_mask`).
     pub past_future_mask: Option<Vec<u8>>,
 }
 
@@ -292,17 +272,13 @@ impl DecodeInput {
 /// [`postprocess`] needs to turn its logits back into a forecast.
 #[derive(Clone, Debug)]
 pub struct Prepared {
-    /// Batch size.
     pub batch: usize,
-    /// Variates (`variates`).
     pub variates: usize,
-    /// Patches (`patches`).
     pub patches: usize,
     /// Context patches (the context left-padded to a whole patch).
     pub context_patches: usize,
     /// The padded context length, `context_patches * p`.
     pub context: usize,
-    /// Horizon (`horizon`).
     pub horizon: usize,
     /// `[b, v, n, p]`.
     pub values: Vec<f32>,
@@ -314,9 +290,7 @@ pub struct Prepared {
     pub cpm: Vec<u8>,
     /// `[b, v]` linear trend slope, intercept and whether it was removed.
     pub trend_m: Vec<f32>,
-    /// Trend c (`trend_c`).
     pub trend_c: Vec<f32>,
-    /// Detrended (`detrended`).
     pub detrended: Vec<u8>,
 }
 
@@ -327,9 +301,7 @@ pub struct Preprocessed {
     pub resblock_input: Vec<f32>,
     /// `[b, v, n]` running count, mean and standard deviation.
     pub running_n: Vec<f32>,
-    /// Running mean (`running_mean`).
     pub running_mean: Vec<f32>,
-    /// Running std (`running_std`).
     pub running_std: Vec<f32>,
     /// `[b * v]`: leading fully-masked patches per row. Sequence attention
     /// masks those keys (upstream's `cumprod` of the all-masked flag).

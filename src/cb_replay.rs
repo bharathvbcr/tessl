@@ -71,7 +71,6 @@ pub enum CbReplayApiGap {
 }
 
 impl CbReplayApiGap {
-    /// Executes or returns as str.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Mtl4CbHasNoReplayApi => {
@@ -111,14 +110,11 @@ pub fn cb_replay_api_gap_summary() -> String {
 /// Which ping-pong slot is active for record / replay bookkeeping.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CbSlot {
-    /// `A` variant (a).
     A = 0,
-    /// `B` variant (b).
     B = 1,
 }
 
 impl CbSlot {
-    /// Executes or returns peer.
     pub fn peer(self) -> Self {
         match self {
             CbSlot::A => CbSlot::B,
@@ -126,7 +122,6 @@ impl CbSlot {
         }
     }
 
-    /// Executes or returns index.
     pub fn index(self) -> usize {
         self as usize
     }
@@ -148,7 +143,6 @@ pub enum CbReplayPhase {
 /// One half of the A/B pair.
 #[derive(Clone, Debug)]
 pub struct CbReplaySlot {
-    /// Phase (`phase`).
     pub phase: CbReplayPhase,
     /// Generation counter bumped on each successful `begin_record`.
     pub generation: u64,
@@ -211,7 +205,6 @@ impl Default for PingPongCbReplay {
 }
 
 impl PingPongCbReplay {
-    /// Creates a new instance.
     pub fn new() -> Self {
         Self {
             slots: [CbReplaySlot::default(), CbReplaySlot::default()],
@@ -234,22 +227,18 @@ impl PingPongCbReplay {
         self
     }
 
-    /// Executes or returns active slot.
     pub fn active_slot(&self) -> CbSlot {
         self.active
     }
 
-    /// Executes or returns slot.
     pub fn slot(&self, s: CbSlot) -> &CbReplaySlot {
         &self.slots[s.index()]
     }
 
-    /// Executes or returns live encodes.
     pub fn live_encodes(&self) -> u64 {
         self.live_encodes
     }
 
-    /// Executes or returns not wired hits.
     pub fn not_wired_hits(&self) -> u64 {
         self.not_wired_hits
     }
@@ -270,7 +259,6 @@ impl PingPongCbReplay {
         self.layer_live_replays
     }
 
-    /// Executes or returns decode icb wired.
     pub fn decode_icb_wired(&self) -> bool {
         self.decode_icb.as_ref().map(|d| d.encoded()).unwrap_or(false)
     }
@@ -280,7 +268,6 @@ impl PingPongCbReplay {
         self.decode_icb.as_ref().map(|d| d.is_layer_graph()).unwrap_or(false)
     }
 
-    /// Executes or returns decode icb.
     pub fn decode_icb(&self) -> Option<&crate::decode_icb::DecodeIcb> {
         self.decode_icb.as_ref()
     }
@@ -521,15 +508,10 @@ impl PingPongCbReplay {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-/// Enumeration `CbReplayError`.
 pub enum CbReplayError {
-    /// `AlreadyRecording` variant (already recording).
     AlreadyRecording,
-    /// `NotRecording` variant (not recording).
     NotRecording,
-    /// `NotReady` variant (not ready).
     NotReady,
-    /// `InFlight` variant (in flight).
     InFlight,
     /// True encode-once / ICB path not connected to `GpuRuntime` yet.
     /// See [`survey_cb_replay_api_gaps`].

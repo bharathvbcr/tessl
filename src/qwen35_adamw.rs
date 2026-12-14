@@ -31,11 +31,8 @@ use crate::tensor::{DType, Tensor};
 /// and the step's gradient scale.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AdamWHyper {
-    /// Lr (`lr`).
     pub lr: f64,
-    /// Beta1 (`beta1`).
     pub beta1: f64,
-    /// Beta2 (`beta2`).
     pub beta2: f64,
     /// Added to the denominator. Must be finite and, as an f32, a normal number
     /// (at least `f32::MIN_POSITIVE`, about 1.2e-38): the device flushes f32

@@ -405,7 +405,6 @@ impl MetalBackend {
         }
     }
 
-    /// Returns the Metal device name reported by the underlying runtime.
     pub fn device_name(&self) -> &str {
         self.link.device_name()
     }

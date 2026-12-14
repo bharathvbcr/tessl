@@ -18,11 +18,8 @@ use crate::runtime::{BufferKind, GpuRuntime};
 use crate::shared_buf::BufferFence;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-/// Enumeration `DType`.
 pub enum DType {
-    /// `F32` variant (f32).
     F32,
-    /// `BF16` variant (bf16).
     BF16,
     /// IEEE binary16. Two bytes like [`DType::BF16`], but the bits are spent
     /// differently: 10 mantissa against bf16's 7, and 5 exponent against 8. It
@@ -33,7 +30,6 @@ pub enum DType {
 }
 
 impl DType {
-    /// Executes or returns size of.
     pub fn size_of(self) -> usize {
         match self {
             DType::F32 => 4,
@@ -441,12 +437,10 @@ impl GpuBuffer {
         })
     }
 
-    /// Executes or returns nbytes.
     pub fn nbytes(&self) -> usize {
         self.inner.nbytes
     }
 
-    /// Executes or returns metal.
     pub fn metal(&self) -> &ProtocolObject<dyn MTLBuffer> {
         &self.inner.buffer
     }
@@ -478,7 +472,6 @@ impl GpuBuffer {
         self.contents_expect::<f32>()
     }
 
-    /// Executes or returns try contents u16.
     pub fn try_contents_u16(&self) -> Result<HostMapping<'_, u16>, String> {
         self.map_host::<u16>()
     }
@@ -558,7 +551,6 @@ impl GpuBuffer {
         self.try_write_bf16_bits(data).expect("write_f16_bits");
     }
 
-    /// Executes or returns try contents u8.
     pub fn try_contents_u8(&self) -> Result<HostMapping<'_, u8>, String> {
         self.map_host::<u8>()
     }
@@ -589,7 +581,6 @@ impl GpuBuffer {
         Ok(())
     }
 
-    /// Executes or returns try contents u32.
     pub fn try_contents_u32(&self) -> Result<HostMapping<'_, u32>, String> {
         self.map_host::<u32>()
     }
@@ -628,7 +619,6 @@ impl GpuBuffer {
         m.copy_out(0..m.len())
     }
 
-    /// Executes or returns zero.
     pub fn zero(&self) {
         self.try_zero().expect("exclusive host zero failed");
     }
@@ -699,12 +689,10 @@ impl GpuBuffer {
 /// `cast_*` had to write `.map(|_| ()).unwrap_err()`.
 #[derive(Clone)]
 pub struct Tensor {
-    /// Backing GPU buffer.
     pub buffer: GpuBuffer,
     /// Logical shape. Not publicly mutable: construct via [`Self::from_buffer`]
     /// / allocators / [`Self::try_view`]. Read with [`Self::shape`].
     pub(crate) shape: Vec<usize>,
-    /// Dtype (`dtype`).
     pub dtype: DType,
     /// Byte offset into `buffer` for bank / slice views. Read with
     /// [`Self::byte_offset`].
@@ -790,7 +778,6 @@ impl Tensor {
             .expect("Tensor::nbytes_logical: tensor byte size overflow")
     }
 
-    /// Executes or returns runtime.
     pub fn runtime(&self) -> &Arc<GpuRuntime> {
         &self.runtime
     }
@@ -1059,12 +1046,10 @@ pub fn f32_to_bf16_bits_gpu(x: f32) -> u16 {
     }
 }
 
-/// Executes or returns bf16 bits to f32.
 pub fn bf16_bits_to_f32(b: u16) -> f32 {
     f32::from_bits((b as u32) << 16)
 }
 
-/// Executes or returns f32 slice to bf16.
 pub fn f32_slice_to_bf16(data: &[f32]) -> Vec<u16> {
     data.iter().copied().map(f32_to_bf16_bits).collect()
 }

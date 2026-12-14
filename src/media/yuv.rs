@@ -205,9 +205,7 @@ impl Matrix {
 /// `2^(depth-8)` above eight bits).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Range {
-    /// `Limited` variant (limited).
     Limited,
-    /// `Full` variant (full).
     Full,
 }
 
@@ -260,7 +258,6 @@ pub enum Chroma {
 /// A sample format the converter accepts: bit depth and chroma layout.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Layout {
-    /// Chroma (`chroma`).
     pub chroma: Chroma,
     /// 8 or 10.
     pub depth: u8,
@@ -282,15 +279,10 @@ pub enum Threads {
 /// The settings of a conversion.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Params {
-    /// Matrix (`matrix`).
     pub matrix: Matrix,
-    /// Range (`range`).
     pub range: Range,
-    /// Flavor (`flavor`).
     pub flavor: Flavor,
-    /// Filter (`filter`).
     pub filter: ChromaFilter,
-    /// Threads (`threads`).
     pub threads: Threads,
 }
 
@@ -316,46 +308,25 @@ pub enum YuvError {
     /// leaves the last column of an odd-width 8-bit picture unwritten and
     /// resamples chroma unevenly for an odd height, which this module does not
     /// reproduce; H.264 and HEVC cannot code those shapes).
-    Size {
-        /// Image or frame width in pixels.
-        width: usize,
-        /// Image or frame height in pixels.
-        height: usize,
-    },
+    Size { width: usize, height: usize },
     /// A 10-bit 4:2:0 picture shorter than the heights the vertical chroma filter
     /// was measured for (14 rows for bicubic, 8 for bilinear): below them the
     /// scaler builds another filter.
     TooShort {
-        /// Image or frame height in pixels.
         height: usize,
-        /// Filter (`filter`).
         filter: ChromaFilter,
-        /// Min (`min`).
         min: usize,
     },
     /// A bit depth other than 8 or 10.
-    Depth {
-        /// Depth (`depth`).
-        depth: u8,
-    },
+    Depth { depth: u8 },
     /// A plane is shorter than its stride and height need.
     Plane {
-        /// Plane (`plane`).
         plane: &'static str,
-        /// Have (`have`).
         have: usize,
-        /// Need (`need`).
         need: usize,
     },
     /// A sample does not fit the bit depth.
-    Sample {
-        /// Plane (`plane`).
-        plane: &'static str,
-        /// Value (`value`).
-        value: u32,
-        /// Depth (`depth`).
-        depth: u8,
-    },
+    Sample { plane: &'static str, value: u32, depth: u8 },
 }
 
 impl fmt::Display for YuvError {
@@ -414,19 +385,12 @@ impl Sample for u16 {
 /// each row starts `*_stride` samples after the last.
 #[derive(Clone, Copy, Debug)]
 pub struct Picture<'a, T: Sample> {
-    /// Image or frame width in pixels.
     pub width: usize,
-    /// Image or frame height in pixels.
     pub height: usize,
-    /// Layout (`layout`).
     pub layout: Layout,
-    /// Y (`y`).
     pub y: &'a [T],
-    /// Y stride (`y_stride`).
     pub y_stride: usize,
-    /// Uv (`uv`).
     pub uv: &'a [T],
-    /// Uv stride (`uv_stride`).
     pub uv_stride: usize,
 }
 
@@ -435,17 +399,11 @@ pub struct Picture<'a, T: Sample> {
 /// each row starts `*_stride` bytes after the last.
 #[derive(Clone, Copy, Debug)]
 pub struct Nv12<'a> {
-    /// Image or frame width in pixels.
     pub width: usize,
-    /// Image or frame height in pixels.
     pub height: usize,
-    /// Y (`y`).
     pub y: &'a [u8],
-    /// Y stride (`y_stride`).
     pub y_stride: usize,
-    /// Uv (`uv`).
     pub uv: &'a [u8],
-    /// Uv stride (`uv_stride`).
     pub uv_stride: usize,
 }
 

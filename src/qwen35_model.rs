@@ -126,25 +126,17 @@ pub enum LayerKind {
 /// The text model's shape (a checkpoint's `text_config`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Qwen35Config {
-    /// Hidden dimension size.
     pub hidden: u32,
-    /// Feed-forward intermediate dimension.
     pub intermediate: u32,
-    /// Vocabulary size.
     pub vocab: u32,
-    /// Number of transformer layers.
     pub layers: Vec<LayerKind>,
-    /// Gdn (`gdn`).
     pub gdn: GdnProjLayout,
     /// `linear_conv_kernel_dim`.
     pub conv_kernel: u32,
-    /// Attn (`attn`).
     pub attn: AttnProjLayout,
     /// `head_dim * partial_rotary_factor`.
     pub rotary_dim: u32,
-    /// RoPE base frequency theta.
     pub rope_theta: f32,
-    /// Epsilon added for RMSNorm numerical stability.
     pub rms_norm_eps: f32,
     /// `tie_word_embeddings`: the LM head is the embedding (Qwen3.5-0.8B to
     /// 4B). `false` (the 9B and up) gives the model its own `lm_head.weight`,
@@ -428,9 +420,7 @@ impl Qwen35Config {
 /// Weight and activation precision of the forward (see the module docs).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Precision {
-    /// `Bf16` variant (bf16).
     Bf16,
-    /// `F32` variant (f32).
     F32,
 }
 
@@ -1199,12 +1189,10 @@ impl Qwen35Model {
         self.gdn_prefill
     }
 
-    /// Returns the configuration.
     pub fn config(&self) -> &Qwen35Config {
         &self.cfg
     }
 
-    /// Executes or returns precision.
     pub fn precision(&self) -> Precision {
         self.precision
     }
@@ -2031,9 +2019,7 @@ impl LayerPart {
 ///   GEMM's, so equal to f32 rounding of the two sums.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DecodeFusion {
-    /// Add norm (`add_norm`).
     pub add_norm: bool,
-    /// Gate up (`gate_up`).
     pub gate_up: bool,
 }
 

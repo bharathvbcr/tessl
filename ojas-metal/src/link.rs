@@ -217,18 +217,13 @@ impl Waits {
 /// addition to its route.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct UploadCounts {
-    /// Inline small-tensor uploads `(calls, bytes)`.
     pub inline: (u64, u64),
-    /// Mapped host-to-device buffer write uploads `(calls, bytes)`.
     pub mapped_write: (u64, u64),
-    /// Fresh buffer allocations for `U32` index uploads `(calls, bytes)`.
     pub fresh_ids: (u64, u64),
-    /// Zero-copy adopted host buffers `(calls, bytes)`.
     pub adopted: (u64, u64),
     /// Written once by a source (`ojas_core::upload_from`) into the new
     /// buffer: nothing copied from a host tensor.
     pub sourced: (u64, u64),
-    /// Host-side `U32` snapshots retained for index range checks `(calls, bytes)`.
     pub id_snapshots: (u64, u64),
 }
 
@@ -263,32 +258,20 @@ impl UploadCounts {
 /// wait and is not counted.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WaitCounts {
-    /// Waits triggered by host-to-device uploads.
     pub upload: u64,
-    /// Waits triggered by device-to-host reads.
     pub read: u64,
-    /// Waits triggered by explicit synchronization calls.
     pub sync: u64,
-    /// Waits triggered by gradient norm clipping readbacks.
     pub clip_norm: u64,
-    /// Waits triggered by hitting the memory cap.
     pub mem_cap: u64,
-    /// Waits triggered by working-set pressure.
     pub working_set: u64,
-    /// Waits triggered by a full staging slab.
     pub slab_full: u64,
-    /// Waits triggered by draining the fault ring.
     pub fault_ring: u64,
-    /// Waits triggered by recycling deferred GPU buffers.
     pub recycle: u64,
-    /// Waits triggered by freeing buffers under memory pressure.
     pub freed: u64,
-    /// Waits triggered by lending a buffer to an external caller.
     pub lend: u64,
 }
 
 impl WaitCounts {
-    /// Returns the total number of waited GPU commits across all triggers.
     pub fn total(&self) -> u64 {
         self.upload
             + self.read
@@ -700,11 +683,8 @@ pub(crate) struct AxisTable {
 /// a backend opens, unless `OJAS_METAL_CONV2D_TENSOROPS` is `f32` or `f16`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Conv2dTensorOps {
-    /// Disabled; use the im2col GEMM path.
     Off,
-    /// Use TensorOps `conv2d` with `f32` inputs and `f32` accumulation.
     F32,
-    /// Use TensorOps `conv2d` with `f16` inputs and `f32` accumulation.
     F16,
 }
 

@@ -49,7 +49,6 @@ pub struct Reader<'a> {
 }
 
 impl<'a> Reader<'a> {
-    /// Creates a new frame reader positioned at the start of `buf`.
     pub fn new(buf: &'a [u8]) -> Self {
         Self { buf, pos: 0 }
     }
@@ -106,22 +105,18 @@ impl<'a> Reader<'a> {
         Ok(elements.iter().map(|&a| decode(a)).collect())
     }
 
-    /// Reads a length-prefixed little-endian `u32` array.
     pub fn u32s(&mut self, what: &str) -> Result<Vec<u32>, String> {
         self.array::<4, u32>(what, u32::from_le_bytes)
     }
 
-    /// Reads a length-prefixed little-endian `u64` array.
     pub fn u64s(&mut self, what: &str) -> Result<Vec<u64>, String> {
         self.array::<8, u64>(what, u64::from_le_bytes)
     }
 
-    /// Reads a length-prefixed little-endian `f32` array.
     pub fn f32s(&mut self, what: &str) -> Result<Vec<f32>, String> {
         self.array::<4, f32>(what, f32::from_le_bytes)
     }
 
-    /// Reads a length-prefixed little-endian `f64` array.
     pub fn f64s(&mut self, what: &str) -> Result<Vec<f64>, String> {
         self.array::<8, f64>(what, f64::from_le_bytes)
     }
@@ -153,7 +148,6 @@ pub struct Reply {
 }
 
 impl Reply {
-    /// Creates an empty reply frame with a zeroed header.
     pub fn new() -> Self {
         Self::with_capacity(0)
     }
@@ -180,7 +174,6 @@ impl Reply {
         r.finish(status, flags, work_ns)
     }
 
-    /// Appends a `u32` scalar widened to 64 bits.
     pub fn put_u32(&mut self, v: u32) {
         self.put_u64(u64::from(v));
     }
@@ -190,19 +183,16 @@ impl Reply {
         self.put_u64(i64::from(v) as u64);
     }
 
-    /// Appends a little-endian `u64` scalar.
     pub fn put_u64(&mut self, v: u64) {
         self.out.extend_from_slice(&v.to_le_bytes());
     }
 
-    /// Appends a length-prefixed, 8-byte-padded byte slice.
     pub fn put_blob(&mut self, bytes: &[u8]) {
         self.put_u64(bytes.len() as u64);
         self.out.extend_from_slice(bytes);
         self.out.resize(self.out.len() + (8 - bytes.len() % 8) % 8, 0);
     }
 
-    /// Appends a length-prefixed, 8-byte-padded `u32` slice.
     pub fn put_u32s(&mut self, v: &[u32]) {
         self.put_u64(4 * v.len() as u64);
         for x in v {
@@ -211,7 +201,6 @@ impl Reply {
         self.out.resize(self.out.len() + (8 - (4 * v.len()) % 8) % 8, 0);
     }
 
-    /// Appends a length-prefixed `u64` slice.
     pub fn put_u64s(&mut self, v: &[u64]) {
         self.put_u64(8 * v.len() as u64);
         for x in v {
@@ -219,7 +208,6 @@ impl Reply {
         }
     }
 
-    /// Appends a length-prefixed, 8-byte-padded `f32` slice.
     pub fn put_f32s(&mut self, v: &[f32]) {
         self.put_u64(4 * v.len() as u64);
         for x in v {

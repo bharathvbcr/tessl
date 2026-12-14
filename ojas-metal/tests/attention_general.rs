@@ -13,9 +13,7 @@
 mod common;
 
 use common::*;
-use ojas_core::{
-    AttentionOpts, BackendCore, BackendModule, OjasError, Tensor, METAL_MAX_GENERAL_HEAD_DIM,
-};
+use ojas_core::{AttentionOpts, BackendCore, BackendModule, OjasError, Tensor, METAL_MAX_GENERAL_HEAD_DIM};
 use ojas_metal::MetalBackend;
 
 #[derive(Clone, Debug)]
@@ -78,9 +76,7 @@ impl Operands {
             q: rand(&[c.b, c.h, c.tq, c.d], seed, 1.0),
             k: rand(&[c.b, c.hkv, c.tk, c.d], seed + 1, 1.0),
             v: rand(&[c.b, c.hkv, c.tk, c.d], seed + 2, 1.0),
-            bias: c
-                .bias
-                .map(|[b, h, q]| rand(&[b, h, q, c.tk], seed + 3, 2.0)),
+            bias: c.bias.map(|[b, h, q]| rand(&[b, h, q, c.tk], seed + 3, 2.0)),
             lens: c.lens.as_ref().map(|l| host_u32(l, &[l.len()])),
         }
     }
@@ -120,10 +116,7 @@ fn check(m: &MetalBackend, c: &Case, seed: u64) {
     );
     ok("sync", m.sync());
     let before = m.dispatches();
-    let (got, got_lse) = ok(
-        &tag,
-        m.attention_forward_saving(&dev.q, &dev.k, &dev.v, dev.opts(c)),
-    );
+    let (got, got_lse) = ok(&tag, m.attention_forward_saving(&dev.q, &dev.k, &dev.v, dev.opts(c)));
     ok("sync", m.sync());
     let saving_dispatches = m.dispatches() - before;
     same_tensor(&format!("{tag} output"), &got, &want, tol(c.tk), 1e-4);
@@ -131,10 +124,7 @@ fn check(m: &MetalBackend, c: &Case, seed: u64) {
     // Fresh uploads, so no scan of the first call's operands is skipped.
     let dev = host.up(m);
     let before = m.dispatches();
-    let plain = ok(
-        &tag,
-        m.attention_forward(&dev.q, &dev.k, &dev.v, dev.opts(c)),
-    );
+    let plain = ok(&tag, m.attention_forward(&dev.q, &dev.k, &dev.v, dev.opts(c)));
     ok("sync", m.sync());
     let plain_dispatches = m.dispatches() - before;
     // The inference form is the saving form's output, bit for bit on the
@@ -276,10 +266,7 @@ fn offset_views_are_read_in_place() {
     let c = Case::new(2, 2, 2, 5, 9, 64).bias([1, 2, 5]).lens(&[9, 4]);
     let host = Operands::host(&c, 500);
     let cpu = cpu();
-    let want = ok(
-        "cpu",
-        cpu.attention_forward(&host.q, &host.k, &host.v, host.opts(&c)),
-    );
+    let want = ok("cpu", cpu.attention_forward(&host.q, &host.k, &host.v, host.opts(&c)));
     let q = offset_view(&m, &host.q, 3, 1);
     let k = offset_view(&m, &host.k, 5, 2);
     let v = offset_view(&m, &host.v, 7, 3);
@@ -304,18 +291,10 @@ fn a_sharp_softmax_rescales_instead_of_overflowing() {
         rand(&[1, 2, 100, 32], 2, 8.0),
         rand(&[1, 2, 100, 32], 3, 1.0),
     );
-    let want = ok(
-        "cpu",
-        c.attention_forward(&q, &k, &v, AttentionOpts::default()),
-    );
+    let want = ok("cpu", c.attention_forward(&q, &k, &v, AttentionOpts::default()));
     let got = ok(
         "metal",
-        m.attention_forward(
-            &up(&m, &q),
-            &up(&m, &k),
-            &up(&m, &v),
-            AttentionOpts::default(),
-        ),
+        m.attention_forward(&up(&m, &q), &up(&m, &k), &up(&m, &v), AttentionOpts::default()),
     );
     same_tensor("sharp", &got, &want, tol(100), 1e-4);
 }
@@ -328,17 +307,9 @@ fn head_dims_follow_the_core_limit() {
     let limit = METAL_MAX_GENERAL_HEAD_DIM as usize;
     for d in [limit, limit + 1] {
         let (q, k) = (rand(&[1, 1, 3, d], 1, 1.0), rand(&[1, 1, 4, d], 2, 1.0));
-        let r = m.attention_forward(
-            &up(&m, &q),
-            &up(&m, &k),
-            &up(&m, &k),
-            AttentionOpts::default(),
-        );
+        let r = m.attention_forward(&up(&m, &q), &up(&m, &k), &up(&m, &k), AttentionOpts::default());
         if d > limit {
-            assert!(
-                matches!(r, Err(OjasError::UnsupportedHeadDim { .. })),
-                "d{d}: {r:?}"
-            );
+            assert!(matches!(r, Err(OjasError::UnsupportedHeadDim { .. })), "d{d}: {r:?}");
         } else {
             ok(&format!("d{d}"), r);
         }

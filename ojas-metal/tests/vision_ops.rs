@@ -49,24 +49,12 @@ fn tanh_forward_and_backward_match_the_cpu_at_the_vision_shapes() {
         let gy = rand(shape, 200 + k as u64, 2.0);
         let want_y = ok("cpu fwd", c.tanh_forward(&x));
         let got_y = ok("metal fwd", m.tanh_forward(&up(&m, &x)));
-        same_tensor(
-            &format!("tanh_forward {shape:?}"),
-            &got_y,
-            &want_y,
-            ATOL,
-            RTOL,
-        );
+        same_tensor(&format!("tanh_forward {shape:?}"), &got_y, &want_y, ATOL, RTOL);
         // The same output feeds both backwards, so the backward is compared
         // on its own.
         let want_dx = ok("cpu bwd", c.tanh_backward(&want_y, &gy));
         let got_dx = ok("metal bwd", m.tanh_backward(&up(&m, &want_y), &up(&m, &gy)));
-        same_tensor(
-            &format!("tanh_backward {shape:?}"),
-            &got_dx,
-            &want_dx,
-            ATOL,
-            RTOL,
-        );
+        same_tensor(&format!("tanh_backward {shape:?}"), &got_dx, &want_dx, ATOL, RTOL);
     }
     ok("sync", m.sync());
 }
@@ -110,23 +98,10 @@ fn reduce_sum_and_mean_match_the_cpu_over_every_axis() {
                         ok("metal", m.reduce_mean(&dev, axis)),
                     )
                 } else {
-                    (
-                        ok("cpu", c.reduce_sum(&x, axis)),
-                        ok("metal", m.reduce_sum(&dev, axis)),
-                    )
+                    (ok("cpu", c.reduce_sum(&x, axis)), ok("metal", m.reduce_sum(&dev, axis)))
                 };
-                assert_eq!(
-                    got.shape(),
-                    out_shape.as_slice(),
-                    "{name} {shape:?} axis {axis}"
-                );
-                same_tensor(
-                    &format!("{name} {shape:?} axis {axis}"),
-                    &got,
-                    &want,
-                    ATOL,
-                    RTOL,
-                );
+                assert_eq!(got.shape(), out_shape.as_slice(), "{name} {shape:?} axis {axis}");
+                same_tensor(&format!("{name} {shape:?} axis {axis}"), &got, &want, ATOL, RTOL);
                 let (want_dx, got_dx) = if mean {
                     (
                         ok("cpu bwd", c.reduce_mean_backward(&g, shape, axis)),
@@ -139,11 +114,7 @@ fn reduce_sum_and_mean_match_the_cpu_over_every_axis() {
                     )
                 };
                 assert_eq!(got_dx.shape(), shape.to_vec().as_slice());
-                same_bits(
-                    &format!("{name}_backward {shape:?} axis {axis}"),
-                    &got_dx,
-                    &want_dx,
-                );
+                same_bits(&format!("{name}_backward {shape:?} axis {axis}"), &got_dx, &want_dx);
             }
         }
     }
@@ -166,10 +137,7 @@ fn a_reduction_repeats_to_the_same_bits_and_a_rank_one_input_gives_a_scalar() {
     let g = up(&m, &host(&[3.0], &[]));
     let back = ok("bwd", m.reduce_mean_backward(&g, &[1000], 0));
     assert_eq!(back.shape(), [1000].as_slice());
-    let want = ok(
-        "cpu bwd",
-        c.reduce_mean_backward(&host(&[3.0], &[]), &[1000], 0),
-    );
+    let want = ok("cpu bwd", c.reduce_mean_backward(&host(&[3.0], &[]), &[1000], 0));
     same_bits("rank-1 mean backward", &back, &want);
 }
 
@@ -180,12 +148,7 @@ fn each_op_reports_a_non_finite_operand_at_the_next_sync() {
     for bad in bad_values {
         let poisoned = up(&m, &host(&[0.5, bad, 0.25, 1.0, 2.0, 3.0], &[2, 3]));
         let clean = up(&m, &host(&[0.5, 0.25, 0.75, 1.0, 2.0, 3.0], &[2, 3]));
-        deferred(
-            &m,
-            "tanh_forward",
-            m.tanh_forward(&poisoned),
-            "tanh_forward",
-        );
+        deferred(&m, "tanh_forward", m.tanh_forward(&poisoned), "tanh_forward");
         deferred(
             &m,
             "tanh_backward y",
@@ -199,12 +162,7 @@ fn each_op_reports_a_non_finite_operand_at_the_next_sync() {
             "tanh_backward",
         );
         deferred(&m, "reduce_sum", m.reduce_sum(&poisoned, 1), "reduce_sum");
-        deferred(
-            &m,
-            "reduce_mean",
-            m.reduce_mean(&poisoned, 0),
-            "reduce_mean",
-        );
+        deferred(&m, "reduce_mean", m.reduce_mean(&poisoned, 0), "reduce_mean");
         let g = up(&m, &host(&[1.0, bad], &[2]));
         deferred(
             &m,
@@ -241,12 +199,7 @@ fn each_op_reports_a_non_finite_operand_at_the_next_sync() {
     // makes it f32::MAX: the Metal tier's documented difference.
     let big = up(&m, &host(&[f32::MAX, f32::MAX], &[2]));
     deferred(&m, "overflowing sum", m.reduce_sum(&big, 0), "reduce_sum");
-    deferred(
-        &m,
-        "overflowing f32 mean",
-        m.reduce_mean(&big, 0),
-        "reduce_mean",
-    );
+    deferred(&m, "overflowing f32 mean", m.reduce_mean(&big, 0), "reduce_mean");
 }
 
 #[test]
@@ -257,14 +210,8 @@ fn the_ops_refuse_what_the_validators_refuse_before_any_device_work() {
         is_shape_refusal(m.reduce_sum(&x, axis), "reduce_sum");
         is_shape_refusal(m.reduce_mean(&x, axis), "reduce_mean");
         let g = up(&m, &rand(&[2], 2, 1.0));
-        is_shape_refusal(
-            m.reduce_sum_backward(&g, &[2, 3], axis),
-            "reduce_sum_backward",
-        );
-        is_shape_refusal(
-            m.reduce_mean_backward(&g, &[2, 3], axis),
-            "reduce_mean_backward",
-        );
+        is_shape_refusal(m.reduce_sum_backward(&g, &[2, 3], axis), "reduce_sum_backward");
+        is_shape_refusal(m.reduce_mean_backward(&g, &[2, 3], axis), "reduce_mean_backward");
     }
     // An empty extent is refused by the validator, ahead of placement.
     let empty = host(&[], &[0, 3]);
@@ -298,9 +245,7 @@ fn the_ops_refuse_what_the_validators_refuse_before_any_device_work() {
     is_shape_refusal(m.reduce_sum(&view, 0), "reduce_sum");
     // A host tensor is a placement error, not a silent upload.
     match m.tanh_forward(&rand(&[2, 3], 10, 1.0)) {
-        Err(OjasError::Placement {
-            op: "tanh_forward", ..
-        }) => {}
+        Err(OjasError::Placement { op: "tanh_forward", .. }) => {}
         other => panic!("expected Placement, got {other:?}"),
     }
     ok("sync", m.sync());
@@ -327,42 +272,25 @@ fn linear_backward_weight_is_one_gemm_and_the_full_paths_grad_weight_bit_for_bit
         let only = ok("only", m.linear_backward_weight(&x, &w, &g));
         ok("sync", m.sync());
         assert_eq!(only.shape(), [nout, kin].as_slice());
-        assert_eq!(
-            bits(&down(&only)),
-            bits(&down(&full_w)),
-            "{rows}x{kin}x{nout}: dW bits"
-        );
+        assert_eq!(bits(&down(&only)), bits(&down(&full_w)), "{rows}x{kin}x{nout}: dW bits");
 
         // The Exact tier: the GEMM counters read the fixed-order kernels, so
         // "exactly one GEMM" is counted rather than assumed.
         let e = MetalBackend::new(Budget::new(1 << 33))
             .expect("Metal device")
             .with_numerics(Numerics::Exact);
-        let (xe, we, ge) = (
-            up(&e, &down_host(&x)),
-            up(&e, &down_host(&w)),
-            up(&e, &down_host(&g)),
-        );
+        let (xe, we, ge) = (up(&e, &down_host(&x)), up(&e, &down_host(&w)), up(&e, &down_host(&g)));
         ok("sync", e.sync());
         let counted = |op: &dyn Fn() -> Result<Tensor, OjasError>| {
             let (d0, g0) = (e.dispatches(), fixed_order(&e));
             let out = ok("counted", op());
             ok("sync", e.sync());
             let g1 = fixed_order(&e);
-            (
-                out,
-                e.dispatches() - d0,
-                (g1.0 - g0.0, g1.1 - g0.1, g1.2 - g0.2),
-            )
+            (out, e.dispatches() - d0, (g1.0 - g0.0, g1.1 - g0.1, g1.2 - g0.2))
         };
-        let (full, d_full, gemms_full) =
-            counted(&|| e.linear_backward(&xe, &we, &ge).map(|(_, gw)| gw));
+        let (full, d_full, gemms_full) = counted(&|| e.linear_backward(&xe, &we, &ge).map(|(_, gw)| gw));
         let (only_e, d_only, gemms_only) = counted(&|| e.linear_backward_weight(&xe, &we, &ge));
-        assert_eq!(
-            gemms_only,
-            (0, 0, 1),
-            "{rows}x{kin}x{nout}: one tn GEMM, no nn"
-        );
+        assert_eq!(gemms_only, (0, 0, 1), "{rows}x{kin}x{nout}: one tn GEMM, no nn");
         assert_eq!(gemms_full, (1, 0, 1), "the full path runs nn and tn");
         assert!(
             d_only < d_full,

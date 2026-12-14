@@ -24,8 +24,8 @@
 //!   the same lane, the same `gemm_tn`, so its bits are that op's `grad_weight`.
 
 use ojas_core::{
-    reduce_mean_backward_dims, reduce_mean_dims, reduce_sum_backward_dims, reduce_sum_dims,
-    tanh_backward_dims, tanh_forward_dims, OjasError, Tensor,
+    reduce_mean_backward_dims, reduce_mean_dims, reduce_sum_backward_dims, reduce_sum_dims, tanh_backward_dims,
+    tanh_forward_dims, OjasError, Tensor,
 };
 
 use super::{product, u32_dim, MetalBackend, Res};
@@ -40,9 +40,7 @@ fn mean_extent_fits(op: &'static str, axis_len: usize) -> Res<()> {
     if axis_len > MAX_MEAN_EXTENT {
         return Err(OjasError::Unsupported {
             op,
-            detail: format!(
-                "a mean over {axis_len} values exceeds the kernel's exact f32 count 2^24"
-            ),
+            detail: format!("a mean over {axis_len} values exceeds the kernel's exact f32 count 2^24"),
         });
     }
     Ok(())
@@ -59,11 +57,7 @@ impl MetalBackend {
 
     /// `grad_output * (1 - output^2)`, one element a thread on
     /// `ojas_tanh_bwd`.
-    pub(super) fn vision_tanh_backward(
-        &self,
-        output: &Tensor,
-        grad_output: &Tensor,
-    ) -> Res<Tensor> {
+    pub(super) fn vision_tanh_backward(&self, output: &Tensor, grad_output: &Tensor) -> Res<Tensor> {
         const OP: &str = "tanh_backward";
         tanh_backward_dims(output, grad_output)?;
         let (y, gy) = (self.f32(OP, output)?, self.f32(OP, grad_output)?);

@@ -44,24 +44,14 @@ fn a_video_frame_size_matches_cpu() {
 #[test]
 fn downsampling_matches_cpu() {
     let m = metal();
-    check(
-        &m,
-        "1152 -> 288",
-        &rand(&[1, 8, 1152, 1152], 3, 2.0),
-        [288, 288],
-    );
+    check(&m, "1152 -> 288", &rand(&[1, 8, 1152, 1152], 3, 2.0), [288, 288]);
     check(
         &m,
         "1080x1920 -> 288x512",
         &rand(&[1, 4, 1080, 1920], 4, 2.0),
         [288, 512],
     );
-    check(
-        &m,
-        "odd 97x61 -> 33x20",
-        &rand(&[2, 3, 97, 61], 5, 2.0),
-        [33, 20],
-    );
+    check(&m, "odd 97x61 -> 33x20", &rand(&[2, 3, 97, 61], 5, 2.0), [33, 20]);
 }
 
 #[test]
@@ -72,24 +62,9 @@ fn small_odd_identity_and_degenerate_sizes_match_cpu() {
     check(&m, "5x7 -> 1x1", &rand(&[1, 2, 5, 7], 12, 1.0), [1, 1]);
     check(&m, "5x7 -> 1x9", &rand(&[1, 2, 5, 7], 13, 1.0), [1, 9]);
     check(&m, "5x7 -> 9x1", &rand(&[1, 2, 5, 7], 14, 1.0), [9, 1]);
-    check(
-        &m,
-        "3x3 -> 1000x1000",
-        &rand(&[1, 1, 3, 3], 15, 1.0),
-        [1000, 1000],
-    );
-    check(
-        &m,
-        "17x13 -> 18x14",
-        &rand(&[3, 2, 17, 13], 16, 1.0),
-        [18, 14],
-    );
-    check(
-        &m,
-        "2x2 -> 3x3",
-        &host(&[1.0, 2.0, 3.0, 4.0], &[1, 1, 2, 2]),
-        [3, 3],
-    );
+    check(&m, "3x3 -> 1000x1000", &rand(&[1, 1, 3, 3], 15, 1.0), [1000, 1000]);
+    check(&m, "17x13 -> 18x14", &rand(&[3, 2, 17, 13], 16, 1.0), [18, 14]);
+    check(&m, "2x2 -> 3x3", &host(&[1.0, 2.0, 3.0, 4.0], &[1, 1, 2, 2]), [3, 3]);
 }
 
 #[test]
@@ -121,14 +96,10 @@ fn a_malformed_call_is_refused_as_the_validator_refuses_it() {
     for (what, x, out) in cases {
         for align in [false, true] {
             let want = interpolate_bilinear_forward_dims(&x, out).expect_err(what);
-            let err = m
-                .interpolate_bilinear_forward(&x, out, align)
-                .expect_err(what);
+            let err = m.interpolate_bilinear_forward(&x, out, align).expect_err(what);
             assert_eq!(format!("{err:?}"), format!("{want:?}"), "{what} (host)");
             if x.dtype() == ojas_core::DType::F32 && x.shape().iter().all(|&d| d > 0) {
-                let err = m
-                    .interpolate_bilinear_forward(&up(&m, &x), out, align)
-                    .expect_err(what);
+                let err = m.interpolate_bilinear_forward(&up(&m, &x), out, align).expect_err(what);
                 assert_eq!(format!("{err:?}"), format!("{want:?}"), "{what} (device)");
             }
         }
@@ -161,12 +132,7 @@ fn a_non_finite_input_is_a_deferred_fault_under_the_op_name() {
             data[7] = bad;
             let x = up(&m, &host(&data, &[1, 2, 5, 5]));
             let r = m.interpolate_bilinear_forward(&x, [9, 9], align);
-            deferred(
-                &m,
-                &format!("{bad} align {align}"),
-                r,
-                "interpolate_bilinear_forward",
-            );
+            deferred(&m, &format!("{bad} align {align}"), r, "interpolate_bilinear_forward");
         }
     }
 }

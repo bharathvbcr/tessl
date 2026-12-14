@@ -116,9 +116,7 @@ fn a_second_upload_of_mapped_ids_behind_recorded_work_commits_first() {
     fill_u32(&s, &[3, 0, 2, 1]);
     let t = Tensor::from_mapped(Arc::new(s), &[4], DType::U32, &budget).unwrap();
     let table: Vec<f32> = (0..8).map(|i| i as f32).collect();
-    let table = be
-        .upload(&Tensor::from_f32(&table, &[4, 2], &budget).unwrap())
-        .unwrap();
+    let table = be.upload(&Tensor::from_f32(&table, &[4, 2], &budget).unwrap()).unwrap();
     be.sync().unwrap();
     let ids = be.upload(&t).expect("first upload adopts");
     let rows = be.embedding_forward(&table, &ids).expect("gather records");
@@ -141,9 +139,7 @@ fn a_second_upload_of_mapped_ids_behind_recorded_work_commits_first() {
             ),
         }
     }
-    let again = be
-        .upload(&t)
-        .expect("second upload commits, then snapshots");
+    let again = be.upload(&t).expect("second upload commits, then snapshots");
     let rows2 = be.embedding_forward(&table, &again).unwrap();
     let want = vec![6.0, 7.0, 0.0, 1.0, 4.0, 5.0, 2.0, 3.0];
     assert_eq!(be.download(&rows).unwrap().to_f32_vec().unwrap(), want);

@@ -9,24 +9,18 @@ mod imp {
     use std::thread::JoinHandle;
     use std::time::Duration;
 
-    use ojas_core::{
-        BackendId, Budget, BudgetTrimHandler, OjasError, Reservation, Scratch, Tensor,
-    };
+    use ojas_core::{BackendId, Budget, BudgetTrimHandler, OjasError, Reservation, Scratch, Tensor};
     use tessl::emeans::{
-        assign_gpu_bf16, assign_gpu_f32, EmeansGpuBackend, EmeansGpuConfig, EmeansGpuPrecision,
-        EmeansGpuRunner, EpochBatchPlan, MAX_GPU_CHUNK_ROWS, NONFINITE_ERR_PREFIX,
+        assign_gpu_bf16, assign_gpu_f32, EmeansGpuBackend, EmeansGpuConfig, EmeansGpuPrecision, EmeansGpuRunner,
+        EpochBatchPlan, MAX_GPU_CHUNK_ROWS, NONFINITE_ERR_PREFIX,
     };
     use tessl::pool_ledger::OjasBudgetLedger;
     use tessl::GpuRuntime;
 
-    use crate::cpu::{
-        charge_elems, charged_vec, resolve_init_centroids, should_check_revive, MatrixData,
-        MatrixView,
-    };
+    use crate::cpu::{charge_elems, charged_vec, resolve_init_centroids, should_check_revive, MatrixData, MatrixView};
     use crate::{
-        epoch_permutation, prescaled_unit_normalize_f32, resolve_recipe, sample_subset_sorted,
-        scheduled_alpha, EmeansConfig, EmeansFit, EpochStat, MetalPrecision, ResolvedRecipe,
-        UNASSIGNED_LABEL,
+        epoch_permutation, prescaled_unit_normalize_f32, resolve_recipe, sample_subset_sorted, scheduled_alpha,
+        EmeansConfig, EmeansFit, EpochStat, MetalPrecision, ResolvedRecipe, UNASSIGNED_LABEL,
     };
 
     /// Upper bound (`64 MiB`) on cached free-list buffers parked inside the Metal pool.
@@ -103,10 +97,7 @@ mod imp {
 
     #[inline]
     fn assign_uses_bf16(precision: MetalPrecision) -> bool {
-        matches!(
-            precision,
-            MetalPrecision::Bf16 | MetalPrecision::Bf16AssignF32Stats
-        )
+        matches!(precision, MetalPrecision::Bf16 | MetalPrecision::Bf16AssignF32Stats)
     }
 
     #[inline]
@@ -123,11 +114,7 @@ mod imp {
 
     #[inline]
     fn bf16_bits_to_f32_clean(bits: u16) -> f32 {
-        let clean = if (bits & 0x7f80) == 0 {
-            bits & 0x8000
-        } else {
-            bits
-        };
+        let clean = if (bits & 0x7f80) == 0 { bits & 0x8000 } else { bits };
         f32::from_bits(u32::from(clean) << 16)
     }
 
@@ -234,9 +221,7 @@ mod imp {
         spherical: bool,
         precision: MetalPrecision,
     ) -> Result<(), OjasError> {
-        let kd = k
-            .checked_mul(d)
-            .ok_or_else(|| out_of_range("k * d overflows usize"))?;
+        let kd = k.checked_mul(d).ok_or_else(|| out_of_range("k * d overflows usize"))?;
         if centroids.len() != kd {
             return Err(shape_err("centroids slice length mismatch"));
         }
@@ -282,17 +267,11 @@ mod imp {
             return Err(out_of_range(format!("d ({d}) must be in 1..={}", i32::MAX)));
         }
         if rows > (u32::MAX as usize) {
-            return Err(out_of_range(format!(
-                "row count ({rows}) exceeds Metal u32 indexing"
-            )));
+            return Err(out_of_range(format!("row count ({rows}) exceeds Metal u32 indexing")));
         }
-        let kd = k
-            .checked_mul(d)
-            .ok_or_else(|| out_of_range("k * d overflows usize"))?;
+        let kd = k.checked_mul(d).ok_or_else(|| out_of_range("k * d overflows usize"))?;
         if kd > (u32::MAX as usize) {
-            return Err(out_of_range(format!(
-                "k * d ({kd}) exceeds Metal u32 indexing"
-            )));
+            return Err(out_of_range(format!("k * d ({kd}) exceeds Metal u32 indexing")));
         }
         Ok(())
     }
@@ -303,15 +282,9 @@ mod imp {
         Bf16Scratch(Scratch<u16>),
     }
 
-    fn build_full_payload(
-        tensor: &Tensor,
-        view: &MatrixView<'_>,
-        budget: &Budget,
-    ) -> Result<MatrixPayload, OjasError> {
+    fn build_full_payload(tensor: &Tensor, view: &MatrixView<'_>, budget: &Budget) -> Result<MatrixPayload, OjasError> {
         match view.data() {
-            MatrixData::F32(_) | MatrixData::Bf16(_) => {
-                Ok(MatrixPayload::ZeroCopyTensor(tensor.clone()))
-            }
+            MatrixData::F32(_) | MatrixData::Bf16(_) => Ok(MatrixPayload::ZeroCopyTensor(tensor.clone())),
             MatrixData::Bf16Bytes(pairs) => {
                 let scratch = Scratch::<u16>::try_extend(pairs.len(), budget, |dst| {
                     for pair in pairs {
@@ -323,11 +296,7 @@ mod imp {
         }
     }
 
-    fn build_subset_payload(
-        view: &MatrixView<'_>,
-        keep: &[u32],
-        budget: &Budget,
-    ) -> Result<MatrixPayload, OjasError> {
+    fn build_subset_payload(view: &MatrixView<'_>, keep: &[u32], budget: &Budget) -> Result<MatrixPayload, OjasError> {
         let d = view.cols();
         let total = keep
             .len()
@@ -474,10 +443,7 @@ mod imp {
     /// Allocate a `Budget`-charged host buffer from `"ojas-cluster-metal"`, draining any
     /// `pending_cold_recycle` or cached `free_list` buffers first if `ON_EMEANS_WORKER`
     /// suppressed `MetalWorkerTrimHandler`.
-    fn alloc_on_worker<T>(
-        rt: &GpuRuntime,
-        mut f: impl FnMut() -> Result<T, OjasError>,
-    ) -> Result<T, OjasError> {
+    fn alloc_on_worker<T>(rt: &GpuRuntime, mut f: impl FnMut() -> Result<T, OjasError>) -> Result<T, OjasError> {
         match f() {
             Ok(val) => Ok(val),
             Err(OjasError::CapacityExceeded { .. }) if rt.pool_resident().total() > 0 => {
@@ -499,9 +465,7 @@ mod imp {
                 let res = match view.data() {
                     MatrixData::F32(s) => runner.upload_dataset_f32(s, rows),
                     MatrixData::Bf16(s) => runner.upload_dataset_bf16(s, rows),
-                    MatrixData::Bf16Bytes(_) => {
-                        Err("internal: MappedBf16 must use Bf16Scratch".to_string())
-                    }
+                    MatrixData::Bf16Bytes(_) => Err("internal: MappedBf16 must use Bf16Scratch".to_string()),
                 };
                 drop(view);
                 drop(tensor);
@@ -549,8 +513,7 @@ mod imp {
             seed: recipe.seed,
         };
 
-        let mut runner =
-            EmeansGpuRunner::new(rt, gpu_cfg, init_centroids.as_slice()).map_err(map_tessl_err)?;
+        let mut runner = EmeansGpuRunner::new(rt, gpu_cfg, init_centroids.as_slice()).map_err(map_tessl_err)?;
         drop(init_centroids);
 
         let ds = upload_payload_to_dataset(&runner, payload, recipe.effective_n as u32)?;
@@ -589,31 +552,15 @@ mod imp {
             let batch_updates = batches.len();
             let (ep_obj, revived_this_epoch, ep_counts) = if final_epoch && capture_assignments {
                 let (mut sampled_labels, sampled_charge) = alloc_on_worker(rt, || {
-                    charged_vec(
-                        recipe.effective_n,
-                        UNASSIGNED_LABEL,
-                        &budget,
-                        "sampled labels",
-                    )
+                    charged_vec(recipe.effective_n, UNASSIGNED_LABEL, &budget, "sampled labels")
                 })?;
                 let res = runner
-                    .run_resident_epoch(
-                        &ds,
-                        order.as_slice(),
-                        &batches,
-                        true,
-                        Some(&mut sampled_labels),
-                    )
+                    .run_resident_epoch(&ds, order.as_slice(), &batches, true, Some(&mut sampled_labels))
                     .map_err(map_tessl_err)?;
                 match subset.as_ref() {
                     Some(keep) => {
                         let (mut full, full_charge) = alloc_on_worker(rt, || {
-                            charged_vec(
-                                recipe.global_n,
-                                UNASSIGNED_LABEL,
-                                &budget,
-                                "closing labels",
-                            )
+                            charged_vec(recipe.global_n, UNASSIGNED_LABEL, &budget, "closing labels")
                         })?;
                         for (eff_idx, &global_row) in keep.as_slice().iter().enumerate() {
                             full[global_row as usize] = sampled_labels[eff_idx];
@@ -664,10 +611,7 @@ mod imp {
         })
     }
 
-    fn run_assign_on_worker(
-        rt: &Arc<GpuRuntime>,
-        job: AssignJob,
-    ) -> Result<(Vec<u32>, f64), OjasError> {
+    fn run_assign_on_worker(rt: &Arc<GpuRuntime>, job: AssignJob) -> Result<(Vec<u32>, f64), OjasError> {
         let AssignJob {
             payload,
             rows,
@@ -709,9 +653,7 @@ mod imp {
                         EmeansGpuBackend::Auto,
                         spherical,
                     ),
-                    MatrixData::Bf16Bytes(_) => {
-                        Err("internal: MappedBf16 must use Bf16Scratch".to_string())
-                    }
+                    MatrixData::Bf16Bytes(_) => Err("internal: MappedBf16 must use Bf16Scratch".to_string()),
                 };
                 drop(view);
                 drop(tensor);
@@ -769,35 +711,21 @@ mod imp {
             MatrixPayload::ZeroCopyTensor(tensor) => {
                 let view = MatrixView::open(&tensor, "emeans")?;
                 let out = match view.data() {
-                    MatrixData::F32(s) => {
-                        runner.accumulate_f32_chunk(s, chunk_rows, labels_buf.as_deref_mut())
-                    }
-                    MatrixData::Bf16(s) => {
-                        runner.accumulate_bf16_chunk(s, chunk_rows, labels_buf.as_deref_mut())
-                    }
-                    MatrixData::Bf16Bytes(_) => {
-                        Err("internal: MappedBf16 must use Bf16Scratch".to_string())
-                    }
+                    MatrixData::F32(s) => runner.accumulate_f32_chunk(s, chunk_rows, labels_buf.as_deref_mut()),
+                    MatrixData::Bf16(s) => runner.accumulate_bf16_chunk(s, chunk_rows, labels_buf.as_deref_mut()),
+                    MatrixData::Bf16Bytes(_) => Err("internal: MappedBf16 must use Bf16Scratch".to_string()),
                 };
                 drop(view);
                 drop(tensor);
                 out
             }
             MatrixPayload::F32Scratch(scratch) => {
-                let out = runner.accumulate_f32_chunk(
-                    scratch.as_slice(),
-                    chunk_rows,
-                    labels_buf.as_deref_mut(),
-                );
+                let out = runner.accumulate_f32_chunk(scratch.as_slice(), chunk_rows, labels_buf.as_deref_mut());
                 drop(scratch);
                 out
             }
             MatrixPayload::Bf16Scratch(scratch) => {
-                let out = runner.accumulate_bf16_chunk(
-                    scratch.as_slice(),
-                    chunk_rows,
-                    labels_buf.as_deref_mut(),
-                );
+                let out = runner.accumulate_bf16_chunk(scratch.as_slice(), chunk_rows, labels_buf.as_deref_mut());
                 drop(scratch);
                 out
             }
@@ -894,9 +822,7 @@ mod imp {
                         capture_labels,
                     } = *job;
                     let out = match sessions.get_mut(&id) {
-                        Some(runner) => {
-                            run_accumulate_on_worker(runner, payload, chunk_rows, capture_labels)
-                        }
+                        Some(runner) => run_accumulate_on_worker(runner, payload, chunk_rows, capture_labels),
                         None => Err(metal_backend_err(format!("unknown Metal session id {id}"))),
                     };
                     let _ = reply.send(out);
@@ -987,10 +913,7 @@ mod imp {
     }
 
     impl MetalWorkerInner {
-        fn send_sync<R>(
-            &self,
-            build: impl FnOnce(mpsc::SyncSender<R>) -> WorkerCmd,
-        ) -> Result<R, OjasError> {
+        fn send_sync<R>(&self, build: impl FnOnce(mpsc::SyncSender<R>) -> WorkerCmd) -> Result<R, OjasError> {
             self.send_with_wait(build, None)
         }
 
@@ -1002,9 +925,7 @@ mod imp {
             wait: Option<Duration>,
         ) -> Result<R, OjasError> {
             if on_emeans_worker() {
-                return Err(metal_backend_err(
-                    "ojas-cluster-metal worker re-entry refused",
-                ));
+                return Err(metal_backend_err("ojas-cluster-metal worker re-entry refused"));
             }
             let sender = {
                 let guard = self.tx.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1018,13 +939,13 @@ mod imp {
                 .send(build(reply_tx))
                 .map_err(|_| metal_backend_err("ojas-cluster-metal worker exited unexpectedly"))?;
             match wait {
-                None => reply_rx.recv().map_err(|_| {
-                    metal_backend_err("ojas-cluster-metal worker dropped reply channel")
-                }),
+                None => reply_rx
+                    .recv()
+                    .map_err(|_| metal_backend_err("ojas-cluster-metal worker dropped reply channel")),
                 Some(limit) => reply_rx.recv_timeout(limit).map_err(|err| match err {
-                    mpsc::RecvTimeoutError::Timeout => metal_backend_err(format!(
-                        "ojas-cluster-metal worker did not reply within {limit:?}"
-                    )),
+                    mpsc::RecvTimeoutError::Timeout => {
+                        metal_backend_err(format!("ojas-cluster-metal worker did not reply within {limit:?}"))
+                    }
                     mpsc::RecvTimeoutError::Disconnected => {
                         metal_backend_err("ojas-cluster-metal worker dropped reply channel")
                     }
@@ -1036,8 +957,7 @@ mod imp {
             if on_emeans_worker() {
                 return 0;
             }
-            self.send_sync(|reply| WorkerCmd::TrimPool { reply })
-                .unwrap_or(0)
+            self.send_sync(|reply| WorkerCmd::TrimPool { reply }).unwrap_or(0)
         }
 
         /// Trim for a [`BudgetTrimHandler`]: bounded by [`TRIM_HANDLER_WAIT`], `0` when the worker is
@@ -1046,29 +966,17 @@ mod imp {
             if on_emeans_worker() {
                 return 0;
             }
-            self.send_with_wait(
-                |reply| WorkerCmd::TrimPool { reply },
-                Some(TRIM_HANDLER_WAIT),
-            )
-            .unwrap_or(0)
+            self.send_with_wait(|reply| WorkerCmd::TrimPool { reply }, Some(TRIM_HANDLER_WAIT))
+                .unwrap_or(0)
         }
     }
 
     impl Drop for MetalWorkerInner {
         fn drop(&mut self) {
-            let tx = self
-                .tx
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take();
+            let tx = self.tx.lock().unwrap_or_else(PoisonError::into_inner).take();
             drop(tx);
             if !on_emeans_worker() {
-                if let Some(handle) = self
-                    .join
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .take()
-                {
+                if let Some(handle) = self.join.lock().unwrap_or_else(PoisonError::into_inner).take() {
                     let _ = handle.join();
                 }
             }
@@ -1115,9 +1023,7 @@ mod imp {
             let handle = std::thread::Builder::new()
                 .name("ojas-cluster-metal".to_string())
                 .spawn(move || worker_main(worker_budget, init_tx, cmd_rx))
-                .map_err(|err| {
-                    metal_backend_err(format!("spawning ojas-cluster-metal failed: {err}"))
-                })?;
+                .map_err(|err| metal_backend_err(format!("spawning ojas-cluster-metal failed: {err}")))?;
 
             match init_rx.recv() {
                 Ok(Ok(())) => {}
@@ -1129,9 +1035,7 @@ mod imp {
                 Err(_) => {
                     drop(cmd_tx);
                     let _ = handle.join();
-                    return Err(metal_backend_err(
-                        "ojas-cluster-metal exited during initialization",
-                    ));
+                    return Err(metal_backend_err("ojas-cluster-metal exited during initialization"));
                 }
             }
 
@@ -1167,12 +1071,7 @@ mod imp {
             check_metal_extents(recipe.effective_n, recipe.k, recipe.d)?;
 
             let subset = if recipe.effective_n < global_n {
-                Some(sample_subset_sorted(
-                    global_n,
-                    recipe.effective_n,
-                    recipe.seed,
-                    budget,
-                )?)
+                Some(sample_subset_sorted(global_n, recipe.effective_n, recipe.seed, budget)?)
             } else {
                 None
             };
@@ -1189,13 +1088,7 @@ mod imp {
                 recipe.seed,
                 budget,
             )?;
-            validate_centroids_for_metal(
-                init_c.as_slice(),
-                recipe.k,
-                recipe.d,
-                recipe.spherical,
-                self.precision,
-            )?;
+            validate_centroids_for_metal(init_c.as_slice(), recipe.k, recipe.d, recipe.spherical, self.precision)?;
 
             let payload = match subset_slice {
                 Some(keep) => build_subset_payload(&x_view, keep, budget)?,
@@ -1214,17 +1107,11 @@ mod imp {
                 budget: budget.clone(),
             });
 
-            let raw = self
-                .worker
-                .send_sync(|reply| WorkerCmd::Fit { job, reply })??;
+            let raw = self.worker.send_sync(|reply| WorkerCmd::Fit { job, reply })??;
 
             // Allocate output `Tensor` on the caller thread (`ON_EMEANS_WORKER == false`) so
             // `MetalWorkerTrimHandler` can evict cached GPU buffers if `budget` is tight.
-            let centroids = Tensor::from_f32(
-                &raw.closing_centroids,
-                &[raw.recipe.k, raw.recipe.d],
-                budget,
-            )?;
+            let centroids = Tensor::from_f32(&raw.closing_centroids, &[raw.recipe.k, raw.recipe.d], budget)?;
 
             Ok(EmeansFit {
                 centroids,
@@ -1264,16 +1151,11 @@ mod imp {
                 return Err(out_of_range("d must be >= 1"));
             }
             if c_view.cols() != d {
-                return Err(shape_err(format!(
-                    "centroids cols {} != x cols {d}",
-                    c_view.cols()
-                )));
+                return Err(shape_err(format!("centroids cols {} != x cols {d}", c_view.cols())));
             }
             check_metal_extents(n, k, d)?;
 
-            let kd = k
-                .checked_mul(d)
-                .ok_or_else(|| out_of_range("k * d overflows usize"))?;
+            let kd = k.checked_mul(d).ok_or_else(|| out_of_range("k * d overflows usize"))?;
             let mut c_f32 = Scratch::<f32>::try_alloc(kd, budget)?;
             c_view.copy_window_f32_checked(0, k, c_f32.as_mut_slice())?;
             drop(c_view);
@@ -1296,8 +1178,7 @@ mod imp {
                 spherical,
             });
 
-            self.worker
-                .send_sync(|reply| WorkerCmd::Assign { job, reply })?
+            self.worker.send_sync(|reply| WorkerCmd::Assign { job, reply })?
         }
     }
 
@@ -1395,12 +1276,7 @@ mod imp {
                 .send_sync(|reply| WorkerCmd::AccumulateSession { job, reply })?
         }
 
-        pub(crate) fn update(
-            &mut self,
-            alpha: f32,
-            step: u64,
-            check_revive: bool,
-        ) -> Result<usize, OjasError> {
+        pub(crate) fn update(&mut self, alpha: f32, step: u64, check_revive: bool) -> Result<usize, OjasError> {
             let id = self.id;
             self.worker.send_sync(|reply| WorkerCmd::UpdateSession {
                 id,
@@ -1411,10 +1287,7 @@ mod imp {
             })?
         }
 
-        pub(crate) fn end_epoch(
-            &mut self,
-            next_final_epoch: Option<bool>,
-        ) -> Result<(f64, Vec<u64>), OjasError> {
+        pub(crate) fn end_epoch(&mut self, next_final_epoch: Option<bool>) -> Result<(f64, Vec<u64>), OjasError> {
             let id = self.id;
             self.worker.send_sync(|reply| WorkerCmd::EndEpochSession {
                 id,
@@ -1423,12 +1296,7 @@ mod imp {
             })?
         }
 
-        pub(crate) fn current_centroids(
-            &self,
-            k: usize,
-            d: usize,
-            spherical: bool,
-        ) -> Result<Vec<f32>, OjasError> {
+        pub(crate) fn current_centroids(&self, k: usize, d: usize, spherical: bool) -> Result<Vec<f32>, OjasError> {
             let id = self.id;
             let raw = self
                 .worker
@@ -1438,10 +1306,7 @@ mod imp {
             }
             let mut unit = vec![0.0_f32; k * d];
             for j in 0..k {
-                prescaled_unit_normalize_f32(
-                    &raw[j * d..(j + 1) * d],
-                    &mut unit[j * d..(j + 1) * d],
-                );
+                prescaled_unit_normalize_f32(&raw[j * d..(j + 1) * d], &mut unit[j * d..(j + 1) * d]);
             }
             Ok(unit)
         }
@@ -1460,9 +1325,7 @@ mod imp {
                 self.closed = true;
                 let id = self.id;
                 if !on_emeans_worker() {
-                    let _ = self
-                        .worker
-                        .send_sync(|reply| WorkerCmd::DropSession { id, reply });
+                    let _ = self.worker.send_sync(|reply| WorkerCmd::DropSession { id, reply });
                 }
             }
         }
@@ -1486,9 +1349,7 @@ mod imp {
         pub(crate) fn new(_precision: MetalPrecision, _budget: &Budget) -> Result<Self, OjasError> {
             Err(OjasError::Unsupported {
                 op: "emeans",
-                detail:
-                    "ClusterDevice::Metal requires macOS with the `metal` Cargo feature enabled"
-                        .to_string(),
+                detail: "ClusterDevice::Metal requires macOS with the `metal` Cargo feature enabled".to_string(),
             })
         }
 
@@ -1540,28 +1401,15 @@ mod imp {
             match *self {}
         }
 
-        pub(crate) fn update(
-            &mut self,
-            _alpha: f32,
-            _step: u64,
-            _check_revive: bool,
-        ) -> Result<usize, OjasError> {
+        pub(crate) fn update(&mut self, _alpha: f32, _step: u64, _check_revive: bool) -> Result<usize, OjasError> {
             match *self {}
         }
 
-        pub(crate) fn end_epoch(
-            &mut self,
-            _next_final_epoch: Option<bool>,
-        ) -> Result<(f64, Vec<u64>), OjasError> {
+        pub(crate) fn end_epoch(&mut self, _next_final_epoch: Option<bool>) -> Result<(f64, Vec<u64>), OjasError> {
             match *self {}
         }
 
-        pub(crate) fn current_centroids(
-            &self,
-            _k: usize,
-            _d: usize,
-            _spherical: bool,
-        ) -> Result<Vec<f32>, OjasError> {
+        pub(crate) fn current_centroids(&self, _k: usize, _d: usize, _spherical: bool) -> Result<Vec<f32>, OjasError> {
             match *self {}
         }
 

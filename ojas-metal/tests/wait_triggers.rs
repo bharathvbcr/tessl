@@ -101,10 +101,7 @@ fn a_small_upload_while_work_is_recorded_rides_inline_and_does_not_wait() {
     assert_eq!(ok("f32", twice.to_f32_vec()), vec![3.0, -6.5, 0.0, 14.0]);
     // Bit for bit, a NaN included: an upload is data, not a fault.
     let got = ok("download", m.download(&f));
-    let got_bits: Vec<u32> = ok("f32", got.to_f32_vec())
-        .iter()
-        .map(|v| v.to_bits())
-        .collect();
+    let got_bits: Vec<u32> = ok("f32", got.to_f32_vec()).iter().map(|v| v.to_bits()).collect();
     let want_bits: Vec<u32> = floats.iter().map(|v| v.to_bits()).collect();
     assert_eq!(got_bits, want_bits);
     let got_ids = ok("download", m.download(&u));
@@ -174,10 +171,7 @@ fn a_large_id_upload_while_work_is_recorded_does_not_wait() {
     let c2 = settled(&small);
     let _pending = ok("silu", small.silu_forward(&xs));
     let r = small.upload(&host_u32(&want, &[want.len()]));
-    assert!(
-        matches!(r, Err(OjasError::CapacityExceeded { .. })),
-        "{r:?}"
-    );
+    assert!(matches!(r, Err(OjasError::CapacityExceeded { .. })), "{r:?}");
     assert_eq!(small.wait_counts().since(&c2), WaitCounts::default());
 }
 

@@ -26,9 +26,7 @@ fn unit24_f32(s: u64) -> f32 {
 /// `n` values in `[-amp, amp)`, as `(-1 + 2u) * amp`.
 pub fn vals(seed: u64, n: usize, amp: f32) -> Vec<f32> {
     let mut next = stream(seed);
-    (0..n)
-        .map(|_| (-1.0 + 2.0 * unit24_f32(next())) * amp)
-        .collect()
+    (0..n).map(|_| (-1.0 + 2.0 * unit24_f32(next())) * amp).collect()
 }
 
 /// `n` values in `[-1, 1)`, as `-1 + 2u`.
@@ -40,9 +38,7 @@ pub fn vals_unit(seed: u64, n: usize) -> Vec<f32> {
 /// `n` values in `[lo, hi)`, as `lo + (hi - lo) * u`.
 pub fn vals_range(seed: u64, n: usize, lo: f32, hi: f32) -> Vec<f32> {
     let mut next = stream(seed);
-    (0..n)
-        .map(|_| lo + (hi - lo) * unit24_f32(next()))
-        .collect()
+    (0..n).map(|_| lo + (hi - lo) * unit24_f32(next())).collect()
 }
 
 /// `n` `f64` values in `[-amp, amp)` from 24-bit steps, as `(2u - 1) * amp`.

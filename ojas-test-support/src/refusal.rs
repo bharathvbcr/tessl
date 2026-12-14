@@ -17,11 +17,7 @@ use std::fmt::Debug;
 ///
 /// # Panics
 /// If `result` is `Ok`, or `matches` rejects the error.
-pub fn expect_refusal<T: Debug, E: Debug>(
-    what: &str,
-    result: Result<T, E>,
-    matches: impl FnOnce(&E) -> bool,
-) -> E {
+pub fn expect_refusal<T: Debug, E: Debug>(what: &str, result: Result<T, E>, matches: impl FnOnce(&E) -> bool) -> E {
     match result {
         Ok(value) => panic!("{what}: expected a refusal, got Ok({value:?})"),
         Err(err) if matches(&err) => err,
@@ -88,23 +84,14 @@ mod tests {
     #[test]
     #[should_panic(expected = "wrong: expected a refusal, got Ok(5)")]
     fn a_success_is_not_a_refusal() {
-        let _ = refuses_and_leaves_live_unchanged(
-            "wrong",
-            || 0u64,
-            || Ok::<_, Error>(5),
-            is_shape("linear"),
-        );
+        let _ = refuses_and_leaves_live_unchanged("wrong", || 0u64, || Ok::<_, Error>(5), is_shape("linear"));
     }
 
     #[test]
     #[should_panic(expected = "variant: refused with the wrong error: Capacity")]
     fn another_variant_is_not_accepted() {
-        let _ = refuses_and_leaves_live_unchanged(
-            "variant",
-            || 0u64,
-            || Err::<(), _>(Error::Capacity),
-            is_shape("linear"),
-        );
+        let _ =
+            refuses_and_leaves_live_unchanged("variant", || 0u64, || Err::<(), _>(Error::Capacity), is_shape("linear"));
     }
 
     #[test]

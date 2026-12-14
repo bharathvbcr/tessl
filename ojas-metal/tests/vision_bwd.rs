@@ -29,10 +29,7 @@ fn is_shape_refusal<T: std::fmt::Debug>(r: Result<T, OjasError>, op: &str) {
 }
 
 fn max_abs(t: &Tensor) -> f32 {
-    t.to_f32_vec()
-        .unwrap()
-        .iter()
-        .fold(0.0, |a, b| a.max(b.abs()))
+    t.to_f32_vec().unwrap().iter().fold(0.0, |a, b| a.max(b.abs()))
 }
 
 /// The most outputs that read one input on an axis.
@@ -54,11 +51,7 @@ fn relu_backward_is_bit_identical_and_runs_its_kernel() {
         let before = m.kernel_dispatches("ojas_relu_bwd");
         let got = ok("metal", m.relu_backward(&up(&m, &x), &up(&m, &g)));
         ok("sync", m.sync());
-        assert_eq!(
-            m.kernel_dispatches("ojas_relu_bwd"),
-            before + 1,
-            "kernel ran once"
-        );
+        assert_eq!(m.kernel_dispatches("ojas_relu_bwd"), before + 1, "kernel ran once");
         same_bits(&format!("relu_backward {shape:?}"), &got, &want);
     }
     // Zeros, negative zero and tiny values sit on the select's boundary.
@@ -123,18 +116,11 @@ fn slice_backward_is_bit_identical_along_every_axis() {
             let g = rand(&g_shape, 30 + axis as u64, 1.0);
             let want = ok("cpu", c.slice_backward(&g, &in_shape, axis, start));
             let before = m.kernel_dispatches("ojas_slice_bwd");
-            let got = ok(
-                "metal",
-                m.slice_backward(&up(&m, &g), &in_shape, axis, start),
-            );
+            let got = ok("metal", m.slice_backward(&up(&m, &g), &in_shape, axis, start));
             ok("sync", m.sync());
             assert_eq!(m.kernel_dispatches("ojas_slice_bwd"), before + 1);
             assert_eq!(got.shape(), in_shape.as_slice());
-            same_bits(
-                &format!("slice_backward axis {axis} {start}+{len}"),
-                &got,
-                &want,
-            );
+            same_bits(&format!("slice_backward axis {axis} {start}+{len}"), &got, &want);
         }
     }
     // The forward and the backward agree: slicing the scattered gradient back
@@ -170,21 +156,11 @@ fn bilinear_backward_matches_the_cpu_within_the_derived_bound() {
                 m.interpolate_bilinear_backward(&up(&m, &x), &up(&m, &dy), align),
             );
             ok("sync", m.sync());
-            assert_eq!(
-                m.kernel_dispatches("ojas_bilinear_bwd"),
-                before + 1,
-                "{what}"
-            );
+            assert_eq!(m.kernel_dispatches("ojas_bilinear_bwd"), before + 1, "{what}");
             assert_eq!(got.shape(), shape.as_slice(), "{what}");
             let t = (axis_taps(shape[2], out_size[0]) * axis_taps(shape[3], out_size[1])) as f32;
             let bound = (t + 2.0) * t * f32::EPSILON * max_abs(&dy);
-            same_tensor(
-                &format!("bilinear_backward {what}"),
-                &got,
-                &want,
-                bound,
-                0.0,
-            );
+            same_tensor(&format!("bilinear_backward {what}"), &got, &want, bound, 0.0);
         }
     }
 }
@@ -240,11 +216,7 @@ fn a_tiny_budget_refuses_the_bilinear_tables_with_a_capacity_error_and_leaks_not
         other => panic!("expected CapacityExceeded, got {other:?}"),
     }
     ok("sync", m.sync());
-    assert_eq!(
-        m.budget().live_bytes().unwrap(),
-        live,
-        "a refused call leaked"
-    );
+    assert_eq!(m.budget().live_bytes().unwrap(), live, "a refused call leaked");
 }
 
 #[test]
@@ -253,26 +225,11 @@ fn each_backward_reports_a_non_finite_operand_at_the_next_sync() {
     for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
         let clean = up(&m, &host(&[0.5, 0.25, 0.75, 1.0, 2.0, 3.0], &[2, 3]));
         let poisoned = up(&m, &host(&[0.5, bad, 0.25, 1.0, 2.0, 3.0], &[2, 3]));
-        deferred(
-            &m,
-            "relu x",
-            m.relu_backward(&poisoned, &clean),
-            "relu_backward",
-        );
-        deferred(
-            &m,
-            "relu g",
-            m.relu_backward(&clean, &poisoned),
-            "relu_backward",
-        );
+        deferred(&m, "relu x", m.relu_backward(&poisoned, &clean), "relu_backward");
+        deferred(&m, "relu g", m.relu_backward(&clean, &poisoned), "relu_backward");
         // A poisoned input under a negative value is still refused, as on the CPU.
         let neg = up(&m, &host(&[-1.0, bad, -2.0, -3.0, -4.0, -5.0], &[2, 3]));
-        deferred(
-            &m,
-            "relu x negative",
-            m.relu_backward(&neg, &clean),
-            "relu_backward",
-        );
+        deferred(&m, "relu x negative", m.relu_backward(&neg, &clean), "relu_backward");
         let g = up(&m, &host(&[1.0, bad, 1.0, 1.0], &[2, 2]));
         deferred(
             &m,
@@ -305,10 +262,7 @@ fn each_backward_reports_a_non_finite_operand_at_the_next_sync() {
 fn the_backwards_refuse_what_the_validators_refuse() {
     let m = metal();
     let x = up(&m, &rand(&[2, 3], 1, 1.0));
-    is_shape_refusal(
-        m.relu_backward(&x, &up(&m, &rand(&[3, 2], 2, 1.0))),
-        "relu_backward",
-    );
+    is_shape_refusal(m.relu_backward(&x, &up(&m, &rand(&[3, 2], 2, 1.0))), "relu_backward");
     let g = up(&m, &rand(&[2, 2], 3, 1.0));
     is_shape_refusal(m.slice_backward(&g, &[2, 3], 2, 0), "slice_backward");
     is_shape_refusal(m.slice_backward(&g, &[3, 3], 1, 0), "slice_backward");
@@ -324,8 +278,7 @@ fn the_backwards_refuse_what_the_validators_refuse() {
     // A host tensor is a placement error, not a silent upload.
     match m.relu_backward(&rand(&[2, 3], 7, 1.0), &x) {
         Err(OjasError::Placement {
-            op: "relu_backward",
-            ..
+            op: "relu_backward", ..
         }) => {}
         other => panic!("expected Placement, got {other:?}"),
     }
@@ -345,10 +298,7 @@ fn none_of_the_backwards_reads_back_to_the_host() {
     ok("relu", m.relu_backward(&x, &g));
     ok("slice", m.slice_backward(&gs, &[8, 65, 192], 1, 5));
     for align in [false, true] {
-        ok(
-            "bilinear",
-            m.interpolate_bilinear_backward(&img, &dy, align),
-        );
+        ok("bilinear", m.interpolate_bilinear_backward(&img, &dy, align));
     }
     ok("sync", m.sync());
     assert_eq!(

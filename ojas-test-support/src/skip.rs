@@ -119,16 +119,12 @@ pub fn open_or_skip_with<T, E: Debug>(
         sink(line(Some(gpu), what, &reason));
         None
     } else {
-        panic!(
-            "{what} did not open ({reason}); set {ALLOW_NO_GPU}=1 to skip on a machine without this device"
-        );
+        panic!("{what} did not open ({reason}); set {ALLOW_NO_GPU}=1 to skip on a machine without this device");
     }
 }
 
 /// Opens a device or skips: `Some` on success, a counted skip line and `None` when the
 /// open failed and `OJAS_ALLOW_NO_GPU=1`, a panic otherwise.
 pub fn open_or_skip<T, E: Debug>(gpu: Gpu, what: &str, opened: Result<T, E>) -> Option<T> {
-    open_or_skip_with(gpu, what, opened, allow_no_gpu(), forced(gpu), &mut |l| {
-        emit(&l)
-    })
+    open_or_skip_with(gpu, what, opened, allow_no_gpu(), forced(gpu), &mut |l| emit(&l))
 }

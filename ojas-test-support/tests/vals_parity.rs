@@ -106,14 +106,8 @@ const SEEDS: [u64; 5] = [0, 1, 7, 1337, u64::MAX];
 fn the_f32_generators_match_the_copies_they_replaced() {
     for seed in SEEDS {
         for amp in [1.0f32, 0.5, 3.0] {
-            assert_eq!(
-                bits32(&vals(seed, 257, amp)),
-                bits32(&old_amp(seed, 257, amp))
-            );
-            assert_eq!(
-                bits32(&vals(seed, 257, amp)),
-                bits32(&old_amp_flipped(seed, 257, amp))
-            );
+            assert_eq!(bits32(&vals(seed, 257, amp)), bits32(&old_amp(seed, 257, amp)));
+            assert_eq!(bits32(&vals(seed, 257, amp)), bits32(&old_amp_flipped(seed, 257, amp)));
         }
         assert_eq!(bits32(&vals_unit(seed, 257)), bits32(&old_unit(seed, 257)));
         for (lo, hi) in [(-1.0f32, 1.0f32), (0.5, 1.5), (-2.0, 2.0)] {
@@ -128,10 +122,7 @@ fn the_f32_generators_match_the_copies_they_replaced() {
 #[test]
 fn the_f64_generators_match_the_copies_they_replaced() {
     for seed in SEEDS {
-        assert_eq!(
-            bits64(&vals_f64(seed, 257, 1.5)),
-            bits64(&old_f64(seed, 257, 1.5))
-        );
+        assert_eq!(bits64(&vals_f64(seed, 257, 1.5)), bits64(&old_f64(seed, 257, 1.5)));
         for (lo, hi) in [(-1.0f64, 1.0f64), (0.5, 1.5), (-3.0, 3.0)] {
             assert_eq!(
                 bits64(&vals_range_f64(seed, 257, lo, hi)),
@@ -151,11 +142,7 @@ fn the_f64_generators_match_the_copies_they_replaced() {
 fn an_amplitude_is_not_a_range_and_the_two_stay_separate() {
     let amp = vals(3, 4096, 0.3);
     let range = vals_range(3, 4096, -0.3, 0.3);
-    assert_ne!(
-        bits32(&amp),
-        bits32(&range),
-        "the roundings differ somewhere"
-    );
+    assert_ne!(bits32(&amp), bits32(&range), "the roundings differ somewhere");
 }
 
 #[test]

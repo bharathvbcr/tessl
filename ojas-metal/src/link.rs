@@ -17,8 +17,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{mpsc, Arc};
 
 use ojas_core::{
-    cached_attention_partial_elems, window_start, BackendId, CeChunk, CeGrads, OjasError,
-    MAX_PERMUTE_RANK,
+    cached_attention_partial_elems, window_start, BackendId, CeChunk, CeGrads, OjasError, MAX_PERMUTE_RANK,
 };
 
 pub(crate) type Res<T> = Result<T, OjasError>;
@@ -117,10 +116,7 @@ pub(crate) struct Waits {
 impl Waits {
     /// One dispatch of kernel `name` was encoded.
     pub(crate) fn note_kernel(&self, name: &str) {
-        let mut kernels = self
-            .kernels
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut kernels = self.kernels.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         match kernels.get_mut(name) {
             Some(n) => *n += 1,
             None => {
@@ -167,8 +163,7 @@ impl Waits {
     /// The host kept a copy of `bytes` of `U32` upload values.
     pub(crate) fn note_id_snapshot(&self, bytes: usize) {
         self.id_snapshots.fetch_add(1, Ordering::Relaxed);
-        self.id_snapshot_bytes
-            .fetch_add(bytes as u64, Ordering::Relaxed);
+        self.id_snapshot_bytes.fetch_add(bytes as u64, Ordering::Relaxed);
     }
 
     pub(crate) fn upload_snapshot(&self) -> UploadCounts {
@@ -238,10 +233,7 @@ impl UploadCounts {
     /// [`Self::sourced`]. `id_snapshots` is not included.
     pub fn copied(&self) -> (u64, u64) {
         let routes = [self.inline, self.mapped_write, self.fresh_ids];
-        (
-            routes.iter().map(|r| r.0).sum(),
-            routes.iter().map(|r| r.1).sum(),
-        )
+        (routes.iter().map(|r| r.0).sum(), routes.iter().map(|r| r.1).sum())
     }
 
     /// The counts accumulated since `earlier` (a snapshot from the same
@@ -484,11 +476,7 @@ impl EmbedRows {
             pos[*at as usize] = i as u32;
             *at += 1;
         }
-        Self {
-            counts,
-            starts,
-            pos,
-        }
+        Self { counts, starts, pos }
     }
 }
 
@@ -1832,9 +1820,7 @@ pub(crate) fn check_overlap_dispatches(dispatches: usize) -> Res<()> {
     if dispatches == 0 {
         return Err(OjasError::OutOfRange {
             op: "set_overlap_dispatches",
-            detail:
-                "zero dispatches between unwaited commits is meaningless: give a positive count"
-                    .into(),
+            detail: "zero dispatches between unwaited commits is meaningless: give a positive count".into(),
         });
     }
     Ok(())

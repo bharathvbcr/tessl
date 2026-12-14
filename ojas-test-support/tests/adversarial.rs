@@ -229,10 +229,7 @@ fn f64_max_overflowed_error_fails_assert_close_when_tolerance_is_finite() {
 #[test]
 fn normalized_err_of_an_overflowed_error_is_not_nan() {
     let r = normalized_err("ovf_n", &[f64::MAX], &[-f64::MAX], 0.0);
-    assert!(
-        !r.is_nan() && r > 1.0,
-        "overflow must read as a huge error, got {r}"
-    );
+    assert!(!r.is_nan() && r > 1.0, "overflow must read as a huge error, got {r}");
 }
 
 // ---- suspected breaks: these assert the CORRECT verdict and are expected to fail ----
@@ -271,13 +268,7 @@ fn break_assert_close_must_not_accept_wrong_output_under_a_nan_rtol() {
 #[test]
 #[should_panic]
 fn break_assert_close_must_not_accept_wrong_output_when_inf_rtol_meets_a_zero_want() {
-    assert_close(
-        "break_inf_rtol",
-        &[1000.0f32, 1.0],
-        &[0.0f32, 1.0],
-        0.0,
-        f64::INFINITY,
-    );
+    assert_close("break_inf_rtol", &[1000.0f32, 1.0], &[0.0f32, 1.0], 0.0, f64::INFINITY);
 }
 
 /// A NaN floor is silently ignored by f64::max, so the caller's floor never applies.
@@ -316,10 +307,7 @@ fn a_reference_of_zeros_with_a_single_negative_zero_is_refused_as_all_zero() {
 fn a_zero_reference_entry_accepts_all_negative_zero_and_reports_absolute_error() {
     let c = compare_zero_reference(&[0.5f32], &[-0.0f32]).unwrap();
     assert_eq!((c.worst_index, c.max_abs_err, c.ref_peak), (0, 0.5, 0.0));
-    assert_eq!(
-        normalized_err_zero_reference("nz0", &[0.5f32], &[-0.0f32]),
-        0.5
-    );
+    assert_eq!(normalized_err_zero_reference("nz0", &[0.5f32], &[-0.0f32]), 0.5);
 }
 
 #[test]
@@ -397,10 +385,7 @@ fn one_empty_side_is_a_length_refusal_not_an_empty_pass() {
 #[test]
 fn both_empty_is_refused_by_every_entry_including_zero_reference() {
     assert_eq!(compare::<f32, f32>(&[], &[]), Err(Refusal::Empty));
-    assert_eq!(
-        compare_zero_reference::<f32, f32>(&[], &[]),
-        Err(Refusal::Empty)
-    );
+    assert_eq!(compare_zero_reference::<f32, f32>(&[], &[]), Err(Refusal::Empty));
 }
 
 #[test]
@@ -408,22 +393,13 @@ fn a_length_mismatch_wins_over_a_nan_that_a_truncating_zip_would_skip() {
     // zip would stop at the shorter slice and never see the NaN at index 5.
     let mut got = [1.0f32; 10];
     got[5] = f32::NAN;
-    assert_eq!(
-        compare(&got, &[1.0f32; 3]),
-        Err(Refusal::Length { got: 10, want: 3 })
-    );
+    assert_eq!(compare(&got, &[1.0f32; 3]), Err(Refusal::Length { got: 10, want: 3 }));
 }
 
 #[test]
 #[should_panic(expected = "len: length: got 4 values, reference has 3")]
 fn assert_close_panics_on_a_length_mismatch_even_when_the_prefix_matches() {
-    assert_close(
-        "len",
-        &[1.0f32, 2.0, 3.0, 99.0],
-        &[1.0f32, 2.0, 3.0],
-        0.0,
-        0.0,
-    );
+    assert_close("len", &[1.0f32, 2.0, 3.0, 99.0], &[1.0f32, 2.0, 3.0], 0.0, 0.0);
 }
 
 #[test]
@@ -487,13 +463,7 @@ fn f32_got_against_f64_want_just_under_the_widened_boundary_fails() {
     let diff = (got as f64 - want).abs();
     // One f64 ulp below the true difference must be refused; f32 rounding of
     // the tolerance or the difference would wrongly accept it.
-    assert_close(
-        "bound_below",
-        &[got],
-        &[want],
-        f64::from_bits(diff.to_bits() - 1),
-        0.0,
-    );
+    assert_close("bound_below", &[got], &[want], f64::from_bits(diff.to_bits() - 1), 0.0);
 }
 
 #[test]
@@ -519,13 +489,7 @@ fn rtol_just_below_the_widened_difference_fails() {
     let got = 1.0000001f32;
     let want = 1.0f32;
     let diff = got as f64 - want as f64;
-    assert_close(
-        "rtol_below",
-        &[got],
-        &[want],
-        0.0,
-        f64::from_bits(diff.to_bits() - 1),
-    );
+    assert_close("rtol_below", &[got], &[want], 0.0, f64::from_bits(diff.to_bits() - 1));
 }
 
 #[test]
@@ -540,12 +504,7 @@ fn assert_normwise_boundary_equality_passes_and_just_below_fails() {
 fn assert_normwise_just_below_the_boundary_fails() {
     let got = [1.5f32, 4.0];
     let want = [1.0f32, 4.0];
-    assert_normwise(
-        "nw_below",
-        &got,
-        &want,
-        f64::from_bits((0.5f64 / 4.0).to_bits() - 1),
-    );
+    assert_normwise("nw_below", &got, &want, f64::from_bits((0.5f64 / 4.0).to_bits() - 1));
 }
 
 #[test]
@@ -601,11 +560,7 @@ fn expect_refusal_panics_on_the_wrong_variant() {
 #[test]
 #[should_panic(expected = "wrongop: refused with the wrong error: Shape(\"conv\")")]
 fn expect_refusal_panics_on_the_right_variant_with_the_wrong_op() {
-    let _ = expect_refusal(
-        "wrongop",
-        Err::<(), _>(E::Shape("conv")),
-        is_shape("linear"),
-    );
+    let _ = expect_refusal("wrongop", Err::<(), _>(E::Shape("conv")), is_shape("linear"));
 }
 
 #[test]
@@ -690,12 +645,7 @@ fn an_ok_call_panics_as_not_a_refusal_before_live_is_compared() {
 #[test]
 #[should_panic(expected = "wrong_clean: refused with the wrong error: Capacity")]
 fn the_wrong_variant_panics_even_when_live_is_unchanged() {
-    let _ = refuses_and_leaves_live_unchanged(
-        "wrong_clean",
-        || 0u64,
-        || Err::<(), _>(E::Capacity),
-        is_shape("linear"),
-    );
+    let _ = refuses_and_leaves_live_unchanged("wrong_clean", || 0u64, || Err::<(), _>(E::Capacity), is_shape("linear"));
 }
 
 #[test]
@@ -745,12 +695,7 @@ fn a_live_closure_that_panics_only_on_the_second_read_propagates_and_never_passe
 #[test]
 #[should_panic(expected = "call exploded")]
 fn a_call_that_panics_is_not_swallowed_into_a_pass() {
-    let _ = refuses_and_leaves_live_unchanged::<(), E, u64>(
-        "call_panic",
-        || 0,
-        || panic!("call exploded"),
-        |_| true,
-    );
+    let _ = refuses_and_leaves_live_unchanged::<(), E, u64>("call_panic", || 0, || panic!("call exploded"), |_| true);
 }
 
 #[test]

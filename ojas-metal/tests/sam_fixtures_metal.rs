@@ -20,10 +20,9 @@
 use ojas_core::Budget;
 use ojas_metal::MetalBackend;
 use ojas_oracle::sam_fixtures::{
-    attention, axial_tables, conv2d_rows, conv_transpose2d_rows, gelu, group_norm,
-    group_norm_header, layer_norm_affine_recovered, layer_norm_rows, linear_bias_rows,
-    rope_interleaved, skipped_ops, weighted_ops, Fixture, OpReport, ENV_FIXTURES,
-    ENV_GROUPNORM_FIXTURES, ENV_WEIGHTS, VIT_LN_EPS,
+    attention, axial_tables, conv2d_rows, conv_transpose2d_rows, gelu, group_norm, group_norm_header,
+    layer_norm_affine_recovered, layer_norm_rows, linear_bias_rows, rope_interleaved, skipped_ops, weighted_ops,
+    Fixture, OpReport, ENV_FIXTURES, ENV_GROUPNORM_FIXTURES, ENV_WEIGHTS, VIT_LN_EPS,
 };
 
 fn fixture() -> Fixture<'static> {
@@ -41,8 +40,7 @@ fn weights() -> Fixture<'static> {
 /// 8 GiB. The largest call is the neck's 3x3 convolution at 288x288, whose
 /// im2col matrix is 764 MB beside its 85 MB input and output.
 fn metal() -> MetalBackend {
-    MetalBackend::new(Budget::new(1 << 33))
-        .unwrap_or_else(|e| panic!("Metal device unavailable: {e:?}"))
+    MetalBackend::new(Budget::new(1 << 33)).unwrap_or_else(|e| panic!("Metal device unavailable: {e:?}"))
 }
 
 fn show(rows: &[OpReport]) {
@@ -65,14 +63,7 @@ fn rope_tables_match_the_recorded_freqs_cis() {
     show(&[
         axial_tables(&be, &fx, "trunk.blocks.0", [24, 24], 1.0).unwrap(),
         // 24/72 as python computes it (a double), rounded once to f32.
-        axial_tables(
-            &be,
-            &fx,
-            "trunk.blocks.7",
-            [72, 72],
-            (24.0f64 / 72.0) as f32,
-        )
-        .unwrap(),
+        axial_tables(&be, &fx, "trunk.blocks.7", [72, 72], (24.0f64 / 72.0) as f32).unwrap(),
     ]);
 }
 
@@ -94,20 +85,8 @@ fn rope_interleaved_matches_torch() {
 fn gelu_erf_matches_torch() {
     let (fx, be) = (fixture(), metal());
     show(&[
-        gelu(
-            &be,
-            &fx,
-            "trunk.blocks.0.mlp.fc1.out",
-            "trunk.blocks.0.mlp.gelu.out",
-        )
-        .unwrap(),
-        gelu(
-            &be,
-            &fx,
-            "trunk.blocks.7.mlp.fc1.out",
-            "trunk.blocks.7.mlp.gelu.out",
-        )
-        .unwrap(),
+        gelu(&be, &fx, "trunk.blocks.0.mlp.fc1.out", "trunk.blocks.0.mlp.gelu.out").unwrap(),
+        gelu(&be, &fx, "trunk.blocks.7.mlp.fc1.out", "trunk.blocks.7.mlp.gelu.out").unwrap(),
         gelu(&be, &fx, "neck.convs.0.gelu.in", "neck.convs.0.gelu").unwrap(),
     ]);
 }
@@ -133,14 +112,8 @@ fn global_attention_matches_torch() {
 #[ignore = "needs OJAS_SAM_FIXTURES (SpikeTrack fixtures)"]
 fn layer_norm_rows_match_torch_with_the_affine_part_recovered() {
     let (fx, be) = (fixture(), metal());
-    let mut rows = vec![layer_norm_affine_recovered(
-        &be,
-        &fx,
-        "trunk.ln_pre.out.in",
-        "trunk.ln_pre.out",
-        VIT_LN_EPS,
-    )
-    .unwrap()];
+    let mut rows =
+        vec![layer_norm_affine_recovered(&be, &fx, "trunk.ln_pre.out.in", "trunk.ln_pre.out", VIT_LN_EPS).unwrap()];
     for block in ["trunk.blocks.0", "trunk.blocks.7"] {
         for norm in ["norm1", "norm2"] {
             rows.push(
@@ -167,9 +140,7 @@ fn the_ops_the_fixture_cannot_check_are_recorded() {
         !skipped.is_empty(),
         "the fixture now holds weights: add the weight-bearing ops"
     );
-    let Some(w) =
-        Fixture::from_env_var(ENV_WEIGHTS).unwrap_or_else(|e| panic!("{ENV_WEIGHTS}: {e}"))
-    else {
+    let Some(w) = Fixture::from_env_var(ENV_WEIGHTS).unwrap_or_else(|e| panic!("{ENV_WEIGHTS}: {e}")) else {
         for s in &skipped {
             println!("SKIPPED {}: {} ({})", s.op, s.tensors, s.reason);
         }
@@ -182,17 +153,10 @@ fn the_ops_the_fixture_cannot_check_are_recorded() {
                 "WEIGHTS PRESENT {}: {} (from {ENV_WEIGHTS}); compared by the test {}, not by this one",
                 c.op, c.tensors, c.compared_by
             ),
-            None => panic!(
-                "SKIPPED {}: {}: the weights file does not cover it",
-                s.op, s.tensors
-            ),
+            None => panic!("SKIPPED {}: {}: the weights file does not cover it", s.op, s.tensors),
         }
     }
-    assert_eq!(
-        checked.len(),
-        skipped.len(),
-        "an op checked but never skipped"
-    );
+    assert_eq!(checked.len(), skipped.len(), "an op checked but never skipped");
 }
 
 #[test]

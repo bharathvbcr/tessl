@@ -76,8 +76,12 @@ if printf '%s\n' "$diff_text" | awk '
   breaking_reasons+=("go directive in go.mod")
 fi
 
-if printf '%s\n' "$diff_text" | grep -Eq '^[+-].*\bTESSL_ABI_VERSION\b'; then
-  breaking_reasons+=("TESSL_ABI_VERSION")
+if printf '%s\n' "$diff_text" | awk '
+  /^diff --git / { in_capi = ($0 ~ /src\/capi\.rs$/); next }
+  in_capi && /^[+-][[:space:]]*pub[[:space:]]+const[[:space:]]+TESSL_ABI_VERSION[[:space:]]*:/ { found = 1 }
+  END { exit(found ? 0 : 1) }
+'; then
+  breaking_reasons+=("TESSL_ABI_VERSION in src/capi.rs")
 fi
 
 if [[ ${#breaking_reasons[@]} -gt 0 && "$has_breaking" -eq 0 ]]; then

@@ -399,8 +399,8 @@ impl SharedBuf {
 
     /// Wrap an existing pooled `StorageModeShared` [`GpuBuffer`] as a [`SharedBuf`].
     ///
-    /// If the underlying pooled buffer does not yet carry a [`BufferFence`], one is
-    /// installed and stamped with the runtime's [`GpuRuntime::pending_commit_value`]
+    /// If the underlying pooled buffer does not yet carry a `BufferFence`, one is
+    /// installed and stamped with the runtime's pending commit value
     /// for both `last_use` and `last_write`, so any subsequent host lease waits for
     /// already-recorded or in-flight GPU work before exposing the bytes.
     pub fn from_gpu_buffer(rt: &Arc<GpuRuntime>, gpu: &GpuBuffer, len: usize) -> Result<Self, String> {

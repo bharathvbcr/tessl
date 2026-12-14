@@ -73,7 +73,7 @@ compile() { # compile <src> <std> <out.ll>
       math_mode="-fmetal-math-mode=fast" ;;
   esac
   case "$(basename "$src")" in
-    qwen35_adamw.metal|i8_w8a8.metal|w4a8_tensorops.metal|gqa_decode.metal|matmul_fixed_order.metal|emeans.metal)
+    qwen35_adamw.metal|i8_w8a8.metal|w4a8_tensorops.metal|gqa_decode.metal|matmul_fixed_order.metal|exact_ops.metal|emeans.metal)
       math_mode="-fmetal-math-mode=safe"
       extra=(-ffp-contract=off) ;;
   esac

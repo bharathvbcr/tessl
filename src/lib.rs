@@ -265,6 +265,7 @@ pub mod embedgemma2_tok;
 pub mod embedgemma2_vision;
 pub mod emeans;
 mod encode_batch;
+pub mod exact_ops;
 pub mod gdn_train;
 pub mod gemm;
 mod i8_pipeline;

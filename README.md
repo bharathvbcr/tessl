@@ -356,20 +356,27 @@ sequenceDiagram
 cargo add tessl
 ```
 
-That fetches the crates.io release, 0.2.0 (published 2026-09-18). It predates the
-`ojas-core` and `ojas-io` path dependencies, so it lacks the API this README
-describes. `ojas-core` and `ojas-io` are not on crates.io, so current `main` builds
-only from source, with an ojas checkout beside this one:
+`tessl` and its Metal adapter crates (`ojas-metal`, `ojas-cluster-metal`,
+`ojas-qwen35-metal`) declare versioned crates.io dependencies on `ojas-core`,
+`ojas-io`, and the required `ojas-*` crates, so a standalone checkout builds
+without cloning `ojas`:
 
 ```bash
-git clone https://github.com/bharathvbcr/ojas.git  research/ojas
-git clone https://github.com/bharathvbcr/tessl.git research/tessl
-cd research/tessl && ./scripts/check_siblings.sh
+git clone https://github.com/bharathvbcr/tessl.git
+cd tessl && ./scripts/check_siblings.sh --network
 ```
 
-The directories must be named `ojas` and `tessl` and sit side by side (`Cargo.toml`
-points at `../ojas/ojas-core`). To set up ojas, tessl and gusset together, with a
-copy-paste prompt for a coding agent, see ojas's README, "Quick start"
+For local co-development against an unreleased sibling `../ojas` checkout, copy
+the tracked override template and pass `--config .cargo/config.local.toml`
+(`.cargo/config.local.toml` is gitignored):
+
+```bash
+cp .cargo/config.local.toml.example .cargo/config.local.toml
+cargo check --workspace --config .cargo/config.local.toml
+```
+
+To set up ojas, tessl and gusset together, with a copy-paste prompt for a
+coding agent, see ojas's README, "Quick start"
 (<https://github.com/bharathvbcr/ojas#quick-start>).
 
 Both snippets below are compiled and run as examples, so they cannot drift from

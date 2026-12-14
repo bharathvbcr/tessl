@@ -181,9 +181,38 @@ fn parse_jobs(text: &str) -> Vec<Job> {
     jobs
 }
 
+fn is_pinned_ojas_reusable(uses_val: &str) -> bool {
+    let v = strip_comment(uses_val).trim();
+    let Some((path, sha)) = v.split_once('@') else {
+        return false;
+    };
+    path.starts_with("bharathvbcr/ojas/.github/workflows/reusable-")
+        && path.ends_with(".yml")
+        && sha.len() == 40
+        && sha.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f'))
+}
+
+fn with_runs_on_is_hosted(lines: &[&str], with_indent: usize) -> bool {
+    for l in &lines[1..] {
+        if is_blank_or_comment(l) {
+            continue;
+        }
+        if indent(l) <= with_indent {
+            break;
+        }
+        if let Some((k, v)) = split_key(l) {
+            if k == "runs-on" {
+                return runs_on_is_hosted(strip_comment(&v).trim());
+            }
+        }
+    }
+    false
+}
+
 fn analyse(id: &str, body: &[&str]) -> Job {
     let prop_indent = body.iter().find(|l| !is_blank_or_comment(l)).map(|l| indent(l));
     let (mut hosted, mut guarded, mut uses) = (false, false, false);
+    let (mut pinned_reusable, mut with_hosted) = (false, false);
     if let Some(pi) = prop_indent {
         for (n, l) in body.iter().enumerate() {
             if is_blank_or_comment(l) || indent(l) != pi {
@@ -193,14 +222,18 @@ fn analyse(id: &str, body: &[&str]) -> Job {
             match key.as_str() {
                 "runs-on" => hosted = runs_on_is_hosted(&value_of(&body[n..], pi, &inline)),
                 "if" => guarded = guard_matches(&value_of(&body[n..], pi, &inline)),
-                "uses" => uses = true,
+                "uses" => {
+                    uses = true;
+                    pinned_reusable = is_pinned_ojas_reusable(&inline);
+                }
+                "with" => with_hosted = with_runs_on_is_hosted(&body[n..], pi),
                 _ => {}
             }
         }
     }
     Job {
         id: id.to_string(),
-        hosted: hosted && !uses,
+        hosted: if uses { pinned_reusable && with_hosted } else { hosted },
         guarded,
     }
 }

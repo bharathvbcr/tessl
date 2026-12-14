@@ -679,3 +679,28 @@ jobs:
         # Not a gate — the numbers land in the job log so a throughput
         # regression is visible without anyone running it by hand.
         run: cargo run --release --bin bench_gemm_sweep
+
+  rustdoc:
+    name: rustdoc (-D warnings)
+    uses: bharathvbcr/ojas/.github/workflows/reusable-rustdoc.yml@ac98092eef507fbc5b90fa8fdb796a97a1ab579e # v1
+    with:
+      runs-on: '["macos-26"]'
+      timeout-minutes: 30
+      checkout-path: code/research/tessl
+      working-directory: code/research/tessl
+      doc-args-list: '--locked'
+      install-metal-toolchain: true
+      checkout-ojas: true
+      ojas-ref: ${{ inputs.ojas_ref || 'main' }}
+
+  deny:
+    name: cargo-deny (licenses, advisories, bans, sources)
+    uses: bharathvbcr/ojas/.github/workflows/reusable-cargo-deny.yml@ac98092eef507fbc5b90fa8fdb796a97a1ab579e # v1
+    with:
+      runs-on: '["ubuntu-24.04"]'
+      timeout-minutes: 15
+      checkout-path: code/research/tessl
+      manifest-paths: code/research/tessl/Cargo.toml
+      policy-ref: ac98092eef507fbc5b90fa8fdb796a97a1ab579e
+      checkout-ojas: true
+      ojas-ref: ${{ inputs.ojas_ref || 'main' }}

@@ -7,10 +7,8 @@ name: Metal compile
 # branch whose kernels have never met a Metal compiler without putting them on
 # anyone's hardware.
 #
-# Like every cargo job in ci.yml, this one needs the sibling ojas checkout: the
-# `ojas-core` / `ojas-io` path dependencies in Cargo.toml are resolved before
-# build.rs ever shells out to `xcrun metal`. The layout and OJAS_REF are ci.yml's;
-# that file's header explains them.
+# `tessl` consumes versioned `ojas-*` crates from crates.io, so default runs
+# do not require a sibling `ojas` checkout.
 on:
   push:
     paths:
@@ -39,10 +37,6 @@ on:
       - "Cargo.lock"
       - ".github/workflows/metal-compile.yml"
   workflow_dispatch:
-    inputs:
-      ojas_ref:
-        description: ojas ref
-        default: main
 
 permissions:
   contents: read
@@ -53,7 +47,6 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  OJAS_REF: ${{ inputs.ojas_ref || 'main' }}
 
 jobs:
   compile:
@@ -67,16 +60,6 @@ jobs:
         with:
           path: code/research/tessl
           persist-credentials: false
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          repository: bharathvbcr/ojas
-          ref: ${{ env.OJAS_REF }}
-          path: code/research/ojas
-          persist-credentials: false
-      - name: Configure sibling ojas patch overrides
-        run: |
-          mkdir -p ../.cargo
-          sed 's|"\.\./ojas/|"ojas/|g' .cargo/config.local.toml.example > ../.cargo/config.toml
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: clippy

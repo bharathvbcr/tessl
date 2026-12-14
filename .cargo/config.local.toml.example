@@ -14,6 +14,7 @@
 
 [patch.crates-io]
 ojas-core = { path = "../ojas/ojas-core" }
+ojas-simd = { path = "../ojas/ojas-simd" }
 ojas-io = { path = "../ojas/ojas-io" }
 ojas-device = { path = "../ojas/ojas-device" }
 ojas-kernels = { path = "../ojas/ojas-kernels" }

@@ -361,20 +361,42 @@ sequenceDiagram
 cargo add tessl
 ```
 
-That fetches the crates.io release, 0.2.0 (published 2026-09-18). It predates the
-`ojas-core` and `ojas-io` path dependencies, so it lacks the API this README
-describes. `ojas-core` and `ojas-io` are not on crates.io, so current `main` builds
-only from source, with an ojas checkout beside this one:
+That currently fetches the crates.io release, `0.2.0` (published 2026-09-18),
+which predates the `ojas-*` dependencies and APIs described below. Until `0.3.0`
+is published to crates.io, build current `main` from source.
+
+`tessl` and its Metal adapter crates (`ojas-metal`, `ojas-cluster-metal`,
+`ojas-qwen35-metal`) declare versioned crates.io dependencies on `ojas-core`,
+`ojas-io`, and the required `ojas-*` crates, so once those crates are published
+and aged past `.cargo/config.toml`'s 3-day `global-min-publish-age` cooldown, a
+standalone checkout builds without cloning `ojas`:
 
 ```bash
-git clone https://github.com/bharathvbcr/ojas.git  research/ojas
-git clone https://github.com/bharathvbcr/tessl.git research/tessl
-cd research/tessl && ./scripts/check_siblings.sh
+git clone https://github.com/bharathvbcr/tessl.git
+cd tessl && ./scripts/check_siblings.sh --network
 ```
 
-The directories must be named `ojas` and `tessl` and sit side by side (`Cargo.toml`
-points at `../ojas/ojas-core`). To set up ojas, tessl and gusset together, with a
-copy-paste prompt for a coding agent, see ojas's README, "Quick start"
+During the 3-day cooldown after a fresh `ojas-*` release, pass
+`--config 'registry.global-min-publish-age="0 days"'` to bootstrap resolution.
+
+For local co-development against an unreleased sibling `../ojas` checkout, copy
+the tracked override template and pass `--config .cargo/config.local.toml`
+(`.cargo/config.local.toml` is gitignored):
+
+```bash
+cp .cargo/config.local.toml.example .cargo/config.local.toml
+cargo check --workspace --config .cargo/config.local.toml
+```
+
+Running Cargo with `--config .cargo/config.local.toml` rewrites `Cargo.lock` to
+point `ojas-*` entries at local paths. Before running unconfigured `--locked`
+checks (such as `./scripts/check_siblings.sh --network`) or committing, restore
+the registry lockfile with `git checkout -- Cargo.lock` (or run
+`cargo update --workspace` without `--config .cargo/config.local.toml` to keep
+other intentional lockfile updates).
+
+To set up ojas, tessl and gusset together, with a copy-paste prompt for a
+coding agent, see ojas's README, "Quick start"
 (<https://github.com/bharathvbcr/ojas#quick-start>).
 
 Both snippets below are compiled and run as examples, so they cannot drift from
@@ -690,8 +712,8 @@ suite is warning-free. Each row is a capability the crate does not have.
 
 - **OS:** Apple Silicon, macOS 26 or newer
 - **Toolchain:** Xcode 26 with the Metal Toolchain (`xcodebuild -downloadComponent MetalToolchain`)
-- **Sibling checkout:** ojas at `../ojas` (see Quickstart); `./scripts/check_siblings.sh` verifies it
-- **Language:** Rust 1.100+ (owner override, 2026-11-12; it was 1.97, the floor the `ojas-core` / `ojas-io` path dependencies inherit from the ojas workspace, which is 1.100 as well)
+- **Sibling checkout (optional):** Standalone builds resolve versioned `ojas-*` crates from crates.io (`./scripts/check_siblings.sh --network` verifies workspace lockfiles); a sibling `../ojas` checkout is only needed for local co-development via `.cargo/config.local.toml` (see Quickstart)
+- **Language:** Rust 1.100+ (owner override, 2026-11-12; it was 1.97, the floor inherited from the `ojas-core` / `ojas-io` dependencies, which is 1.100 as well)
 
 ---
 

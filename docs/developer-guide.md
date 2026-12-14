@@ -43,11 +43,11 @@ gusset, the in-process Go/Rust bridge, is not a path dependency of tessl. The Go
 |---|---|---|
 | Hardware and OS | Apple silicon, macOS 26 or newer. There is no CPU fallback; without a Metal 4 device nothing runs. | `README.md`, "Requirements" and "Known Gaps" |
 | Toolchain | Xcode 26 with the Metal Toolchain (`xcodebuild -downloadComponent MetalToolchain`). `build.rs` compiles the shaders ahead of time with `xcrun metal`, never `xcrun -sdk macosx metal`. | `README.md` Requirements; `build.rs:10-11` |
-| Rust | 1.100 or newer; it must not sit below the ojas workspace floor. | `Cargo.toml:3-17` |
-| Sibling checkout | ojas at `../ojas`, because `ojas-core` and `ojas-io` are mandatory path dependencies. | `Cargo.toml:126-127` (the two `path = "../ojas/..."` lines) |
-| Preflight | `./scripts/check_siblings.sh [--network]` reports a missing or misplaced ojas before cargo fails with a manifest error. | `scripts/check_siblings.sh:1-30`, `tests/check_siblings_script.rs` |
+| Rust | 1.100 or newer; it must not sit below the ojas workspace floor. | `Cargo.toml:31` |
+| Sibling checkout (optional) | Standalone builds resolve versioned `ojas-core` and `ojas-io` from crates.io. For local co-development against an unreleased sibling `../ojas` checkout, copy `.cargo/config.local.toml.example` to `.cargo/config.local.toml` and pass `--config .cargo/config.local.toml`. | `Cargo.toml:146-147`, `.cargo/config.local.toml.example` |
+| Preflight | `./scripts/check_siblings.sh [--network]` verifies workspace lockfile resolution (`Cargo.lock` and `go/engine/Cargo.lock`) before cargo fails on a manifest or lockfile mismatch. | `scripts/check_siblings.sh:1-34`, `tests/check_siblings_script.rs` |
 
-The `cargo add tessl` release on crates.io (0.2.0, 2026-09-18 per `README.md` Quickstart) predates the ojas path dependencies. Current `main` builds only from source with the two repositories side by side.
+The `cargo add tessl` release on crates.io (0.2.0, 2026-09-18 per `README.md` Quickstart) predates the `ojas-*` dependencies and APIs on `main`. Until `0.3.0` is published, build current `main` from source (standalone against published `ojas-*` crates, or with `--config .cargo/config.local.toml` alongside a sibling `../ojas` checkout).
 
 `build.rs` has two escape hatches: `DOCS_RS` skips shader compilation for docs.rs (`build.rs:68`), and `TESSL_SKIP_AOT` skips it offline but requires `TESSL_PREBUILT_METALLIB` (`build.rs:76-80`). The compiled metallib is embedded in the binary, so `GpuRuntime::new()` needs no file on disk (`src/runtime.rs:1343`, `:1380`; `tests/embedded_metallib.rs:1-9`).
 

@@ -1,31 +1,12 @@
 name: CI
 
-# tessl builds against the sibling ojas checkout through two mandatory path
-# dependencies (Cargo.toml: `ojas-core`, `ojas-io` at `../ojas/...`), so cargo
-# cannot resolve this manifest at all without ojas on disk — before a test, a
-# lint or a build script runs. ojas is public: github.com/bharathvbcr/ojas.
+# tessl consumes versioned `ojas-*` crates (`ojas-core`, `ojas-io`, and the
+# crates required by `ojas-metal`, `ojas-cluster-metal`, and `ojas-qwen35-metal`)
+# from crates.io, so default CI runs do not require a sibling `ojas` checkout.
 #
-# The checkout layout below reproduces the relative path, and is the mirror
-# image of ojas's own (ojas/.github/workflows/test.yml, which checks tessl out
-# beside itself):
-#   $GITHUB_WORKSPACE/code/research/tessl   <- this repository
-#   $GITHUB_WORKSPACE/code/research/ojas
-# gusset is deliberately absent: tessl's own graph does not reach it (verified
-# by `cargo metadata --locked` in exactly this two-checkout layout), and the one
-# command that did walk the whole ojas workspace — `cargo fmt --all`, which
-# formats local path dependencies too — is no longer used here. See the `fmt`
-# job.
-#
-# OJAS_REF picks the sibling commit, the way ojas's TESSL_REF picks tessl's. It
-# defaults to main, so a run only reproduces a local tree whose ojas changes
-# have been pushed.
-#
-# Every job that runs cargo therefore needs both checkouts and
-# `defaults.run.working-directory`. `kernel-emulator` is the exception and says
-# so at its own steps: it runs no cargo at all. Action inputs are NOT affected by that
-# default, so every path handed to an action (setup-python's
-# cache-dependency-path, setup-go's go-version-file, rust-cache's workspaces)
-# is spelled from $GITHUB_WORKSPACE.
+# Action inputs are NOT affected by `defaults.run.working-directory`, so every
+# path handed to an action (setup-python's cache-dependency-path, setup-go's
+# go-version-file, rust-cache's workspaces) is spelled from $GITHUB_WORKSPACE.
 
 on:
   push:
@@ -36,17 +17,12 @@ on:
     # Nightly GPU validation run (06:00 UTC).
     - cron: '0 6 * * *'
   workflow_dispatch:
-    inputs:
-      ojas_ref:
-        description: ojas ref
-        default: main
 
 permissions:
   contents: read
 
 env:
   CARGO_TERM_COLOR: always
-  OJAS_REF: ${{ inputs.ojas_ref || 'main' }}
 
 # A push to main or nightly schedule always finishes; superseded PR runs cancel.
 concurrency:
@@ -70,33 +46,11 @@ jobs:
         with:
           path: code/research/tessl
           persist-credentials: false
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          repository: bharathvbcr/ojas
-          ref: ${{ env.OJAS_REF }}
-          path: code/research/ojas
-          persist-credentials: false
-      - name: Configure sibling ojas patch overrides
-        run: |
-          mkdir -p ../.cargo
-          sed 's|"\.\./ojas/|"ojas/|g' .cargo/config.local.toml.example > ../.cargo/config.toml
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: rustfmt
 
-      - name: Sibling checkouts resolve (ojas)
-        # This job has no rust-cache step, so this really is the first cargo in
-        # it. Elsewhere the step sits ahead of rust-cache, whose restore runs
-        # `cargo metadata` itself.
-        #
-        # Cargo resolves ../ojas/ojas-core and ../ojas/ojas-io before it does
-        # anything else, and its error for an absent sibling names a package
-        # and a searched path, which reads like a dependency problem rather
-        # than a layout one: that is how this repository's CI stayed red while
-        # every job failed ahead of its own first step. --network because a
-        # fresh runner's cargo registry cache is cold, and --offline cannot
-        # resolve a graph whose crates are not cached (measured: it fails on
-        # `block2`, naming the crates.io index).
+      - name: Workspace lockfiles resolve (crates.io)
         run: ./scripts/check_siblings.sh --network
 
       # Not `cargo fmt --all`: that formats local path dependencies too, so with
@@ -128,20 +82,10 @@ jobs:
         with:
           path: code/research/tessl
           persist-credentials: false
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          repository: bharathvbcr/ojas
-          ref: ${{ env.OJAS_REF }}
-          path: code/research/ojas
-          persist-credentials: false
-      - name: Configure sibling ojas patch overrides
-        run: |
-          mkdir -p ../.cargo
-          sed 's|"\.\./ojas/|"ojas/|g' .cargo/config.local.toml.example > ../.cargo/config.toml
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: clippy
-      - name: Sibling checkouts resolve (ojas)
+      - name: Workspace lockfiles resolve (crates.io)
         run: ./scripts/check_siblings.sh --network
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -170,20 +114,10 @@ jobs:
         with:
           path: code/research/tessl
           persist-credentials: false
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          repository: bharathvbcr/ojas
-          ref: ${{ env.OJAS_REF }}
-          path: code/research/ojas
-          persist-credentials: false
-      - name: Configure sibling ojas patch overrides
-        run: |
-          mkdir -p ../.cargo
-          sed 's|"\.\./ojas/|"ojas/|g' .cargo/config.local.toml.example > ../.cargo/config.toml
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: clippy
-      - name: Sibling checkouts resolve (ojas)
+      - name: Workspace lockfiles resolve (crates.io)
         run: ./scripts/check_siblings.sh --network
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -322,33 +256,10 @@ jobs:
           # checkout below does not need it.
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          repository: bharathvbcr/ojas
-          ref: ${{ env.OJAS_REF }}
-          path: code/research/ojas
-          persist-credentials: false
-      - name: Configure sibling ojas patch overrides
-        run: |
-          mkdir -p ../.cargo
-          sed 's|"\.\./ojas/|"ojas/|g' .cargo/config.local.toml.example > ../.cargo/config.toml
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: clippy
-      - name: Sibling checkouts resolve (ojas)
-        # The first thing in this job that touches cargo, and deliberately
-        # ahead of rust-cache: that action's restore runs `cargo metadata`
-        # itself, so a preflight placed after it is not first and cargo's own
-        # error for an absent sibling lands above this message in the log.
-        #
-        # Cargo resolves ../ojas/ojas-core and ../ojas/ojas-io before it does
-        # anything else, and its error for an absent sibling names a package
-        # and a searched path, which reads like a dependency problem rather
-        # than a layout one: that is how this repository's CI stayed red while
-        # every job failed ahead of its own first step. --network because a
-        # fresh runner's cargo registry cache is cold, and --offline cannot
-        # resolve a graph whose crates are not cached (measured: it fails on
-        # `block2`, naming the crates.io index).
+      - name: Workspace lockfiles resolve (crates.io)
         run: ./scripts/check_siblings.sh --network
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -483,33 +394,10 @@ jobs:
         with:
           path: code/research/tessl
           persist-credentials: false
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          repository: bharathvbcr/ojas
-          ref: ${{ env.OJAS_REF }}
-          path: code/research/ojas
-          persist-credentials: false
-      - name: Configure sibling ojas patch overrides
-        run: |
-          mkdir -p ../.cargo
-          sed 's|"\.\./ojas/|"ojas/|g' .cargo/config.local.toml.example > ../.cargo/config.toml
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: rustfmt
-      - name: Sibling checkouts resolve (ojas)
-        # The first thing in this job that touches cargo, and deliberately
-        # ahead of rust-cache: that action's restore runs `cargo metadata`
-        # itself, so a preflight placed after it is not first and cargo's own
-        # error for an absent sibling lands above this message in the log.
-        #
-        # Cargo resolves ../ojas/ojas-core and ../ojas/ojas-io before it does
-        # anything else, and its error for an absent sibling names a package
-        # and a searched path, which reads like a dependency problem rather
-        # than a layout one: that is how this repository's CI stayed red while
-        # every job failed ahead of its own first step. --network because a
-        # fresh runner's cargo registry cache is cold, and --offline cannot
-        # resolve a graph whose crates are not cached (measured: it fails on
-        # `block2`, naming the crates.io index).
+      - name: Workspace lockfiles resolve (crates.io)
         run: ./scripts/check_siblings.sh --network
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -668,31 +556,20 @@ jobs:
         with:
           path: code/research/tessl
           persist-credentials: false
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Check out ojas arch02 kernels for cross-repo stale-copy audit
+        # `tests/audit_gemm_tiles.rs::tessl_arch02_has_no_matmul_tensorops_copy_of_its_own`
+        # verifies that `../ojas/arch02/metal-native/kernels` does not carry a
+        # stale copy of tessl's shaders. Sparse-checking out only that directory
+        # keeps Cargo resolving `ojas-*` crates from crates.io while letting the
+        # full GPU suite run the audit without panicking on a clean runner.
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: bharathvbcr/ojas
-          ref: ${{ env.OJAS_REF }}
+          sparse-checkout: arch02/metal-native/kernels
           path: code/research/ojas
           persist-credentials: false
-      - name: Configure sibling ojas patch overrides
-        run: |
-          mkdir -p ../.cargo
-          sed 's|"\.\./ojas/|"ojas/|g' .cargo/config.local.toml.example > ../.cargo/config.toml
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
-      - name: Sibling checkouts resolve (ojas)
-        # The first thing in this job that touches cargo, and deliberately
-        # ahead of rust-cache: that action's restore runs `cargo metadata`
-        # itself, so a preflight placed after it is not first and cargo's own
-        # error for an absent sibling lands above this message in the log.
-        #
-        # Cargo resolves ../ojas/ojas-core and ../ojas/ojas-io before it does
-        # anything else, and its error for an absent sibling names a package
-        # and a searched path, which reads like a dependency problem rather
-        # than a layout one: that is how this repository's CI stayed red while
-        # every job failed ahead of its own first step. --network because a
-        # fresh runner's cargo registry cache is cold, and --offline cannot
-        # resolve a graph whose crates are not cached (measured: it fails on
-        # `block2`, naming the crates.io index).
+      - name: Workspace lockfiles resolve (crates.io)
         run: ./scripts/check_siblings.sh --network
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -814,16 +691,6 @@ jobs:
         with:
           path: code/research/tessl
           persist-credentials: false
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          repository: bharathvbcr/ojas
-          ref: ${{ env.OJAS_REF }}
-          path: code/research/ojas
-          persist-credentials: false
-      - name: Configure sibling ojas patch overrides
-        run: |
-          mkdir -p ../.cargo
-          sed 's|"\.\./ojas/|"ojas/|g' .cargo/config.local.toml.example > ../.cargo/config.toml
       - name: Rust toolchain at the declared rust-version
         # `test -n` so a renamed or reformatted field fails here instead of
         # quietly installing whatever `rustup default ""` would pick.
@@ -833,20 +700,7 @@ jobs:
           rustup toolchain install "$msrv" --profile minimal
           rustup default "$msrv"
           rustc --version
-      - name: Sibling checkouts resolve (ojas)
-        # The first thing in this job that touches cargo, and deliberately
-        # ahead of rust-cache: that action's restore runs `cargo metadata`
-        # itself, so a preflight placed after it is not first and cargo's own
-        # error for an absent sibling lands above this message in the log.
-        #
-        # Cargo resolves ../ojas/ojas-core and ../ojas/ojas-io before it does
-        # anything else, and its error for an absent sibling names a package
-        # and a searched path, which reads like a dependency problem rather
-        # than a layout one: that is how this repository's CI stayed red while
-        # every job failed ahead of its own first step. --network because a
-        # fresh runner's cargo registry cache is cold, and --offline cannot
-        # resolve a graph whose crates are not cached (measured: it fails on
-        # `block2`, naming the crates.io index).
+      - name: Workspace lockfiles resolve (crates.io)
         run: ./scripts/check_siblings.sh --network
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -900,31 +754,8 @@ jobs:
         with:
           path: code/research/tessl
           persist-credentials: false
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          repository: bharathvbcr/ojas
-          ref: ${{ env.OJAS_REF }}
-          path: code/research/ojas
-          persist-credentials: false
-      - name: Configure sibling ojas patch overrides
-        run: |
-          mkdir -p ../.cargo
-          sed 's|"\.\./ojas/|"ojas/|g' .cargo/config.local.toml.example > ../.cargo/config.toml
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
-      - name: Sibling checkouts resolve (ojas)
-        # The first thing in this job that touches cargo, and deliberately
-        # ahead of rust-cache: that action's restore runs `cargo metadata`
-        # itself, so a preflight placed after it is not first and cargo's own
-        # error for an absent sibling lands above this message in the log.
-        #
-        # Cargo resolves ../ojas/ojas-core and ../ojas/ojas-io before it does
-        # anything else, and its error for an absent sibling names a package
-        # and a searched path, which reads like a dependency problem rather
-        # than a layout one: that is how this repository's CI stayed red while
-        # every job failed ahead of its own first step. --network because a
-        # fresh runner's cargo registry cache is cold, and --offline cannot
-        # resolve a graph whose crates are not cached (measured: it fails on
-        # `block2`, naming the crates.io index).
+      - name: Workspace lockfiles resolve (crates.io)
         run: ./scripts/check_siblings.sh --network
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -947,87 +778,17 @@ jobs:
       timeout-minutes: 30
       checkout-path: code/research/tessl
       working-directory: code/research/tessl
-      doc-args-list: '--config .cargo/config.local.toml.example'
+      doc-args-list: '--locked'
       install-metal-toolchain: true
-      checkout-ojas: true
-      ojas-ref: ${{ inputs.ojas_ref || 'main' }}
+      checkout-ojas: false
 
-  # Uses the pinned canonical deny baseline and merger from bharathvbcr/ojas,
-  # activating .cargo/config.local.toml.example in the ephemeral runner so
-  # unreleased ojas-* crates resolve against the sibling ojas checkout.
-  # Once ojas-* crates are published to crates.io (or reusable-cargo-deny.yml
-  # gains a cargo-config input), this can delegate directly via `uses:`.
   deny:
     name: cargo-deny (licenses, advisories, bans, sources)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    permissions:
-      contents: read
-    env:
-      CARGO_TERM_COLOR: always
-      RUSTUP_TOOLCHAIN: stable
-      CARGO_DENY_VERSION: '0.20.2'
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          path: code/research/tessl
-          persist-credentials: false
-
-      - name: Check out shared deny policy
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: bharathvbcr/ojas
-          ref: ac98092eef507fbc5b90fa8fdb796a97a1ab579e
-          sparse-checkout: ci
-          path: .ci-policy
-          persist-credentials: false
-
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: bharathvbcr/ojas
-          ref: ${{ inputs.ojas_ref || 'main' }}
-          path: code/research/ojas
-          persist-credentials: false
-
-      - name: Rust toolchain (cargo metadata for cargo-deny)
-        shell: bash
-        run: rustup toolchain install stable --profile minimal
-
-      - name: Install pinned cargo-deny binary (Docker-free)
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/bin"
-          arch=$(uname -m)
-          case "$arch" in
-            x86_64)  target="x86_64-unknown-linux-musl" ;;
-            aarch64) target="aarch64-unknown-linux-musl" ;;
-            *) echo "::error::Unsupported Linux arch for cargo-deny: $arch" >&2; exit 1 ;;
-          esac
-          url="https://github.com/EmbarkStudios/cargo-deny/releases/download/${CARGO_DENY_VERSION}/cargo-deny-${CARGO_DENY_VERSION}-${target}.tar.gz"
-          curl -fsSL "$url" | tar -xz -C "$RUNNER_TEMP/bin" --strip-components=1 --wildcards '*/cargo-deny'
-          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
-
-      - name: Merge canonical deny baseline
-        shell: bash
-        run: |
-          set -euo pipefail
-          python3 ".ci-policy/ci/merge_deny.py" \
-            --baseline ".ci-policy/ci/deny-baseline.toml" \
-            --output "$RUNNER_TEMP/effective-deny.toml"
-
-      - name: Activate sibling ojas Cargo patch overrides for CI
-        shell: bash
-        working-directory: code/research/tessl
-        run: |
-          set -euo pipefail
-          printf '\n' >> .cargo/config.toml
-          cat .cargo/config.local.toml.example >> .cargo/config.toml
-
-      - name: Run cargo-deny check
-        shell: bash
-        working-directory: code/research/tessl
-        run: |
-          set -euo pipefail
-          test "$(cargo-deny --version)" = "cargo-deny $CARGO_DENY_VERSION"
-          cargo-deny --log-level warn --manifest-path Cargo.toml --config "$RUNNER_TEMP/effective-deny.toml" --all-features check
+    uses: bharathvbcr/ojas/.github/workflows/reusable-cargo-deny.yml@ac98092eef507fbc5b90fa8fdb796a97a1ab579e # v1
+    with:
+      runs-on: '["ubuntu-24.04"]'
+      timeout-minutes: 15
+      checkout-path: code/research/tessl
+      manifest-paths: code/research/tessl/Cargo.toml
+      policy-ref: ac98092eef507fbc5b90fa8fdb796a97a1ab579e
+      checkout-ojas: false

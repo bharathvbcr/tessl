@@ -4388,11 +4388,13 @@ kernel void ojas_reg_loss_partial(
     uint sg [[simdgroup_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]])
 {
-    threadgroup float sh[REG_LOSS_THREADS / 32u];
+    threadgroup float sh_lo[REG_LOSS_THREADS / 32u];
+    threadgroup float sh_hi[REG_LOSS_THREADS / 32u];
     const uint start = tg * REG_LOSS_CHUNK;
     const float inv_n = precise::divide(1.0f, (float)n);
     const float inv_sqrt_n = precise::divide(1.0f, precise::sqrt((float)n));
-    float acc = 0.0f;
+    float acc_lo = 0.0f;
+    float acc_hi = 0.0f;
     bool bad = false;
     for (uint j = 0u; j < REG_LOSS_CHUNK / REG_LOSS_THREADS; ++j) {
         const uint i = start + j * REG_LOSS_THREADS + tid;
@@ -4403,31 +4405,54 @@ kernel void ojas_reg_loss_partial(
                 bad = true;
             } else {
                 const float d = pv - tv;
+                const float a = fabs(d);
                 if (kind == 0u) {
-                    const float s = d * inv_sqrt_n;
-                    acc += s * s;
-                } else if (kind == 1u) {
-                    acc += isfinite(d)
-                        ? (fabs(d) * inv_n)
-                        : fabs(pv * inv_n - tv * inv_n);
-                } else {
-                    const float a = fabs(d);
-                    if (a <= delta) {
-                        const float s = a * inv_sqrt_n;
-                        acc += 0.5f * s * s;
+                    if (a <= 7.0e16f) {
+                        acc_lo += d * d;
                     } else {
-                        const float a_scaled = isfinite(d)
+                        const float s = d * inv_sqrt_n;
+                        acc_hi += s * s;
+                    }
+                } else if (kind == 1u) {
+                    if (a <= 5.0e33f) {
+                        acc_lo += a;
+                    } else {
+                        acc_hi += isfinite(d)
                             ? (a * inv_n)
                             : fabs(pv * inv_n - tv * inv_n);
-                        acc += delta * (a_scaled - 0.5f * (delta * inv_n));
+                    }
+                } else {
+                    if (a <= delta) {
+                        if (a <= 7.0e16f) {
+                            acc_lo += 0.5f * a * a;
+                        } else {
+                            const float s = a * inv_sqrt_n;
+                            acc_hi += 0.5f * s * s;
+                        }
+                    } else if (a <= 7.0e16f && delta <= 7.0e16f) {
+                        acc_lo += delta * (a - 0.5f * delta);
+                    } else if (isfinite(d)) {
+                        acc_hi += delta * (a * inv_n - 0.5f * (delta * inv_n));
+                    } else {
+                        const float scale = delta * inv_n;
+                        acc_hi += fabs(pv * scale - tv * scale) - 0.5f * (delta * scale);
                     }
                 }
             }
         }
     }
     if (bad) ojas_flag(st, ST_IN);
-    const float total = ojas_gn_block_sum(acc, sh, tid, sg, lane);
+    const float total_lo = ojas_gn_block_sum(acc_lo, sh_lo, tid, sg, lane);
+    const float total_hi = ojas_gn_block_sum(acc_hi, sh_hi, tid, sg, lane);
     if (tid == 0u) {
+        float total;
+        if (total_hi == 0.0f && total_lo > 0.0f && total_lo <= 1.0e-10f) {
+            // Preserve tiny chunk sums unscaled (sign-encoded) so finish divides
+            // once by n after summing chunks without flushing subnormals to zero.
+            total = -total_lo;
+        } else {
+            total = total_hi + precise::divide(total_lo, (float)n);
+        }
         part[tg] = total;
         if (!isfinite(total)) ojas_flag(st, ST_OUT);
     }
@@ -4443,16 +4468,29 @@ kernel void ojas_reg_loss_finish(
     uint sg [[simdgroup_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]])
 {
-    (void)n;
-    threadgroup float sh[REG_LOSS_THREADS / 32u];
-    float acc = 0.0f;
+    threadgroup float sh_norm[REG_LOSS_THREADS / 32u];
+    threadgroup float sh_tiny[REG_LOSS_THREADS / 32u];
+    float acc_norm = 0.0f;
+    float acc_tiny = 0.0f;
     for (uint i = tid; i < chunks; i += REG_LOSS_THREADS) {
-        acc += part[i];
+        const float p = part[i];
+        if (p < 0.0f) {
+            acc_tiny += -p;
+        } else {
+            acc_norm += p;
+        }
     }
-    const float total = ojas_gn_block_sum(acc, sh, tid, sg, lane);
+    const float total_norm = ojas_gn_block_sum(acc_norm, sh_norm, tid, sg, lane);
+    const float total_tiny = ojas_gn_block_sum(acc_tiny, sh_tiny, tid, sg, lane);
     if (tid == 0u) {
-        out[0] = total;
-        if (!isfinite(total)) ojas_flag(st, ST_OUT);
+        if (n == 0u) {
+            out[0] = precise::divide(0.0f, 0.0f);
+            ojas_flag(st, ST_OUT);
+        } else {
+            const float total = total_norm + precise::divide(total_tiny, (float)n);
+            out[0] = total;
+            if (!isfinite(total)) ojas_flag(st, ST_OUT);
+        }
     }
 }
 

@@ -1834,6 +1834,7 @@ mod tests {
             fields,
             order,
             raw: Jv::Null,
+            metadata: BTreeMap::new(),
         }
     }
 

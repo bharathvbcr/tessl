@@ -96,6 +96,35 @@ jobs:
       - run: ./scripts/fmt_check.sh
 
   # ---------------------------------------------------------------------------
+  # ojas-test-support is a zero-dependency dev crate excluded from the root
+  # workspace, so it runs on Linux without a Metal toolchain.
+  # ---------------------------------------------------------------------------
+  ojas-test-support:
+    name: ojas-test-support
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: code/research/tessl
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: code/research/tessl
+      - uses: actions/checkout@v4
+        with:
+          repository: bharathvbcr/ojas
+          ref: ${{ env.OJAS_REF }}
+          path: code/research/ojas
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Sibling checkouts resolve (ojas)
+        run: ./scripts/check_siblings.sh --network
+      - name: Clippy
+        run: cargo clippy --manifest-path ojas-test-support/Cargo.toml --all-targets -- -D warnings
+      - name: Test
+        run: cargo test --manifest-path ojas-test-support/Cargo.toml
+
+  # ---------------------------------------------------------------------------
   # The Qwen3.5 kernels on a CPU emulator, against transformers' own code.
   #
   # Linux, because it needs no Metal toolchain: tools/msl_emu compiles the
@@ -262,21 +291,21 @@ jobs:
           xcrun metal --version
 
       - name: Build
-        run: cargo build --release --all-targets
+        run: cargo build --workspace --release --all-targets
 
       - name: Clippy
-        run: cargo clippy --release --all-targets -- -D warnings
+        run: cargo clippy --workspace --release --all-targets -- -D warnings
 
       - name: Clippy (quant-prep)
         # `mtl_tensor` is compiled only with `quant-prep`, so the run above
         # never sees it.
-        run: cargo clippy --release --all-targets --features quant-prep -- -D warnings
+        run: cargo clippy -p tessl --release --all-targets --features quant-prep -- -D warnings
 
       - name: Rustdoc
         # `[package.metadata.docs.rs]` renders this crate for
         # aarch64-apple-darwin, so the configuration readers see is the one
         # checked here.
-        run: cargo doc --no-deps
+        run: cargo doc --workspace --no-deps
         env:
           RUSTDOCFLAGS: -D warnings
 
@@ -507,7 +536,7 @@ jobs:
         #
         # This covers doc tests too: passing a harness argument does not
         # suppress them, and the `Doc-tests tessl` section is part of the suite.
-        run: cargo test --release -- --test-threads=1
+        run: cargo test --workspace --release -- --test-threads=1
 
       - name: mtl_tensor tests (quant-prep)
         # `mtl_tensor` is compiled only with `quant-prep`, so the full suite
@@ -519,7 +548,7 @@ jobs:
         # The filter is checked to have matched: a filter that selects nothing
         # also exits 0, and that must not read as a pass.
         run: |
-          out=$(cargo test --release --features quant-prep --lib mtl_tensor:: -- --test-threads=1 2>&1) || { echo "$out"; exit 1; }
+          out=$(cargo test -p tessl --release --features quant-prep --lib mtl_tensor:: -- --test-threads=1 2>&1) || { echo "$out"; exit 1; }
           echo "$out"
           grep -Eq 'test result: ok\. [1-9][0-9]* passed' <<<"$out" || { echo "mtl_tensor filter matched no tests"; exit 1; }
 
@@ -611,12 +640,12 @@ jobs:
         # `--all-targets` also builds the `numcheck` path dev-dependency, whose
         # own floor is the same one since 2026-11-12 (it said 1.82 before), so the
         # tests are held to the same toolchain as the library.
-        run: cargo check --locked --all-targets
+        run: cargo check --workspace --locked --all-targets
       - name: Check with quant-prep enabled
         # The feature is off by default, which means nothing else in this
         # workflow compiles `mtl_tensor`'s quantized path. A feature that is
         # never built is a feature that has already broken.
-        run: cargo check --locked --features quant-prep
+        run: cargo check -p tessl --locked --features quant-prep
 
   # ---------------------------------------------------------------------------
   # Bare-metal measurement, for numbers rather than coverage.

@@ -8,9 +8,8 @@
 # which path-depends on gusset, so without a third checkout it does not even
 # run ("failed to load manifest for workspace member .../ojas-capi").
 #
-# `numcheck` is a path dev-dependency and not a workspace member (this crate
-# declares no `[workspace]` table), so `cargo fmt -p numcheck` cannot select it;
-# it gets its own invocation by manifest path.
+# `numcheck` and `ojas-test-support` are excluded from `[workspace]` in
+# `Cargo.toml`, so they get their own invocations by manifest path.
 #
 # Invoke: ./scripts/fmt_check.sh [--fix]
 set -euo pipefail
@@ -19,9 +18,11 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 if [ "${1:-}" = "--fix" ]; then
-  cargo fmt -p tessl
+  cargo fmt -p tessl -p ojas-metal -p ojas-cluster-metal -p ojas-qwen35-metal
   cargo fmt --manifest-path numcheck/Cargo.toml
+  cargo fmt --manifest-path ojas-test-support/Cargo.toml
 else
-  cargo fmt -p tessl --check
+  cargo fmt -p tessl -p ojas-metal -p ojas-cluster-metal -p ojas-qwen35-metal --check
   cargo fmt --manifest-path numcheck/Cargo.toml --check
+  cargo fmt --manifest-path ojas-test-support/Cargo.toml --check
 fi

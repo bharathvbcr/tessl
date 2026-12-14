@@ -31,8 +31,11 @@ neither needs a local checkout.
 
 ```sh
 ./scripts/dev_fast_check.sh          # <15s fast inner loop (check + unit tests; --check-only or --clippy)
-cargo test --release -- --test-threads=1
-cargo check
+./scripts/fmt_check.sh               # rustfmt across tessl, numcheck, and all ojas-* crates (--fix to format)
+cargo check --workspace --all-targets
+cargo test --workspace --release -- --test-threads=1
+cargo test --manifest-path ojas-test-support/Cargo.toml
+./scripts/ci_local.sh                # full local mirror of CI gates
 ```
 
 - Platform requirement: macOS 26+ with Apple Silicon GPU (M-series) and Xcode 26 Metal Toolchain.

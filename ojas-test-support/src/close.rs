@@ -83,11 +83,7 @@ pub struct Closeness {
     pub ref_peak: f64,
 }
 
-fn compare_with<G, W>(
-    got: &[G],
-    want: &[W],
-    allow_zero_reference: bool,
-) -> Result<Closeness, Refusal>
+fn compare_with<G, W>(got: &[G], want: &[W], allow_zero_reference: bool) -> Result<Closeness, Refusal>
 where
     G: Copy + Into<f64>,
     W: Copy + Into<f64>,
@@ -279,10 +275,7 @@ where
     let i = worst.0;
     let (g, w): (f64, f64) = (got[i].into(), want[i].into());
     assert!(
-        worst
-            .1
-            .partial_cmp(&0.0)
-            .is_some_and(std::cmp::Ordering::is_le),
+        worst.1.partial_cmp(&0.0).is_some_and(std::cmp::Ordering::is_le),
         "{what}: index {i} got {g} want {w} (atol {atol}, rtol {rtol})"
     );
 }
@@ -318,13 +311,7 @@ pub fn ce_gradient_atol(vocab: usize, kept_rows: usize) -> f64 {
 /// Assert a cross-entropy gradient against its reference within [`ce_gradient_atol`], and print
 /// the share of the bound the worst index used (`GRAD ...` on stderr), as the evidence that the
 /// bound has room. NaN and infinity are refused as in [`assert_close`].
-pub fn assert_ce_gradient_close(
-    what: &str,
-    got: &[f32],
-    want: &[f32],
-    vocab: usize,
-    kept_rows: usize,
-) {
+pub fn assert_ce_gradient_close(what: &str, got: &[f32], want: &[f32], vocab: usize, kept_rows: usize) {
     let atol = ce_gradient_atol(vocab, kept_rows);
     let err = max_abs_err(what, got, want);
     eprintln!(
@@ -364,13 +351,7 @@ mod tests {
         let want = [0.25f32, -0.5];
         assert_ce_gradient_close("at", &[0.25 + atol as f32 * 0.5, -0.5], &want, 3, 2);
         let r = std::panic::catch_unwind(|| {
-            assert_ce_gradient_close(
-                "past",
-                &[0.25 + atol as f32 * 4.0, -0.5],
-                &[0.25, -0.5],
-                3,
-                2,
-            );
+            assert_ce_gradient_close("past", &[0.25 + atol as f32 * 4.0, -0.5], &[0.25, -0.5], 3, 2);
         });
         assert!(r.is_err());
     }
@@ -390,10 +371,7 @@ mod tests {
         let got = [1.0f32, f32::NAN, 3.0];
         let want = [1.0f32, 2.0, 3.0];
         // The fold this replaces: the NaN vanishes and the error reads 0.
-        let fold = got
-            .iter()
-            .zip(&want)
-            .fold(0.0f32, |m, (g, w)| m.max((g - w).abs()));
+        let fold = got.iter().zip(&want).fold(0.0f32, |m, (g, w)| m.max((g - w).abs()));
         assert_eq!(fold, 0.0);
         match compare(&got, &want) {
             Err(Refusal::NonFinite {
@@ -448,10 +426,7 @@ mod tests {
 
     #[test]
     fn an_all_zero_reference_is_refused_unless_the_test_says_it_intends_one() {
-        assert_eq!(
-            compare(&[0.0f32, 1e-9], &[0.0f32, 0.0]),
-            Err(Refusal::AllZeroReference)
-        );
+        assert_eq!(compare(&[0.0f32, 1e-9], &[0.0f32, 0.0]), Err(Refusal::AllZeroReference));
         let c = compare_zero_reference(&[0.0f32, 1e-3], &[0.0f32, 0.0]).unwrap();
         assert_eq!((c.worst_index, c.ref_peak), (1, 0.0));
         assert_eq!(
@@ -459,9 +434,7 @@ mod tests {
             0.5
         );
         match compare_zero_reference(&[f32::NAN], &[0.0f32]) {
-            Err(Refusal::NonFinite {
-                side: Side::Got, ..
-            }) => {}
+            Err(Refusal::NonFinite { side: Side::Got, .. }) => {}
             other => panic!("a NaN is refused even with a zero reference, got {other:?}"),
         }
     }

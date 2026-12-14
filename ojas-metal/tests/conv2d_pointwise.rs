@@ -53,12 +53,7 @@ fn counted<T>(m: &MetalBackend, op: impl FnOnce() -> Result<T, OjasError>) -> (T
 /// `x [n, c, h, w]` as the old route formed it: the im2col matrix of a 1 x 1
 /// kernel (`[n * h * w, c]`), `linear_forward`'s NT GEMM against the `[o, c]`
 /// weight, then the layout pass and the bias add on the host.
-fn via_im2col_and_linear(
-    m: &MetalBackend,
-    x: &Tensor,
-    w: &Tensor,
-    bias: Option<&Tensor>,
-) -> Vec<f32> {
+fn via_im2col_and_linear(m: &MetalBackend, x: &Tensor, w: &Tensor, bias: Option<&Tensor>) -> Vec<f32> {
     let [n, c, h, wd] = [x.shape()[0], x.shape()[1], x.shape()[2], x.shape()[3]];
     let o = w.shape()[0];
     let px = h * wd;
@@ -106,10 +101,7 @@ fn case(m: &MetalBackend, what: &str, x: [usize; 4], o: usize, with_bias: bool, 
     let old = via_im2col_and_linear(m, &xh, &wh, bh.as_ref());
     let new = down(&got);
     close(&format!("{what} vs old route"), &new, &old, ATOL, RTOL);
-    eprintln!(
-        "BITS {what}: equal to the old route {}",
-        bits(&new) == bits(&old)
-    );
+    eprintln!("BITS {what}: equal to the old route {}", bits(&new) == bits(&old));
     ran
 }
 
@@ -188,9 +180,7 @@ fn a_view_the_gemm_cannot_read_in_place_takes_im2col() {
 
     // A misaligned input window: im2col reads any 4-byte offset.
     let xd = offset_view(&m, &x, 3, 53);
-    let (got, ran) = counted(&m, || {
-        m.conv2d_forward(&xd, &up(&m, &w), Some(&up(&m, &b)), p)
-    });
+    let (got, ran) = counted(&m, || m.conv2d_forward(&xd, &up(&m, &w), Some(&up(&m, &b)), p));
     assert_eq!((ran.im2col, ran.layout), (1, 1), "{ran:?}");
     same_tensor("misaligned x", &got, &want, ATOL, RTOL);
 
@@ -201,12 +191,7 @@ fn a_view_the_gemm_cannot_read_in_place_takes_im2col() {
     let big = up(&m, &host(&padded, &[padded.len()]));
     let xa = ok("narrow", big.narrow(16, x.shape(), x.strides()));
     let (got, ran) = counted(&m, || {
-        m.conv2d_forward(
-            &xa,
-            &offset_view(&m, &w, 3, 55),
-            Some(&offset_view(&m, &b, 7, 56)),
-            p,
-        )
+        m.conv2d_forward(&xa, &offset_view(&m, &w, 3, 55), Some(&offset_view(&m, &b, 7, 56)), p)
     });
     skipped(&ran, true);
     same_tensor("aligned window, odd weight", &got, &want, ATOL, RTOL);
@@ -235,10 +220,7 @@ fn a_pointwise_conv_of_a_neck_scale_matches_the_old_route() {
     let old = via_im2col_and_linear(&m, &xh, &wh, Some(&bh));
     let new = down(&got);
     close("72x72", &new, &old, ATOL, RTOL);
-    eprintln!(
-        "BITS 72x72: equal to the old route {}",
-        bits(&new) == bits(&old)
-    );
+    eprintln!("BITS 72x72: equal to the old route {}", bits(&new) == bits(&old));
 }
 
 #[test]
@@ -335,22 +317,11 @@ fn a_bf16_exact_pointwise_conv_runs_the_bf16_lane() {
         // The CPU reference on the same bf16-exact values.
         let want = ok(
             "cpu",
-            cpu().conv2d_forward(
-                &host(&down(&xp), x.shape()),
-                &host(&down(&wp), w.shape()),
-                Some(&bh),
-                p,
-            ),
+            cpu().conv2d_forward(&host(&down(&xp), x.shape()), &host(&down(&wp), w.shape()), Some(&bh), p),
         );
         let want = ok("want", want.to_f32_vec());
         close("bf16 lane vs cpu", &down(&lane), &want, 1e-4, 1e-4);
-        close(
-            "bf16 lane vs exact",
-            &down(&lane),
-            &down(&exact),
-            1e-4,
-            1e-4,
-        );
+        close("bf16 lane vs exact", &down(&lane), &down(&exact), 1e-4, 1e-4);
         if !m.has_tensorops() {
             assert_eq!(bits(&down(&lane)), bits(&down(&exact)), "no TensorOps");
         }
@@ -381,10 +352,7 @@ fn the_pointwise_bf16_lane_charges_its_operand_copies() {
             Err(OjasError::CapacityExceeded { .. })
         ));
     } else {
-        ok(
-            "no TensorOps: no copies",
-            tight.conv2d_forward(&x, &w, None, p),
-        );
+        ok("no TensorOps: no copies", tight.conv2d_forward(&x, &w, None, p));
     }
     ok("exact lane", tight.conv2d_forward(&xp, &wp, None, p));
 }

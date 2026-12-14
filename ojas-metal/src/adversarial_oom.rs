@@ -48,9 +48,7 @@ fn tessls_real_message_shapes_classify_for_every_size() {
     for _ in 0..20_000 {
         let n = edge(&mut rng);
         assert_eq!(
-            classify_alloc(&format!(
-                "buffer request {n} exceeds host/device allocation limit"
-            )),
+            classify_alloc(&format!("buffer request {n} exceeds host/device allocation limit")),
             AllocFailure::Limit
         );
         assert_eq!(
@@ -70,18 +68,7 @@ fn tessls_real_message_shapes_classify_for_every_size() {
 #[test]
 fn a_message_with_the_limit_text_is_never_retried() {
     let mut rng = Rng(0xB0_07);
-    let noise = [
-        "",
-        " ",
-        "\n",
-        "x",
-        "é",
-        "日本語",
-        "newBuffer(",
-        ") failed",
-        "\0",
-        "🙂",
-    ];
+    let noise = ["", " ", "\n", "x", "é", "日本語", "newBuffer(", ") failed", "\0", "🙂"];
     for _ in 0..20_000 {
         let limit = if rng.below(2) == 0 { LIMIT_A } else { LIMIT_B };
         let pick = |rng: &mut Rng| noise[rng.below(noise.len() as u64) as usize];
@@ -210,8 +197,7 @@ fn random_text_never_panics_and_only_known_shapes_match() {
 
 fn worker() -> (Worker, Arc<Waits>) {
     let waits = Arc::new(Waits::default());
-    let w =
-        Worker::open(Arc::clone(&waits), ojas_core::Budget::new(1 << 44)).expect("Metal device");
+    let w = Worker::open(Arc::clone(&waits), ojas_core::Budget::new(1 << 44)).expect("Metal device");
     (w, waits)
 }
 
@@ -230,13 +216,7 @@ fn a_failed_retry_restores_the_pool_cap_and_counters() {
         Err("newBuffer(4096) failed".to_string())
     });
     assert!(
-        matches!(
-            r,
-            Err(OjasError::CapacityExceeded {
-                requested: 4096,
-                ..
-            })
-        ),
+        matches!(r, Err(OjasError::CapacityExceeded { requested: 4096, .. })),
         "{r:?}"
     );
     assert_eq!(calls, 3);
@@ -265,10 +245,7 @@ fn a_different_error_between_attempts_decides_the_outcome() {
             "rounded buffer size exceeds device limit".to_string()
         })
     });
-    assert!(
-        matches!(r, Err(OjasError::CapacityExceeded { .. })),
-        "{r:?}"
-    );
+    assert!(matches!(r, Err(OjasError::CapacityExceeded { .. })), "{r:?}");
     assert_eq!(calls, 2, "a permanent refusal on the retry ends it");
 
     calls = 0;
@@ -315,10 +292,7 @@ fn partial_allocations_are_released_after_the_final_refusal() {
         let _b = w.rt.alloc_buffer(2 << 20)?;
         Err("newBuffer(1048576) failed".to_string())
     });
-    assert!(
-        matches!(r, Err(OjasError::CapacityExceeded { .. })),
-        "{r:?}"
-    );
+    assert!(matches!(r, Err(OjasError::CapacityExceeded { .. })), "{r:?}");
     w.recycle().unwrap();
     w.drop_pool();
     assert_eq!(
@@ -349,9 +323,7 @@ fn a_sibling_runtime_cannot_open_inside_a_measurement() {
         drop(held);
     });
     assert!(
-        opened_rx
-            .recv_timeout(std::time::Duration::from_millis(300))
-            .is_err(),
+        opened_rx.recv_timeout(std::time::Duration::from_millis(300)).is_err(),
         "a sibling opened a runtime and allocated inside the measurement"
     );
     assert_eq!(gauge::live_bytes(&w.rt, &measuring), base);
@@ -426,13 +398,7 @@ fn dropped_partial_buffers_count_toward_a_wait_trigger() {
 fn permanent_refusals_report_the_callers_size_and_cost_nothing() {
     let (w, waits) = worker();
     let before = waits.snapshot();
-    let big = [
-        (isize::MAX as usize) + 1,
-        usize::MAX - 1,
-        usize::MAX,
-        1 << 62,
-        1 << 48,
-    ];
+    let big = [(isize::MAX as usize) + 1, usize::MAX - 1, usize::MAX, 1 << 62, 1 << 48];
     for bytes in big {
         let r = w.alloc(bytes);
         assert!(
@@ -454,10 +420,7 @@ fn a_poisoned_runtime_is_backend_not_capacity() {
     let (w, waits) = worker();
     let before = waits.snapshot();
     let r: Res<()> = w.retrying(8, || {
-        Err(
-            "runtime is poisoned after encode/submit failure (newBuffer(8) failed); recreate it"
-                .to_string(),
-        )
+        Err("runtime is poisoned after encode/submit failure (newBuffer(8) failed); recreate it".to_string())
     });
     assert!(matches!(r, Err(OjasError::Backend { .. })), "{r:?}");
     assert_eq!(waits.snapshot(), before, "no commit for a non-allocation");

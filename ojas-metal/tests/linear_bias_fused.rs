@@ -41,10 +41,7 @@ fn case(m: &MetalBackend, x_shape: &[usize], out: usize, seed: u64) {
     let got = ok("fused", m.linear_bias_forward(&x, &w, &b));
     ok("sync", m.sync());
     assert_eq!(
-        (
-            m.kernel_dispatches(FUSED) - fused0,
-            m.kernel_dispatches(BCAST) - bcast0
-        ),
+        (m.kernel_dispatches(FUSED) - fused0, m.kernel_dispatches(BCAST) - bcast0),
         (1, 0),
         "{x_shape:?} x [{out},{kin}]: ({FUSED}, {BCAST}) dispatches"
     );

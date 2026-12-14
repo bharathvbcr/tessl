@@ -20,9 +20,7 @@ pub(super) fn extents(op: &'static str, g: &PoolGeom) -> Res<(usize, usize)> {
         return Err(metal_err(format!("{op}: a pooling extent is zero")));
     }
     // The last window starts at (oh - 1) * sh and spans kh rows.
-    let reach = |count: u32, stride: u32, span: u32| {
-        (u64::from(count) - 1) * u64::from(stride) + u64::from(span)
-    };
+    let reach = |count: u32, stride: u32, span: u32| (u64::from(count) - 1) * u64::from(stride) + u64::from(span);
     if reach(g.oh, sh, kh) > u64::from(g.h) || reach(g.ow, sw, kw) > u64::from(g.w) {
         return Err(metal_err(format!(
             "{op}: the windows do not fit a [{}, {}] image",

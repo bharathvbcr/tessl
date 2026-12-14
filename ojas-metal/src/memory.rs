@@ -61,10 +61,7 @@ impl MemoryProbe for MetalMemory {
     /// they run, uncharged once dropped) build up under another cap before
     /// the same wait. The one command that passes the cap is not counted.
     fn pool_cache_bytes(&self) -> MemoryReport {
-        MemoryReport::Known(
-            self.pool_cache_cap
-                .saturating_add(self.mem_cap.saturating_mul(2)),
-        )
+        MemoryReport::Known(self.pool_cache_cap.saturating_add(self.mem_cap.saturating_mul(2)))
     }
 
     /// From the device itself rather than the host profile, so a device

@@ -108,10 +108,7 @@ mod probe {
                 ("linb36k", m.linear_bias_forward(&x36, &w256, &bias256)),
                 ("lin5k_up", m.linear_forward(&x5, &w2048)),
                 ("linb5k_up", m.linear_bias_forward(&x5, &w2048, &bias2048)),
-                (
-                    "linb5k_down",
-                    m.linear_bias_forward(&x5k2, &w_down, &bias256),
-                ),
+                ("linb5k_down", m.linear_bias_forward(&x5k2, &w_down, &bias256)),
             ];
             m.sync().expect("sync");
             for (name, t) in outs {
@@ -154,10 +151,7 @@ mod probe {
                 "resadd36k",
                 Box::new(|| drop(m.residual_add_forward(&a36, &b36).expect("resadd"))),
             ),
-            (
-                "lin36k",
-                Box::new(|| drop(m.linear_forward(&x36, &w256).expect("lin"))),
-            ),
+            ("lin36k", Box::new(|| drop(m.linear_forward(&x36, &w256).expect("lin")))),
             (
                 "linb36k",
                 Box::new(|| drop(m.linear_bias_forward(&x36, &w256, &bias256).expect("linb"))),
@@ -172,12 +166,7 @@ mod probe {
             ),
             (
                 "linb5k_up",
-                Box::new(|| {
-                    drop(
-                        m.linear_bias_forward(&x5, &w2048, &bias2048)
-                            .expect("linb5"),
-                    )
-                }),
+                Box::new(|| drop(m.linear_bias_forward(&x5, &w2048, &bias2048).expect("linb5"))),
             ),
         ];
         let counts = || {
@@ -189,11 +178,7 @@ mod probe {
         let mut per_call: Vec<Vec<u64>> = vec![Vec::new(); arms.len()];
         for round in 0..warmups + runs {
             for step in 0..arms.len() {
-                let i = if round % 2 == 0 {
-                    step
-                } else {
-                    arms.len() - 1 - step
-                };
+                let i = if round % 2 == 0 { step } else { arms.len() - 1 - step };
                 m.sync().expect("sync");
                 let before = counts();
                 let t = Instant::now();

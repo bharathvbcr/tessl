@@ -42,13 +42,7 @@ fn chain(m: &MetalBackend, x: &Tensor) -> WaitCounts {
 }
 
 fn refused_out_of_range<T: std::fmt::Debug>(r: Result<T, OjasError>) -> bool {
-    matches!(
-        r,
-        Err(OjasError::OutOfRange {
-            op: "set_mem_cap",
-            ..
-        })
-    )
+    matches!(r, Err(OjasError::OutOfRange { op: "set_mem_cap", .. }))
 }
 
 #[test]
@@ -105,16 +99,8 @@ fn a_zero_or_over_budget_cap_is_refused_and_leaves_the_cap_unchanged() {
     assert!(refused_out_of_range(m.set_mem_cap(0)));
     assert!(refused_out_of_range(m.set_mem_cap(64 * MIB + 1)));
     assert!(refused_out_of_range(m.set_mem_cap(u64::MAX)));
-    assert_eq!(
-        ok("mem_cap", m.mem_cap()),
-        default,
-        "refusals change nothing"
-    );
-    assert_eq!(
-        chain(&m, &x),
-        counts,
-        "a refused cap leaves the waits as they were"
-    );
+    assert_eq!(ok("mem_cap", m.mem_cap()), default, "refusals change nothing");
+    assert_eq!(chain(&m, &x), counts, "a refused cap leaves the waits as they were");
 
     // The budget is accepted; one byte past it was not.
     ok("set_mem_cap", m.set_mem_cap(64 * MIB));
@@ -191,11 +177,7 @@ fn reading_the_cap_issues_no_device_command() {
     for _ in 0..3 {
         assert_eq!(ok("mem_cap", m.mem_cap()), 3 * MIB);
     }
-    assert_eq!(
-        m.wait_counts(),
-        counts,
-        "a read of the cap waited for a commit"
-    );
+    assert_eq!(m.wait_counts(), counts, "a read of the cap waited for a commit");
     assert_eq!(m.dispatches(), dispatches);
     the_frees_are_still_pending(&m, &x, &counts);
 }

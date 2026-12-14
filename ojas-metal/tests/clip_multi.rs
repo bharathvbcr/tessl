@@ -43,10 +43,7 @@ fn clip_norm_is_one_scope_and_scale_goes_by_slot_groups() {
         let got = m.download(d).unwrap().to_f32_vec().unwrap();
         let want = h.to_f32_vec().unwrap();
         for (j, (a, b)) in got.iter().zip(&want).enumerate() {
-            assert!(
-                (a - b).abs() <= 1e-6 + 1e-5 * b.abs(),
-                "{i}[{j}]: {a} vs {b}"
-            );
+            assert!((a - b).abs() <= 1e-6 + 1e-5 * b.abs(), "{i}[{j}]: {a} vs {b}");
         }
     }
 }
@@ -68,11 +65,7 @@ fn every_last_group_size_scales_like_the_cpu() {
         let before = m.dispatches();
         let gn = m.clip_grad_norm(&mut dg, cn * 0.5).unwrap();
         m.sync().unwrap();
-        assert_eq!(
-            m.dispatches() - before,
-            1 + count.div_ceil(24) as u64,
-            "count {count}"
-        );
+        assert_eq!(m.dispatches() - before, 1 + count.div_ceil(24) as u64, "count {count}");
         assert!((gn - cn).abs() <= 1e-5 * cn, "count {count}: {gn} vs {cn}");
         c.clip_grad_norm(&mut hg, cn * 0.5).unwrap();
         for (i, (d, h)) in dg.iter().zip(&hg).enumerate() {
@@ -94,10 +87,7 @@ fn clip_norm_of_huge_values_is_finite_and_right() {
     let big = 1.0e30f32;
     let mut a = vec![big; 5000];
     a[4999] = -2.0 * big;
-    let mut dg = vec![
-        m.upload(&vec1(&a)).unwrap(),
-        m.upload(&vec1(&[0.5 * big; 3])).unwrap(),
-    ];
+    let mut dg = vec![m.upload(&vec1(&a)).unwrap(), m.upload(&vec1(&[0.5 * big; 3])).unwrap()];
     let norm = m.clip_grad_norm(&mut dg, f32::MAX).unwrap();
     let want = (f64::from(big) * (4999.0f64 + 4.0 + 0.75).sqrt()) as f32;
     assert!(norm.is_finite(), "{norm}");
@@ -146,10 +136,7 @@ fn the_norm_is_the_same_bits_in_any_order() {
         })
         .collect();
     let norm = |order: &[usize]| {
-        let mut dg: Vec<Tensor> = order
-            .iter()
-            .map(|&i| m.upload(&vec1(&hv[i])).unwrap())
-            .collect();
+        let mut dg: Vec<Tensor> = order.iter().map(|&i| m.upload(&vec1(&hv[i])).unwrap()).collect();
         m.clip_grad_norm(&mut dg, f32::MAX).unwrap()
     };
     let fwd: Vec<usize> = (0..300).collect();
@@ -175,11 +162,7 @@ fn clip_norm_of_tiny_values_is_right() {
     let v: Vec<f32> = values(9000, 41, 1.0).iter().map(|x| x * 1.0e-30).collect();
     let mut dg = vec![m.upload(&vec1(&v)).unwrap()];
     let norm = m.clip_grad_norm(&mut dg, 1.0).unwrap();
-    let want = v
-        .iter()
-        .map(|&x| f64::from(x) * f64::from(x))
-        .sum::<f64>()
-        .sqrt();
+    let want = v.iter().map(|&x| f64::from(x) * f64::from(x)).sum::<f64>().sqrt();
     assert!(
         norm > 0.0 && (f64::from(norm) - want).abs() <= 1e-6 * want,
         "{norm} vs {want}"

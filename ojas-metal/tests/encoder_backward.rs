@@ -24,9 +24,7 @@
 mod common;
 
 use common::*;
-use ojas_core::{
-    Backend, BackendCore, BackendFloat, BackendModule, Budget, Numerics, OjasError, Tensor,
-};
+use ojas_core::{Backend, BackendCore, BackendFloat, BackendModule, Budget, Numerics, OjasError, Tensor};
 use ojas_cpu::CpuBackend;
 use ojas_metal::MetalBackend;
 use ojas_oracle::encoder_golden::{check, Tolerances};
@@ -64,9 +62,10 @@ fn cpu() -> CpuBackend {
 fn err(got: &[f32], want: &[f32]) -> f64 {
     assert_eq!(got.len(), want.len());
     let scale = want.iter().fold(0.0f64, |m, w| m.max(f64::from(w.abs())));
-    let worst = got.iter().zip(want).fold(0.0f64, |m, (g, w)| {
-        m.max((f64::from(*g) - f64::from(*w)).abs())
-    });
+    let worst = got
+        .iter()
+        .zip(want)
+        .fold(0.0f64, |m, (g, w)| m.max((f64::from(*g) - f64::from(*w)).abs()));
     if scale == 0.0 {
         worst
     } else {
@@ -77,11 +76,7 @@ fn err(got: &[f32], want: &[f32]) -> f64 {
 /// Metal's `got` against the CPU's `want` (a host tensor), within `tol`.
 fn near(what: &str, got: &Tensor, want: &Tensor, tol: f64) {
     assert_eq!(got.shape(), want.shape(), "{what}: shape");
-    assert_eq!(
-        got.device(),
-        Some(ojas_core::BackendId::Metal),
-        "{what}: residency"
-    );
+    assert_eq!(got.device(), Some(ojas_core::BackendId::Metal), "{what}: residency");
     let (g, w) = (down(got), ok(what, want.to_f32_vec()));
     assert!(g.iter().all(|v| v.is_finite()), "{what}: non-finite");
     let e = err(&g, &w);
@@ -89,12 +84,7 @@ fn near(what: &str, got: &Tensor, want: &Tensor, tol: f64) {
     assert!(e <= tol, "{what}: {e:e} > {tol:e}");
 }
 
-fn near_affine(
-    what: &str,
-    got: &ojas_core::AffineGrad,
-    want: &ojas_core::AffineGrad,
-    tols: [f64; 3],
-) {
+fn near_affine(what: &str, got: &ojas_core::AffineGrad, want: &ojas_core::AffineGrad, tols: [f64; 3]) {
     near(&format!("{what} dx"), &got.input, &want.input, tols[0]);
     near(&format!("{what} dw"), &got.weight, &want.weight, tols[1]);
     near(&format!("{what} db"), &got.bias, &want.bias, tols[2]);
@@ -178,20 +168,9 @@ fn channel_layer_norm_backward_at_the_neck_shape_matches_the_cpu() {
         let want = ok("cpu", c.channel_layer_norm_backward(&x, &w, &b, &gy, 1e-6));
         let got = ok(
             "metal",
-            m.channel_layer_norm_backward(
-                &up(&m, &x),
-                &up(&m, &w),
-                &up(&m, &b),
-                &up(&m, &gy),
-                1e-6,
-            ),
+            m.channel_layer_norm_backward(&up(&m, &x), &up(&m, &w), &up(&m, &b), &up(&m, &gy), 1e-6),
         );
-        near_affine(
-            &format!("cln {shape:?}"),
-            &got,
-            &want,
-            [DX_TOL, SUM_TOL, SUM_TOL],
-        );
+        near_affine(&format!("cln {shape:?}"), &got, &want, [DX_TOL, SUM_TOL, SUM_TOL]);
     }
 }
 
@@ -207,26 +186,11 @@ fn channel_layer_norm_backward_of_flat_channels_takes_the_row_path() {
         let want = ok("cpu", c.channel_layer_norm_backward(&x, &w, &b, &gy, 1e-5));
         let got = ok(
             "metal",
-            m.channel_layer_norm_backward(
-                &up(&m, &x),
-                &up(&m, &w),
-                &up(&m, &b),
-                &up(&m, &gy),
-                1e-5,
-            ),
+            m.channel_layer_norm_backward(&up(&m, &x), &up(&m, &w), &up(&m, &b), &up(&m, &gy), 1e-5),
         );
-        near_affine(
-            &format!("cln {shape:?}"),
-            &got,
-            &want,
-            [DX_TOL, SUM_TOL, SUM_TOL],
-        );
+        near_affine(&format!("cln {shape:?}"), &got, &want, [DX_TOL, SUM_TOL, SUM_TOL]);
         ok("sync", m.sync());
-        assert_eq!(
-            m.kernel_dispatches("ojas_ln_bwd_rows"),
-            rows + 1,
-            "{shape:?}"
-        );
+        assert_eq!(m.kernel_dispatches("ojas_ln_bwd_rows"), rows + 1, "{shape:?}");
         assert_eq!(m.kernel_dispatches("ojas_cln_bwd_pos"), pos, "{shape:?}");
     }
 }
@@ -245,8 +209,8 @@ fn gelu_erf_backward_covers_the_tails_and_the_saturation_edge() {
     let (m, c) = (metal(), cpu());
     let mut xs: Vec<f32> = (-120..=120).map(|i| i as f32 * 0.1).collect();
     xs.extend([
-        1e-20, -1e-20, 0.0, -0.0, 8.99, 9.01, -8.99, -9.01, 14.0, -14.0, 18.5, -18.5, 25.0, -25.0,
-        1e5, -1e5, 1e30, -1e30,
+        1e-20, -1e-20, 0.0, -0.0, 8.99, 9.01, -8.99, -9.01, 14.0, -14.0, 18.5, -18.5, 25.0, -25.0, 1e5, -1e5, 1e30,
+        -1e30,
     ]);
     let n = xs.len();
     let x = host(&xs, &[n]);
@@ -256,12 +220,7 @@ fn gelu_erf_backward_covers_the_tails_and_the_saturation_edge() {
         let gy = host(&values(n, 23, scale), &[n]);
         let want = ok("cpu", c.gelu_erf_backward(&x, &gy));
         let got = ok("metal", m.gelu_erf_backward(&up(&m, &x), &up(&m, &gy)));
-        near(
-            &format!("gelu tails, gradient {scale:e}"),
-            &got,
-            &want,
-            GELU_TOL,
-        );
+        near(&format!("gelu tails, gradient {scale:e}"), &got, &want, GELU_TOL);
     }
 }
 
@@ -332,27 +291,14 @@ fn linear_bias_backward_at_the_mlp_shape_matches_the_cpu() {
         "metal",
         m.linear_bias_backward(&up(&m, &x), &up(&m, &w), &up(&m, &b), &up(&m, &gy)),
     );
-    near_affine(
-        "linear_bias 5184x1024x4096",
-        &got,
-        &want,
-        [GEMM_TOL, GEMM_TOL, SUM_TOL],
-    );
+    near_affine("linear_bias 5184x1024x4096", &got, &want, [GEMM_TOL, GEMM_TOL, SUM_TOL]);
     // The input and weight gradients are linear_backward's, bit for bit.
     let (gx, gw) = ok(
         "linear_backward",
         m.linear_backward(&up(&m, &x), &up(&m, &w), &up(&m, &gy)),
     );
-    same_bits(
-        "linear_bias dx is linear_backward's",
-        &got.input,
-        &down_host(&gx),
-    );
-    same_bits(
-        "linear_bias dw is linear_backward's",
-        &got.weight,
-        &down_host(&gw),
-    );
+    same_bits("linear_bias dx is linear_backward's", &got.input, &down_host(&gx));
+    same_bits("linear_bias dw is linear_backward's", &got.weight, &down_host(&gw));
 }
 
 /// A device tensor's bits as a host tensor, to compare with `same_bits`.
@@ -370,12 +316,7 @@ fn linear_bias_backward_of_leading_axes_sums_all_the_rows() {
         "metal",
         m.linear_bias_backward(&up(&m, &x), &up(&m, &w), &up(&m, &b), &up(&m, &gy)),
     );
-    near_affine(
-        "linear_bias [3,5,7,16]",
-        &got,
-        &want,
-        [GEMM_TOL, GEMM_TOL, SUM_TOL],
-    );
+    near_affine("linear_bias [3,5,7,16]", &got, &want, [GEMM_TOL, GEMM_TOL, SUM_TOL]);
 }
 
 #[test]
@@ -404,12 +345,7 @@ fn layer_norm_backward_covers_every_row_length_path() {
             assert!(down(&got.input).iter().all(|v| *v == 0.0), "dim 1 dx");
         }
         let dx_tol = if dim == 2 { 1.5e-3 } else { DX_TOL };
-        near_affine(
-            &format!("ln {rows}x{dim}"),
-            &got,
-            &want,
-            [dx_tol, SUM_TOL, SUM_TOL],
-        );
+        near_affine(&format!("ln {rows}x{dim}"), &got, &want, [dx_tol, SUM_TOL, SUM_TOL]);
     }
 }
 
@@ -420,17 +356,11 @@ fn layer_norm_f64(x: &[f32], w: &[f32], gy: &[f32], dim: usize, eps: f64) -> [Ve
     let rows = x.len() / dim;
     let (mut dx, mut dw, mut db) = (vec![0.0; x.len()], vec![0.0; dim], vec![0.0; dim]);
     for r in 0..rows {
-        let row: Vec<f64> = x[r * dim..(r + 1) * dim]
-            .iter()
-            .map(|v| f64::from(*v))
-            .collect();
+        let row: Vec<f64> = x[r * dim..(r + 1) * dim].iter().map(|v| f64::from(*v)).collect();
         let mean = row.iter().sum::<f64>() / dim as f64;
         let var = row.iter().map(|v| (v - mean) * (v - mean)).sum::<f64>() / dim as f64;
         let rstd = 1.0 / (var + eps).sqrt();
-        let g: Vec<f64> = gy[r * dim..(r + 1) * dim]
-            .iter()
-            .map(|v| f64::from(*v))
-            .collect();
+        let g: Vec<f64> = gy[r * dim..(r + 1) * dim].iter().map(|v| f64::from(*v)).collect();
         let dxhat: Vec<f64> = g.iter().zip(w).map(|(g, w)| g * f64::from(*w)).collect();
         let xhat: Vec<f64> = row.iter().map(|v| (v - mean) * rstd).collect();
         let m1 = dxhat.iter().sum::<f64>() / dim as f64;
@@ -454,10 +384,7 @@ fn layer_norm_backward_keeps_its_accuracy_on_rows_with_a_large_mean() {
     let (rows, dim) = (64usize, 1024usize);
     // Mean 1000, deviation 1: a one-pass or f32-accumulated variance loses
     // every digit of it.
-    let x: Vec<f32> = values(rows * dim, 111, 1.7)
-        .iter()
-        .map(|v| v + 1000.0)
-        .collect();
+    let x: Vec<f32> = values(rows * dim, 111, 1.7).iter().map(|v| v + 1000.0).collect();
     let (gy, w) = (values(rows * dim, 112, 1.0), values(dim, 113, 0.4));
     let w: Vec<f32> = w.iter().map(|v| 1.0 + v).collect();
     let b = vec![0.0f32; dim];
@@ -495,15 +422,9 @@ fn the_broadcast_and_bias_sums_are_correctly_rounded_over_a_long_reduction() {
     let want = g.iter().map(|v| f64::from(*v)).sum::<f64>();
     let a = up(&m, &host(&[0.0], &[1]));
     let b = up(&m, &host(&vec![0.0; n], &[n]));
-    let (ga, _) = ok(
-        "metal",
-        m.broadcast_add_backward(&a, &b, &up(&m, &host(&g, &[n]))),
-    );
+    let (ga, _) = ok("metal", m.broadcast_add_backward(&a, &b, &up(&m, &host(&g, &[n]))));
     let got = f64::from(down(&ga)[0]);
-    assert!(
-        (got - want).abs() <= want.abs() * 1.3e-7,
-        "{got} vs the f64 sum {want}"
-    );
+    assert!((got - want).abs() <= want.abs() * 1.3e-7, "{got} vs the f64 sum {want}");
 }
 
 #[test]
@@ -536,10 +457,7 @@ fn adversarial_double_single_precision_n5184_d2_and_error_free_transforms() {
         let (p, pe) = two_prod(a, b);
         let exact_prod = f64::from(a) * f64::from(b);
         let recovered_prod = f64::from(p) + f64::from(pe);
-        assert_eq!(
-            recovered_prod, exact_prod,
-            "eb_two_prod failed on ({a}, {b})"
-        );
+        assert_eq!(recovered_prod, exact_prod, "eb_two_prod failed on ({a}, {b})");
     }
 
     // Residual subnormal boundary verification:
@@ -557,10 +475,7 @@ fn adversarial_double_single_precision_n5184_d2_and_error_free_transforms() {
 
     // 2. ViT sequence length N=5184, small head dimension D=2:
     let (rows, dim) = (5184usize, 2usize);
-    let x: Vec<f32> = values(rows * dim, 991, 1.5)
-        .iter()
-        .map(|v| v + 1000.0)
-        .collect();
+    let x: Vec<f32> = values(rows * dim, 991, 1.5).iter().map(|v| v + 1000.0).collect();
     let gy: Vec<f32> = values(rows * dim, 992, 1.0);
     let w = vec![1.2f32, 0.8f32];
     let b = vec![0.1f32, -0.1f32];
@@ -597,10 +512,7 @@ fn every_backward_repeats_its_bits() {
         up(&m, &rand(&[5184, 1024], 1, 3.0)),
         up(&m, &rand(&[5184, 1024], 2, 1.0)),
     );
-    let (w, b) = (
-        up(&m, &near_one(&[1024], 3)),
-        up(&m, &rand(&[1024], 4, 0.3)),
-    );
+    let (w, b) = (up(&m, &near_one(&[1024], 3)), up(&m, &rand(&[1024], 4, 0.3)));
     let img = up(&m, &rand(&[2, 64, 40, 40], 5, 2.0));
     let img_g = up(&m, &rand(&[2, 64, 40, 40], 6, 1.0));
     let (cw, cb) = (up(&m, &near_one(&[64], 7)), up(&m, &rand(&[64], 8, 0.3)));
@@ -608,10 +520,7 @@ fn every_backward_repeats_its_bits() {
     let row = up(&m, &rand(&[1024], 10, 1.0));
     let run = || -> Vec<Vec<u32>> {
         let ln = ok("ln", m.layer_norm_backward(&x, &w, &b, &gy, 1e-6));
-        let cln = ok(
-            "cln",
-            m.channel_layer_norm_backward(&img, &cw, &cb, &img_g, 1e-6),
-        );
+        let cln = ok("cln", m.channel_layer_norm_backward(&img, &cw, &cb, &img_g, 1e-6));
         let sm = ok("softmax", m.softmax_backward(&x, &gy));
         let ge = ok("gelu", m.gelu_erf_backward(&x, &gy));
         let (ba, bb) = ok("badd", m.broadcast_add_backward(&big, &row, &gy));
@@ -630,10 +539,7 @@ fn every_backward_repeats_its_bits() {
 fn each_backward_dispatches_its_own_kernels() {
     let m = metal();
     let count = |k: &str| m.kernel_dispatches(k);
-    let (x, gy) = (
-        up(&m, &rand(&[64, 128], 1, 1.0)),
-        up(&m, &rand(&[64, 128], 2, 1.0)),
-    );
+    let (x, gy) = (up(&m, &rand(&[64, 128], 1, 1.0)), up(&m, &rand(&[64, 128], 2, 1.0)));
     let (w, b) = (up(&m, &near_one(&[128], 3)), up(&m, &rand(&[128], 4, 0.3)));
 
     let before = KERNELS.map(count);
@@ -648,24 +554,14 @@ fn each_backward_dispatches_its_own_kernels() {
     ok("gelu", m.gelu_erf_backward(&x, &gy));
     ok("softmax", m.softmax_backward(&x, &gy));
     ok("sync", m.sync());
-    let delta: Vec<u64> = KERNELS
-        .map(count)
-        .iter()
-        .zip(before)
-        .map(|(a, b)| a - b)
-        .collect();
+    let delta: Vec<u64> = KERNELS.map(count).iter().zip(before).map(|(a, b)| a - b).collect();
     assert_eq!(delta, [0, 0, 0, 0, 0, 1, 1, 0, 0], "gelu and softmax");
 
     // Equal shapes: one thread per element, no reduction, no second stage.
     let before = KERNELS.map(count);
     ok("badd", m.broadcast_add_backward(&x, &gy, &gy));
     ok("sync", m.sync());
-    let delta: Vec<u64> = KERNELS
-        .map(count)
-        .iter()
-        .zip(before)
-        .map(|(a, b)| a - b)
-        .collect();
+    let delta: Vec<u64> = KERNELS.map(count).iter().zip(before).map(|(a, b)| a - b).collect();
     assert_eq!(
         delta,
         [0, 0, 0, 0, 0, 0, 0, 2, 0],
@@ -676,37 +572,16 @@ fn each_backward_dispatches_its_own_kernels() {
     let before = KERNELS.map(count);
     ok("badd", m.broadcast_add_backward(&x, &w, &gy));
     ok("sync", m.sync());
-    let delta: Vec<u64> = KERNELS
-        .map(count)
-        .iter()
-        .zip(before)
-        .map(|(a, b)| a - b)
-        .collect();
-    assert_eq!(
-        delta,
-        [0, 0, 0, 0, 0, 0, 0, 2, 1],
-        "broadcast_add_backward, row bias"
-    );
+    let delta: Vec<u64> = KERNELS.map(count).iter().zip(before).map(|(a, b)| a - b).collect();
+    assert_eq!(delta, [0, 0, 0, 0, 0, 0, 0, 2, 1], "broadcast_add_backward, row bias");
 
     let img = up(&m, &rand(&[2, 8, 5, 5], 5, 1.0));
     let (cw, cb) = (up(&m, &near_one(&[8], 6)), up(&m, &rand(&[8], 7, 0.3)));
     let before = KERNELS.map(count);
-    ok(
-        "cln",
-        m.channel_layer_norm_backward(&img, &cw, &cb, &img, 1e-5),
-    );
+    ok("cln", m.channel_layer_norm_backward(&img, &cw, &cb, &img, 1e-5));
     ok("sync", m.sync());
-    let delta: Vec<u64> = KERNELS
-        .map(count)
-        .iter()
-        .zip(before)
-        .map(|(a, b)| a - b)
-        .collect();
-    assert_eq!(
-        delta,
-        [0, 0, 1, 1, 1, 0, 0, 0, 0],
-        "channel_layer_norm_backward"
-    );
+    let delta: Vec<u64> = KERNELS.map(count).iter().zip(before).map(|(a, b)| a - b).collect();
+    assert_eq!(delta, [0, 0, 1, 1, 1, 0, 0, 0, 0], "channel_layer_norm_backward");
 }
 
 // ---- faults ----
@@ -733,12 +608,7 @@ fn a_nan_or_infinity_in_any_operand_is_reported_naming_the_backward() {
             ];
             ops[at] = poisoned(&m, ops[at].shape(), 20 + at as u64, bad);
             let r = m.layer_norm_backward(&ops[0], &ops[1], &ops[2], &ops[3], 1e-5);
-            deferred(
-                &m,
-                &format!("layer_norm {bad} at {at}"),
-                r,
-                "layer_norm_backward",
-            );
+            deferred(&m, &format!("layer_norm {bad} at {at}"), r, "layer_norm_backward");
         }
         for at in 0..4 {
             let mut ops = [
@@ -797,28 +667,15 @@ fn a_nan_or_infinity_in_any_operand_is_reported_naming_the_backward() {
             &poisoned(&m, &[5], 3, bad),
             &clean(&[4, 5], 4),
         );
-        deferred(
-            &m,
-            &format!("linear_bias {bad} in the bias"),
-            r,
-            "linear_bias_backward",
-        );
+        deferred(&m, &format!("linear_bias {bad} in the bias"), r, "linear_bias_backward");
     }
 }
 
 #[test]
 fn an_overflowing_gradient_is_reported_not_returned_as_infinity() {
     let m = metal();
-    let (x, gy) = (
-        up(&m, &host(&[1.5, 0.5], &[2])),
-        up(&m, &host(&[f32::MAX, 1.0], &[2])),
-    );
-    deferred(
-        &m,
-        "gelu overflow",
-        m.gelu_erf_backward(&x, &gy),
-        "gelu_erf_backward",
-    );
+    let (x, gy) = (up(&m, &host(&[1.5, 0.5], &[2])), up(&m, &host(&[f32::MAX, 1.0], &[2])));
+    deferred(&m, "gelu overflow", m.gelu_erf_backward(&x, &gy), "gelu_erf_backward");
     let (xl, wl, bl) = (
         up(&m, &rand(&[2, 8], 1, 1.0)),
         up(&m, &host(&[3.0e38; 8], &[8])),
@@ -847,11 +704,7 @@ fn a_variance_that_is_not_positive_is_reported_as_on_the_cpu() {
     let (m, c) = (metal(), cpu());
     // A constant row with eps 0: rstd is infinite.
     let x = host(&[2.0; 8], &[1, 8]);
-    let (w, b, gy) = (
-        host(&[1.0; 8], &[8]),
-        host(&[0.0; 8], &[8]),
-        rand(&[1, 8], 1, 1.0),
-    );
+    let (w, b, gy) = (host(&[1.0; 8], &[8]), host(&[0.0; 8], &[8]), rand(&[1, 8], 1, 1.0));
     let cpu_err = c.layer_norm_backward(&x, &w, &b, &gy, 0.0).unwrap_err();
     assert!(
         matches!(
@@ -980,22 +833,14 @@ fn a_malformed_call_is_refused_with_the_cpus_error() {
             "badd incompatible",
             Box::new({
                 let (a, b, g) = (r(&[3, 4]), r(&[5]), r(&[3, 4]));
-                move |be| {
-                    be.broadcast_add_backward(&a, &b, &g)
-                        .err()
-                        .map(|e| format!("{e:?}"))
-                }
+                move |be| be.broadcast_add_backward(&a, &b, &g).err().map(|e| format!("{e:?}"))
             }),
         ),
         (
             "bmul grad shape",
             Box::new({
                 let (a, b, g) = (r(&[3, 4]), r(&[4]), r(&[4, 3]));
-                move |be| {
-                    be.broadcast_mul_backward(&a, &b, &g)
-                        .err()
-                        .map(|e| format!("{e:?}"))
-                }
+                move |be| be.broadcast_mul_backward(&a, &b, &g).err().map(|e| format!("{e:?}"))
             }),
         ),
         (
@@ -1006,33 +851,21 @@ fn a_malformed_call_is_refused_with_the_cpus_error() {
                     r(&[2]),
                     r(&[1, 1, 1, 1, 1, 1, 1, 1, 2]),
                 );
-                move |be| {
-                    be.broadcast_mul_backward(&a, &b, &g)
-                        .err()
-                        .map(|e| format!("{e:?}"))
-                }
+                move |be| be.broadcast_mul_backward(&a, &b, &g).err().map(|e| format!("{e:?}"))
             }),
         ),
         (
             "linear_bias grad shape",
             Box::new({
                 let (x, w, b, g) = (r(&[4, 8]), r(&[5, 8]), r(&[5]), r(&[4, 6]));
-                move |be| {
-                    be.linear_bias_backward(&x, &w, &b, &g)
-                        .err()
-                        .map(|e| format!("{e:?}"))
-                }
+                move |be| be.linear_bias_backward(&x, &w, &b, &g).err().map(|e| format!("{e:?}"))
             }),
         ),
         (
             "linear_bias bias shape",
             Box::new({
                 let (x, w, b, g) = (r(&[4, 8]), r(&[5, 8]), r(&[4]), r(&[4, 5]));
-                move |be| {
-                    be.linear_bias_backward(&x, &w, &b, &g)
-                        .err()
-                        .map(|e| format!("{e:?}"))
-                }
+                move |be| be.linear_bias_backward(&x, &w, &b, &g).err().map(|e| format!("{e:?}"))
             }),
         ),
     ];
@@ -1090,11 +923,7 @@ fn an_over_budget_backward_is_refused_and_leaves_no_charge() {
     let before = ok("live", m.budget().live_bytes());
     let e = m.layer_norm_backward(&x, &w, &b, &g, 1e-5).unwrap_err();
     assert!(matches!(e, OjasError::CapacityExceeded { .. }), "{e:?}");
-    assert_eq!(
-        ok("live", m.budget().live_bytes()),
-        before,
-        "a refusal left a charge"
-    );
+    assert_eq!(ok("live", m.budget().live_bytes()), before, "a refusal left a charge");
 }
 
 #[test]
@@ -1106,19 +935,12 @@ fn a_broadcast_gradients_partial_sums_are_charged_to_the_budget() {
     let operand_bytes = 4 * (2 * rows * cols + cols) as u64;
     let outputs = 4 * (rows * cols + cols) as u64;
     let m = MetalBackend::new(Budget::new(operand_bytes + outputs + (100 << 10))).expect("device");
-    let (a, b) = (
-        up(&m, &rand(&[rows, cols], 3, 1.0)),
-        up(&m, &rand(&[cols], 1, 1.0)),
-    );
+    let (a, b) = (up(&m, &rand(&[rows, cols], 3, 1.0)), up(&m, &rand(&[cols], 1, 1.0)));
     let g = up(&m, &rand(&[rows, cols], 2, 1.0));
     let before = ok("live", m.budget().live_bytes());
     let e = m.broadcast_add_backward(&a, &b, &g).unwrap_err();
     assert!(matches!(e, OjasError::CapacityExceeded { .. }), "{e:?}");
-    assert_eq!(
-        ok("live", m.budget().live_bytes()),
-        before,
-        "a refusal left a charge"
-    );
+    assert_eq!(ok("live", m.budget().live_bytes()), before, "a refusal left a charge");
     // With room for the partials the same call is exact to the CPU.
     let roomy = MetalBackend::new(Budget::new(1 << 30)).expect("device");
     let (a, b) = (

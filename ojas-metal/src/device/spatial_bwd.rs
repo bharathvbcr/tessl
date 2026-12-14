@@ -22,12 +22,7 @@ use super::{bind, u32_of, Worker, ST_IN, ST_OUT};
 use crate::link::{metal_err, Arg, ConvGeom, Lane, Reply, Res};
 
 /// The kernels of `kernels/spatial_bwd.metal`, preloaded with the rest.
-pub(super) const KERNELS: &[&str] = &[
-    "ojas_col2im",
-    "ojas_dwconv_bwd_x",
-    "ojas_dwconv_bwd_w",
-    "ojas_chan_sum",
-];
+pub(super) const KERNELS: &[&str] = &["ojas_col2im", "ojas_dwconv_bwd_x", "ojas_dwconv_bwd_w", "ojas_chan_sum"];
 
 /// The product of `dims` as an element count, or the op's overflow error.
 fn big(op: &'static str, dims: &[u32]) -> Res<usize> {
@@ -84,8 +79,7 @@ impl Worker {
         let out_c = g.o as usize;
         let cols_n = mul(op, rows, width)?;
         let w_n = mul(op, out_c, width)?;
-        if xv.n != in_n || wv.n != w_n || gv.n != out_n || bv.as_ref().is_some_and(|b| b.n != out_c)
-        {
+        if xv.n != in_n || wv.n != w_n || gv.n != out_n || bv.as_ref().is_some_and(|b| b.n != out_c) {
             return Err(metal_err(format!(
                 "{op}: buffers do not hold a [{}, {}, {}, {}] input, a [{}, {}, {kh}, {kw}] weight, \
                  a [{}, {}, {}, {}] output gradient and the bias asked for",
@@ -131,18 +125,10 @@ impl Worker {
         } else {
             let gemm = self.gemm_lane(Lane::ExactF32);
             let gy_t = self.tt(&gyp, &[rows, out_c])?;
-            gemm.nn(
-                &gy_t,
-                &self.mat(&wv, out_c, width)?,
-                &self.tt(&dcols, &[rows, width])?,
-            )
-            .map_err(metal_err)?;
-            gemm.tn(
-                &gy_t,
-                &self.tt(&cols, &[rows, width])?,
-                &self.tt(&gw, &[out_c, width])?,
-            )
-            .map_err(metal_err)?;
+            gemm.nn(&gy_t, &self.mat(&wv, out_c, width)?, &self.tt(&dcols, &[rows, width])?)
+                .map_err(metal_err)?;
+            gemm.tn(&gy_t, &self.tt(&cols, &[rows, width])?, &self.tt(&gw, &[out_c, width])?)
+                .map_err(metal_err)?;
         }
         let bf16_acc = u32::from(self.bf16_accum());
         self.k1("ojas_col2im", in_n, |b| {
@@ -288,19 +274,7 @@ impl Worker {
         }
         // gy as the input of a convolution of kernel == stride whose output
         // grid is this layer's input.
-        let words = [
-            g.o,
-            g.oh,
-            g.ow,
-            kh,
-            kw,
-            g.stride[0],
-            g.stride[1],
-            0,
-            0,
-            g.h,
-            g.w,
-        ];
+        let words = [g.o, g.oh, g.ow, kh, kw, g.stride[0], g.stride[1], 0, 0, g.h, g.w];
         self.k1("ojas_im2col", dcols.n, |b| {
             bind(b, &gv, 0);
             bind(b, &dcols, 1);
@@ -311,56 +285,27 @@ impl Worker {
         })?;
         // NCHW -> [n, h, w, c], as the forward permutes its input.
         let (ch, h, wd) = (g.c, g.h, g.w);
-        self.permute_into(
-            &xv,
-            &xp,
-            4,
-            &[g.batch, h, wd, ch],
-            &[ch * h * wd, wd, 1, h * wd],
-            &st,
-        )?;
+        self.permute_into(&xv, &xp, 4, &[g.batch, h, wd, ch], &[ch * h * wd, wd, 1, h * wd], &st)?;
         if self.bf16_accum() {
             self.gemm_nt(Lane::Bf16Accum, &dcols, &wv, &dxp, rows, okk, c)?;
             self.gemm_tn(Lane::Bf16Accum, &xp, &dcols, &gw, c, rows, okk)?;
         } else {
             let gemm = self.gemm_lane(Lane::ExactF32);
             let cols_t = self.tt(&dcols, &[rows, okk])?;
-            gemm.nt(
-                &cols_t,
-                &self.mat(&wv, c, okk)?,
-                &self.tt(&dxp, &[rows, c])?,
-            )
-            .map_err(metal_err)?;
-            gemm.tn(
-                &self.tt(&xp, &[rows, c])?,
-                &cols_t,
-                &self.tt(&gw, &[c, okk])?,
-            )
-            .map_err(metal_err)?;
+            gemm.nt(&cols_t, &self.mat(&wv, c, okk)?, &self.tt(&dxp, &[rows, c])?)
+                .map_err(metal_err)?;
+            gemm.tn(&self.tt(&xp, &[rows, c])?, &cols_t, &self.tt(&gw, &[c, okk])?)
+                .map_err(metal_err)?;
         }
         // [n, h, w, c] back to NCHW.
-        self.permute_into(
-            &dxp,
-            &gx,
-            4,
-            &[g.batch, ch, h, wd],
-            &[h * wd * ch, 1, wd * ch, ch],
-            &st,
-        )?;
+        self.permute_into(&dxp, &gx, 4, &[g.batch, ch, h, wd], &[h * wd * ch, 1, wd * ch, ch], &st)?;
         self.bias_grad(&gv, gb.as_ref(), g.batch, g.o, pixels_u)?;
         self.keep_grads(&st, gx, gw, gb)
     }
 
     /// `db` as `ojas_chan_sum` of the NCHW `gy` when a bias gradient was
     /// asked for.
-    fn bias_grad(
-        &self,
-        gy: &super::V,
-        db: Option<&super::V>,
-        batch: u32,
-        channels: u32,
-        pixels: u32,
-    ) -> Res<()> {
+    fn bias_grad(&self, gy: &super::V, db: Option<&super::V>, batch: u32, channels: u32, pixels: u32) -> Res<()> {
         let Some(db) = db else {
             return Ok(());
         };
@@ -377,13 +322,7 @@ impl Worker {
 
     /// Scan the gradients and hand them out: `dx`, `dw`, then `db` if there
     /// is one.
-    fn keep_grads(
-        &mut self,
-        st: &super::St,
-        gx: super::V,
-        gw: super::V,
-        gb: Option<super::V>,
-    ) -> Res<Reply> {
+    fn keep_grads(&mut self, st: &super::St, gx: super::V, gw: super::V, gb: Option<super::V>) -> Res<Reply> {
         self.check(st, &gx, ST_OUT)?;
         self.check(st, &gw, ST_OUT)?;
         let mut outs = vec![gx, gw];

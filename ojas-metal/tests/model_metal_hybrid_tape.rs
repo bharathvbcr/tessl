@@ -14,8 +14,7 @@ mod common;
 
 use ojas_autograd::{Tape, Var};
 use ojas_core::{
-    mrope_text_tables, Backend, BackendCore, Budget, MropeSection, Numerics, OjasError, Tensor,
-    METAL_GDN_KEY_DIM,
+    mrope_text_tables, Backend, BackendCore, Budget, MropeSection, Numerics, OjasError, Tensor, METAL_GDN_KEY_DIM,
 };
 use ojas_cpu::CpuBackend;
 use ojas_metal::MetalBackend;
@@ -99,12 +98,7 @@ fn run<Bk: Backend>(be: Bk, up: impl Fn(&Tensor) -> Tensor, checkpoint: bool) ->
     let r = t.leaf(up(&f(11, &[B, T, H, DV], -1.0, 1.0))).unwrap();
     let loss = t.mul(y, r).unwrap();
     t.backward(loss).unwrap();
-    let host = |x: &Tensor| {
-        x.to_host(&Budget::new(1 << 30))
-            .unwrap()
-            .to_f32_vec()
-            .unwrap()
-    };
+    let host = |x: &Tensor| x.to_host(&Budget::new(1 << 30)).unwrap().to_f32_vec().unwrap();
     let mut out = vec![host(t.value(y).unwrap())];
     out.extend(v.iter().map(|&v| host(t.grad(v).unwrap())));
     out
@@ -136,11 +130,7 @@ fn the_layer_on_metal_matches_the_cpu_tape() {
             })
             .fold(0.0f32, f32::max);
         eprintln!("{name}: {:.3e} of peak {peak:.3e}", worst / peak);
-        assert!(
-            worst / peak <= BOUND,
-            "{name}: {:.3e} of peak",
-            worst / peak
-        );
+        assert!(worst / peak <= BOUND, "{name}: {:.3e} of peak", worst / peak);
     }
 }
 
@@ -148,9 +138,7 @@ fn the_layer_on_metal_matches_the_cpu_tape() {
 fn a_checkpointed_layer_on_metal_gives_the_same_bits() {
     let Some(m) = metal() else { return };
     let bits = |r: Vec<Vec<f32>>| -> Vec<Vec<u32>> {
-        r.into_iter()
-            .map(|v| v.iter().map(|x| x.to_bits()).collect())
-            .collect()
+        r.into_iter().map(|v| v.iter().map(|x| x.to_bits()).collect()).collect()
     };
     let direct = bits(run(m.clone(), |x| m.upload(x).unwrap(), false));
     let ckpt = bits(run(m.clone(), |x| m.upload(x).unwrap(), true));

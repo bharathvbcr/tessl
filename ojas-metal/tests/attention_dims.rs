@@ -59,9 +59,7 @@ fn check(m: &MetalBackend, c: &Case, seed: u64) {
     let q = rand(&[c.b, c.h, c.tq, c.d], seed, 1.0);
     let k = rand(&[c.b, c.hkv, c.tk, c.d], seed + 1, 1.0);
     let v = rand(&[c.b, c.hkv, c.tk, c.d], seed + 2, 1.0);
-    let bias: Option<Tensor> = c
-        .bias
-        .map(|[b, h, t]| rand(&[b, h, t, c.tk], seed + 3, 2.0));
+    let bias: Option<Tensor> = c.bias.map(|[b, h, t]| rand(&[b, h, t, c.tk], seed + 3, 2.0));
     let lens: Option<Tensor> = c.lens.as_ref().map(|l| host_u32(l, &[l.len()]));
     let host_opts = AttentionOpts {
         causal: false,
@@ -99,18 +97,8 @@ fn head_dim_16_mask_decoder_cross_attention() {
 #[test]
 fn head_dim_256_memory_attention_with_bias_and_key_lengths() {
     let m = metal();
-    check(
-        &m,
-        &Case::new(1, 1, 1, 40, 70, 256).bias([1, 1, 40]).lens(&[50]),
-        4,
-    );
-    check(
-        &m,
-        &Case::new(2, 4, 2, 9, 33, 256)
-            .bias([2, 4, 1])
-            .lens(&[33, 5]),
-        5,
-    );
+    check(&m, &Case::new(1, 1, 1, 40, 70, 256).bias([1, 1, 40]).lens(&[50]), 4);
+    check(&m, &Case::new(2, 4, 2, 9, 33, 256).bias([2, 4, 1]).lens(&[33, 5]), 5);
 }
 
 #[test]
@@ -185,11 +173,6 @@ fn a_deferred_fault_names_the_inference_form_that_was_called() {
     kv[0] = f32::NAN;
     let k = host(&kv, &[c.b, c.hkv, c.tk, c.d]);
     let v = rand(&[1, 2, 4, 64], 3, 1.0);
-    let r = m.attention_forward(
-        &up(&m, &q),
-        &up(&m, &k),
-        &up(&m, &v),
-        AttentionOpts::default(),
-    );
+    let r = m.attention_forward(&up(&m, &q), &up(&m, &k), &up(&m, &v), AttentionOpts::default());
     deferred(&m, "nan key via attention_forward", r, "attention_forward");
 }

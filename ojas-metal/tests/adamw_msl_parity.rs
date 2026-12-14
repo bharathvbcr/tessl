@@ -196,12 +196,7 @@ fn build_reference_metallib() -> PathBuf {
             link.env("DEVELOPER_DIR", xcode);
         }
     }
-    let status = link
-        .arg(&air)
-        .arg("-o")
-        .arg(&lib)
-        .status()
-        .expect("spawn metallib");
+    let status = link.arg(&air).arg("-o").arg(&lib).status().expect("spawn metallib");
     assert!(status.success(), "the reference metallib failed to link");
     lib
 }
@@ -245,10 +240,7 @@ impl Reference {
     }
 
     fn buffer_f32(&self, data: &[f32]) -> tessl::tensor::GpuBuffer {
-        let buf = self
-            .rt
-            .alloc_buffer(data.len() * 4)
-            .expect("allocate a buffer");
+        let buf = self.rt.alloc_buffer(data.len() * 4).expect("allocate a buffer");
         {
             let mut map = buf.try_contents_f32().expect("map a buffer");
             // The mapping may be longer than `data` (a pooled allocation).
@@ -545,11 +537,7 @@ fn the_adamw_kernels_match_the_retired_ones_bit_for_bit() {
                     !refused,
                     "{what}: adamw_step refused elements the retired kernel accepted"
                 );
-                for (name, got, exp) in [
-                    ("p", &gp, &want.p),
-                    ("m", &gm, &want.m),
-                    ("v", &gv, &want.v),
-                ] {
+                for (name, got, exp) in [("p", &gp, &want.p), ("m", &gm, &want.m), ("v", &gv, &want.v)] {
                     if let Some(i) = (0..got.len()).find(|&i| got[i] != exp[i]) {
                         panic!(
                             "{what}: {name}[{i}] differs: new {:#010x} old {:#010x} \

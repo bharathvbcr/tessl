@@ -24,6 +24,7 @@ const SOURCES: [&str; 8] = [
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=kernels/attn_bwd_tiled.h");
+    println!("cargo:rerun-if-changed=kernels/ojas_ef64.h");
     for name in SOURCES {
         println!("cargo:rerun-if-changed=kernels/{name}");
     }
@@ -44,9 +45,8 @@ fn main() {
     // tessl's canonical kernel sources: `tessl/build.rs` emits `cargo:kernels=`
     // and `links = "tessl"` hands it to this script. `ojas_backend.metal`
     // includes the shared arithmetic headers from there (`-I` below).
-    let tessl_kernels = env::var("DEP_TESSL_KERNELS").unwrap_or_else(|_| {
-        panic!("DEP_TESSL_KERNELS is not set: the `metal` feature needs the tessl dependency")
-    });
+    let tessl_kernels = env::var("DEP_TESSL_KERNELS")
+        .unwrap_or_else(|_| panic!("DEP_TESSL_KERNELS is not set: the `metal` feature needs the tessl dependency"));
     for header in SHARED_HEADERS {
         println!("cargo:rerun-if-changed={tessl_kernels}/{header}");
     }
@@ -106,10 +106,7 @@ fn xcrun(args: &[&str]) -> String {
         .output()
         .unwrap_or_else(|e| panic!("xcrun {args:?}: {e}"));
     if !out.status.success() {
-        panic!(
-            "xcrun {args:?} failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        panic!("xcrun {args:?} failed: {}", String::from_utf8_lossy(&out.stderr));
     }
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }

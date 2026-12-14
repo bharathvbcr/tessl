@@ -58,14 +58,8 @@ fn is_deterministic() {
     let l0 = bits(&ok("fwd", m.cross_entropy_mean_forward(&dl, &dt, None)));
     let g0 = bits(&ok("bwd", m.cross_entropy_mean_backward(&dl, &dt, None)));
     for _ in 0..3 {
-        assert_eq!(
-            bits(&ok("fwd", m.cross_entropy_mean_forward(&dl, &dt, None))),
-            l0
-        );
-        assert_eq!(
-            bits(&ok("bwd", m.cross_entropy_mean_backward(&dl, &dt, None))),
-            g0
-        );
+        assert_eq!(bits(&ok("fwd", m.cross_entropy_mean_forward(&dl, &dt, None))), l0);
+        assert_eq!(bits(&ok("bwd", m.cross_entropy_mean_backward(&dl, &dt, None))), g0);
     }
 }
 
@@ -150,13 +144,7 @@ fn oracle(row: &[f32], target: usize, denom: f64) -> (f64, Vec<f64>, f64) {
     let e: Vec<f64> = row
         .iter()
         .enumerate()
-        .map(|(j, &v)| {
-            if j == target {
-                0.0
-            } else {
-                (f64::from(v) - zt).exp()
-            }
-        })
+        .map(|(j, &v)| if j == target { 0.0 } else { (f64::from(v) - zt).exp() })
         .collect();
     let s: f64 = e.iter().sum();
     let grad = e
@@ -215,28 +203,14 @@ fn device_ce(
     let rows = targets.len();
     let dl = up(m, &host(logits, &[rows, vocab]));
     let dt = up(m, &host_u32(targets, &[rows]));
-    let loss = down(&ok(
-        "ce forward",
-        m.cross_entropy_mean_forward(&dl, &dt, ignore),
-    ))[0];
-    let grad = down(&ok(
-        "ce backward",
-        m.cross_entropy_mean_backward(&dl, &dt, ignore),
-    ));
+    let loss = down(&ok("ce forward", m.cross_entropy_mean_forward(&dl, &dt, ignore)))[0];
+    let grad = down(&ok("ce backward", m.cross_entropy_mean_backward(&dl, &dt, ignore)));
     (loss, grad)
 }
 
 /// One row meets the oracle: nonzero target gradient, the row summing to 0
 /// within a few ulps of its peak, loss and gradients within `gate` ulps.
-fn assert_switched(
-    what: &str,
-    loss: f32,
-    grad: &[f32],
-    row: &[f32],
-    target: usize,
-    denom: f64,
-    gate: f64,
-) {
+fn assert_switched(what: &str, loss: f32, grad: &[f32], row: &[f32], target: usize, denom: f64, gate: f64) {
     let (want_loss, want_grad, s) = oracle(row, target, denom);
     assert!(
         grad[target] < 0.0,
@@ -244,16 +218,10 @@ fn assert_switched(
         grad[target]
     );
     let l = ulps(loss, want_loss);
-    assert!(
-        l <= gate,
-        "{what}: loss {loss:e} vs log1p(S) {want_loss:e} ({l} ulps)"
-    );
+    assert!(l <= gate, "{what}: loss {loss:e} vs log1p(S) {want_loss:e} ({l} ulps)");
     for (j, (&got, &want)) in grad.iter().zip(&want_grad).enumerate() {
         let u = ulps(got, want);
-        assert!(
-            u <= gate,
-            "{what}: grad[{j}] {got:e} vs {want:e} ({u} ulps)"
-        );
+        assert!(u <= gate, "{what}: grad[{j}] {got:e} vs {want:e} ({u} ulps)");
     }
     let sum: f64 = grad.iter().map(|g| f64::from(*g)).sum();
     let peak = grad.iter().fold(0.0f32, |m, g| m.max(g.abs()));
@@ -304,11 +272,7 @@ fn the_margin_sweep_across_the_cliff_keeps_the_target_gradient() {
     for (r, (t, row, margin)) in rows.iter().enumerate() {
         let g = &grad[r * VOCAB_SWEEP..(r + 1) * VOCAB_SWEEP];
         let (_, want, s) = oracle(row, *t, denom);
-        assert!(
-            g[*t] < 0.0,
-            "target {t} margin {margin}: target gradient {}",
-            g[*t]
-        );
+        assert!(g[*t] < 0.0, "target {t} margin {margin}: target gradient {}", g[*t]);
         if s < 2.0f64.powi(-25) {
             certain.push(r);
             for (j, (&got, &w)) in g.iter().zip(&want).enumerate() {

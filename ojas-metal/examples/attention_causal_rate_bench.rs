@@ -50,10 +50,7 @@ mod bench {
             .output()
             .expect("sysctl vm.loadavg");
         let text = String::from_utf8_lossy(&out.stdout).into_owned();
-        let v: Vec<f64> = text
-            .split_whitespace()
-            .filter_map(|t| t.parse().ok())
-            .collect();
+        let v: Vec<f64> = text.split_whitespace().filter_map(|t| t.parse().ok()).collect();
         assert!(v.len() >= 3, "unparsable vm.loadavg: {text:?}");
         [v[0], v[1], v[2]]
     }
@@ -69,24 +66,13 @@ mod bench {
     /// Every round: each arm once, then each again; odd rounds reverse the arm
     /// order. Prints one line per arm; returns each arm's A-pass median and
     /// the number of NOISY pairs.
-    fn run_row(
-        metal: &MetalBackend,
-        label: &str,
-        arms: &[Arm<'_>],
-        warmups: usize,
-        runs: usize,
-    ) -> (Vec<f64>, usize) {
+    fn run_row(metal: &MetalBackend, label: &str, arms: &[Arm<'_>], warmups: usize, runs: usize) -> (Vec<f64>, usize) {
         let count = arms.len();
-        let mut samples: Vec<[Vec<f64>; 2]> =
-            (0..count).map(|_| [Vec::new(), Vec::new()]).collect();
+        let mut samples: Vec<[Vec<f64>; 2]> = (0..count).map(|_| [Vec::new(), Vec::new()]).collect();
         for round in 0..warmups + runs {
             for pass in [0usize, 1] {
                 for step in 0..count {
-                    let i = if round % 2 == 0 {
-                        step
-                    } else {
-                        count - 1 - step
-                    };
+                    let i = if round % 2 == 0 { step } else { count - 1 - step };
                     metal.sync().expect("sync");
                     let start = Instant::now();
                     (arms[i].2)();
@@ -126,21 +112,15 @@ mod bench {
         let only = args.get(2).cloned().unwrap_or_default();
         let budget = Budget::new(24 << 30);
         let metal = MetalBackend::new(budget.clone()).expect("Metal device");
-        assert!(
-            metal.has_tensorops(),
-            "the TensorOps kernels need TensorOps"
-        );
-        let host =
-            |data: &[f32], shape: &[usize]| Tensor::from_f32(data, shape, &budget).expect("host");
+        assert!(metal.has_tensorops(), "the TensorOps kernels need TensorOps");
+        let host = |data: &[f32], shape: &[usize]| Tensor::from_f32(data, shape, &budget).expect("host");
         let up = |t: &Tensor| metal.upload(t).expect("upload");
         let start_load = load();
         println!(
             "# load_start {:.2} {:.2} {:.2}",
             start_load[0], start_load[1], start_load[2]
         );
-        println!(
-            "row\tarm\tp10_ms\tmedian_ms\tp90_ms\tmedian_ms_A'\tgap_ms\tspread_ms\tpair\teffective"
-        );
+        println!("row\tarm\tp10_ms\tmedian_ms\tp90_ms\tmedian_ms_A'\tgap_ms\tspread_ms\tpair\teffective");
         let mut noisy_total = 0;
         let mut control_ok = true;
         let mut kill_rate: Option<f64> = None;
@@ -155,13 +135,7 @@ mod bench {
                 flops,
                 Box::new(|| drop(metal.linear_forward(&x, &w).expect("fc1"))),
             )];
-            let (med, noisy) = run_row(
-                &metal,
-                "control fc1 [5184,1024]x[4736,1024]",
-                &arms,
-                warmups,
-                runs,
-            );
+            let (med, noisy) = run_row(&metal, "control fc1 [5184,1024]x[4736,1024]", &arms, warmups, runs);
             noisy_total += noisy;
             let tflops = flops / (med[0] * 1e-3) / 1e12;
             if !(CONTROL_TFLOPS.0..=CONTROL_TFLOPS.1).contains(&tflops) {
@@ -219,11 +193,7 @@ mod bench {
             );
             let arms: Vec<Arm<'_>> = vec![
                 ("causal ojas_attn_fwd_d32", causal_flops, Box::new(causal)),
-                (
-                    "encoder_attn (Tq = Tk, bidirectional)",
-                    full_flops,
-                    Box::new(encoder),
-                ),
+                ("encoder_attn (Tq = Tk, bidirectional)", full_flops, Box::new(encoder)),
             ];
             let (med, noisy) = run_row(&metal, &label, &arms, warmups, runs);
             noisy_total += noisy;
@@ -233,10 +203,7 @@ mod bench {
         }
 
         let end_load = load();
-        println!(
-            "# load_end {:.2} {:.2} {:.2}",
-            end_load[0], end_load[1], end_load[2]
-        );
+        println!("# load_end {:.2} {:.2} {:.2}", end_load[0], end_load[1], end_load[2]);
         let loads_ok = start_load[0] <= MAX_LOAD && end_load[0] <= MAX_LOAD;
         println!("# noisy_pairs {noisy_total}");
         let clean = loads_ok && noisy_total == 0 && control_ok;

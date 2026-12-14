@@ -76,6 +76,10 @@ jobs:
           ref: ${{ env.OJAS_REF }}
           path: code/research/ojas
           persist-credentials: false
+      - name: Configure sibling ojas patch overrides
+        run: |
+          mkdir -p ../.cargo
+          sed 's|"\.\./ojas/|"ojas/|g' .cargo/config.local.toml.example > ../.cargo/config.toml
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: rustfmt
@@ -106,6 +110,114 @@ jobs:
 
       - name: Go and Cargo gusset versions match
         run: ./scripts/check_gusset_parity.sh
+
+  # ---------------------------------------------------------------------------
+  # Fast Linux checks for the ojas adapter crates and ojas-test-support:
+  # runs ojas-test-support clippy + tests and verifies that ojas-metal and
+  # ojas-cluster-metal compile cleanly as non-macOS stubs without waiting for
+  # a macOS runner.
+  # ---------------------------------------------------------------------------
+  ojas-crates-linux:
+    name: ojas crates (Linux stubs + test-support)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: code/research/tessl
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          path: code/research/tessl
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: bharathvbcr/ojas
+          ref: ${{ env.OJAS_REF }}
+          path: code/research/ojas
+          persist-credentials: false
+      - name: Configure sibling ojas patch overrides
+        run: |
+          mkdir -p ../.cargo
+          sed 's|"\.\./ojas/|"ojas/|g' .cargo/config.local.toml.example > ../.cargo/config.toml
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: clippy
+      - name: Sibling checkouts resolve (ojas)
+        run: ./scripts/check_siblings.sh --network
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: code/research/tessl
+      - name: Clippy (ojas-test-support)
+        run: cargo clippy --manifest-path ojas-test-support/Cargo.toml --all-targets -- -D warnings
+      - name: Test (ojas-test-support)
+        run: cargo test --manifest-path ojas-test-support/Cargo.toml
+      - name: Check non-macOS stubs (ojas-metal, ojas-cluster-metal)
+        run: cargo check --no-default-features -p ojas-metal -p ojas-cluster-metal
+
+  # ---------------------------------------------------------------------------
+  # Dedicated macOS job for the three ojas workspace adapter crates in parallel
+  # with `check` and `msrv`: builds, lints, documents, and MSRV-checks
+  # ojas-metal, ojas-cluster-metal, and ojas-qwen35-metal so their failure
+  # signals stay isolated from root `tessl` without inflating `check` latency.
+  # ---------------------------------------------------------------------------
+  ojas-crates-macos:
+    name: ojas crates (macOS build + clippy + docs + MSRV)
+    runs-on: macos-26
+    defaults:
+      run:
+        working-directory: code/research/tessl
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          path: code/research/tessl
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: bharathvbcr/ojas
+          ref: ${{ env.OJAS_REF }}
+          path: code/research/ojas
+          persist-credentials: false
+      - name: Configure sibling ojas patch overrides
+        run: |
+          mkdir -p ../.cargo
+          sed 's|"\.\./ojas/|"ojas/|g' .cargo/config.local.toml.example > ../.cargo/config.toml
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: clippy
+      - name: Sibling checkouts resolve (ojas)
+        run: ./scripts/check_siblings.sh --network
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: code/research/tessl
+      - name: Report the toolchain this runner actually has
+        run: |
+          echo "xcode-select: $(xcode-select -p)"
+          xcodebuild -version
+          sw_vers
+      - name: Install the Metal Toolchain
+        run: |
+          if xcrun --find metal >/dev/null 2>&1; then
+            echo "Metal compiler already present: $(xcrun --find metal)"
+          else
+            echo "Metal compiler absent; downloading the component"
+            xcodebuild -downloadComponent MetalToolchain
+          fi
+          xcrun --find metal
+          xcrun metal --version
+      - name: Build (ojas workspace crates)
+        run: cargo build --release --all-targets -p ojas-metal -p ojas-cluster-metal -p ojas-qwen35-metal
+      - name: Clippy (ojas workspace crates)
+        run: cargo clippy --release --all-targets -p ojas-metal -p ojas-cluster-metal -p ojas-qwen35-metal -- -D warnings
+      - name: Rustdoc (ojas workspace crates)
+        run: cargo doc --no-deps -p ojas-metal -p ojas-cluster-metal -p ojas-qwen35-metal
+        env:
+          RUSTDOCFLAGS: -D warnings
+      - name: MSRV check (ojas workspace crates)
+        run: |
+          msrv=$(sed -n 's/^rust-version = "\([0-9.]*\)"/\1/p' Cargo.toml)
+          test -n "$msrv"
+          rustup toolchain install "$msrv" --profile minimal
+          rustc "+$msrv" --version
+          cargo "+$msrv" check --locked --all-targets -p ojas-metal -p ojas-cluster-metal -p ojas-qwen35-metal
 
   # ---------------------------------------------------------------------------
   # The Qwen3.5 kernels on a CPU emulator, against transformers' own code.
@@ -216,6 +328,10 @@ jobs:
           ref: ${{ env.OJAS_REF }}
           path: code/research/ojas
           persist-credentials: false
+      - name: Configure sibling ojas patch overrides
+        run: |
+          mkdir -p ../.cargo
+          sed 's|"\.\./ojas/|"ojas/|g' .cargo/config.local.toml.example > ../.cargo/config.toml
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: clippy
@@ -373,6 +489,10 @@ jobs:
           ref: ${{ env.OJAS_REF }}
           path: code/research/ojas
           persist-credentials: false
+      - name: Configure sibling ojas patch overrides
+        run: |
+          mkdir -p ../.cargo
+          sed 's|"\.\./ojas/|"ojas/|g' .cargo/config.local.toml.example > ../.cargo/config.toml
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: rustfmt
@@ -554,6 +674,10 @@ jobs:
           ref: ${{ env.OJAS_REF }}
           path: code/research/ojas
           persist-credentials: false
+      - name: Configure sibling ojas patch overrides
+        run: |
+          mkdir -p ../.cargo
+          sed 's|"\.\./ojas/|"ojas/|g' .cargo/config.local.toml.example > ../.cargo/config.toml
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - name: Sibling checkouts resolve (ojas)
         # The first thing in this job that touches cargo, and deliberately
@@ -602,7 +726,7 @@ jobs:
         #
         # This covers doc tests too: passing a harness argument does not
         # suppress them, and the `Doc-tests tessl` section is part of the suite.
-        run: cargo test --release -- --test-threads=1
+        run: cargo test --workspace --release -- --test-threads=1
 
       - name: mtl_tensor tests (quant-prep)
         # `mtl_tensor` is compiled only with `quant-prep`, so the full suite
@@ -614,7 +738,7 @@ jobs:
         # The filter is checked to have matched: a filter that selects nothing
         # also exits 0, and that must not read as a pass.
         run: |
-          out=$(cargo test --release --features quant-prep --lib mtl_tensor:: -- --test-threads=1 2>&1) || { echo "$out"; exit 1; }
+          out=$(cargo test --release -p tessl --features quant-prep --lib mtl_tensor:: -- --test-threads=1 2>&1) || { echo "$out"; exit 1; }
           echo "$out"
           grep -Eq 'test result: ok\. [1-9][0-9]* passed' <<<"$out" || { echo "mtl_tensor filter matched no tests"; exit 1; }
 
@@ -696,6 +820,10 @@ jobs:
           ref: ${{ env.OJAS_REF }}
           path: code/research/ojas
           persist-credentials: false
+      - name: Configure sibling ojas patch overrides
+        run: |
+          mkdir -p ../.cargo
+          sed 's|"\.\./ojas/|"ojas/|g' .cargo/config.local.toml.example > ../.cargo/config.toml
       - name: Rust toolchain at the declared rust-version
         # `test -n` so a renamed or reformatted field fails here instead of
         # quietly installing whatever `rustup default ""` would pick.
@@ -778,6 +906,10 @@ jobs:
           ref: ${{ env.OJAS_REF }}
           path: code/research/ojas
           persist-credentials: false
+      - name: Configure sibling ojas patch overrides
+        run: |
+          mkdir -p ../.cargo
+          sed 's|"\.\./ojas/|"ojas/|g' .cargo/config.local.toml.example > ../.cargo/config.toml
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - name: Sibling checkouts resolve (ojas)
         # The first thing in this job that touches cargo, and deliberately

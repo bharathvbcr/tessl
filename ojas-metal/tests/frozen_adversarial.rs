@@ -72,11 +72,7 @@ fn metal_dx_only_takes_a_bf16_weight_and_matches_the_full_path() {
         assert_eq!(bits(&only), bits(&full), "bf16 {rows}x{kin}x{nout}");
         let w_wide = ok("to_f32", m.to_f32(&wb));
         let wide = ok("dx-only widened", m.linear_backward_input(&x, &w_wide, &g));
-        assert_eq!(
-            bits(&only),
-            bits(&wide),
-            "bf16 vs widened {rows}x{kin}x{nout}"
-        );
+        assert_eq!(bits(&only), bits(&wide), "bf16 vs widened {rows}x{kin}x{nout}");
     }
 }
 
@@ -153,10 +149,7 @@ fn metal_dx_only_runs_where_the_full_path_would_exceed_the_budget() {
     let peak = probe.budget().peak_bytes() - before;
     drop(only);
     // Same shapes on a backend whose cap is the operands plus that peak.
-    let tight = ok(
-        "tight",
-        ojas_metal::MetalBackend::new(Budget::new(before + peak)),
-    );
+    let tight = ok("tight", ojas_metal::MetalBackend::new(Budget::new(before + peak)));
     let (x, w, g) = (
         up(&tight, &rand(&[rows, kin], 1, 1.0)),
         up(&tight, &rand(&[nout, kin], 2, 1.0)),
@@ -225,9 +218,7 @@ fn metal_dx_only_and_the_full_path_agree_on_non_finite_operands() {
         // The verdict is NonFinite on both paths, each naming its own op.
         match (full, only) {
             (
-                Err(OjasError::NonFinite {
-                    op: "linear_backward",
-                }),
+                Err(OjasError::NonFinite { op: "linear_backward" }),
                 Err(OjasError::NonFinite {
                     op: "linear_backward_input",
                 }),

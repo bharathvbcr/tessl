@@ -34,20 +34,12 @@ fn tensor(shape: &[usize], seed: u64) -> Tensor {
 /// The Metal backend, or `None` when `OJAS_ALLOW_NO_GPU=1` and none opens
 /// (a missing device fails the test otherwise).
 fn backend() -> Option<MetalBackend> {
-    open_or_skip(
-        Gpu::Metal,
-        "MetalBackend::new",
-        MetalBackend::new(Budget::new(1 << 30)),
-    )
+    open_or_skip(Gpu::Metal, "MetalBackend::new", MetalBackend::new(Budget::new(1 << 30)))
 }
 
 fn bits(t: &Tensor) -> Vec<u32> {
     let host = t.to_host(&Budget::new(1 << 30)).expect("download");
-    host.to_f32_vec()
-        .expect("decode")
-        .iter()
-        .map(|x| x.to_bits())
-        .collect()
+    host.to_f32_vec().expect("decode").iter().map(|x| x.to_bits()).collect()
 }
 
 /// Record q, k, v leaves and a causal_sdpa over them; returns the output.
@@ -83,33 +75,23 @@ fn the_forward_records_the_backward_names_256_and_the_tape_survives_clear() {
             // Same operands straight on the backend: the same bits.
             let direct = {
                 let up = |s: &[usize], seed| m.upload(&tensor(s, seed)).expect("upload");
-                let (dq, dk, dv) = (
-                    up(&[1, 2, 17, d], 1),
-                    up(&[1, 1, 17, d], 2),
-                    up(&[1, 1, 17, d], 3),
-                );
+                let (dq, dk, dv) = (up(&[1, 2, 17, d], 1), up(&[1, 1, 17, d], 2), up(&[1, 1, 17, d], 3));
                 let (y, _) =
-                    ojas_core::BackendModule::causal_sdpa_forward(&m, &dq, &dk, &dv, window)
-                        .expect("direct forward");
+                    ojas_core::BackendModule::causal_sdpa_forward(&m, &dq, &dk, &dv, window).expect("direct forward");
                 m.sync().expect("sync");
                 y
             };
             let rec = tape.value(out).expect("recorded value");
-            assert_eq!(
-                bits(rec),
-                bits(&direct),
-                "d{d} window {window:?}: tape value differs"
-            );
+            assert_eq!(bits(rec), bits(&direct), "d{d} window {window:?}: tape value differs");
             match tape.backward(out) {
                 Err(OjasError::UnsupportedHeadDim { head_dim, limit }) => {
                     assert_eq!((head_dim, limit), (d as u32, 256), "d{d}: wrong refusal")
                 }
-                other => panic!("d{d} window {window:?}: backward must be UnsupportedHeadDim naming 256, got {other:?}"),
+                other => {
+                    panic!("d{d} window {window:?}: backward must be UnsupportedHeadDim naming 256, got {other:?}")
+                }
             }
-            assert!(
-                tape.grad(q).is_none(),
-                "d{d}: a failed backward left a gradient"
-            );
+            assert!(tape.grad(q).is_none(), "d{d}: a failed backward left a gradient");
             m.sync().expect("sync after the refused backward");
         }
     }

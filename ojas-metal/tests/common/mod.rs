@@ -23,11 +23,7 @@ pub fn bounded<T: Send + 'static>(what: &str, f: impl FnOnce() -> T + Send + 'st
 }
 
 /// [`bounded`] with the bound the caller picks.
-pub fn bounded_within<T: Send + 'static>(
-    what: &str,
-    bound: Duration,
-    f: impl FnOnce() -> T + Send + 'static,
-) -> T {
+pub fn bounded_within<T: Send + 'static>(what: &str, bound: Duration, f: impl FnOnce() -> T + Send + 'static) -> T {
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
         let _ = tx.send(f());
@@ -134,18 +130,10 @@ pub fn close(what: &str, got: &[f32], want: &[f32], atol: f32, rtol: f32) {
 /// compare every f32 output.
 pub fn same_tensor(what: &str, got: &Tensor, want: &Tensor, atol: f32, rtol: f32) {
     assert_eq!(got.shape(), want.shape(), "{what}: shape");
-    assert_eq!(
-        got.device(),
-        Some(ojas_core::BackendId::Metal),
-        "{what}: residency"
-    );
+    assert_eq!(got.device(), Some(ojas_core::BackendId::Metal), "{what}: residency");
     let (got, want) = (down(got), ok(what, want.to_f32_vec()));
     // The worst gap, for a report run with `--nocapture`.
-    let worst = got
-        .iter()
-        .zip(&want)
-        .map(|(g, w)| (g - w).abs())
-        .fold(0.0f32, f32::max);
+    let worst = got.iter().zip(&want).map(|(g, w)| (g - w).abs()).fold(0.0f32, f32::max);
     eprintln!("MAXERR {what}: {worst:e}");
     close(what, &got, &want, atol, rtol);
 }
@@ -161,11 +149,7 @@ pub fn bits(v: &[f32]) -> Vec<u32> {
 /// order.
 pub fn same_bits(what: &str, got: &Tensor, want: &Tensor) {
     assert_eq!(got.shape(), want.shape(), "{what}: shape");
-    assert_eq!(
-        got.device(),
-        Some(ojas_core::BackendId::Metal),
-        "{what}: residency"
-    );
+    assert_eq!(got.device(), Some(ojas_core::BackendId::Metal), "{what}: residency");
     let (got, want) = (down(got), ok(what, want.to_f32_vec()));
     assert_eq!(bits(&got), bits(&want), "{what}: not bit-identical");
     eprintln!("MAXERR {what}: 0e0 (bitwise)");
@@ -175,12 +159,7 @@ pub fn same_bits(what: &str, got: &Tensor, want: &Tensor) {
 /// (`docs/metal-deferred-faults.md` §6): the op returns `Ok`, the next
 /// `sync` reports `NonFinite` naming `op`, and the sync after that is `Ok`.
 /// Returns the op's value so callers can check in-place state afterwards.
-pub fn deferred<T: std::fmt::Debug>(
-    m: &MetalBackend,
-    what: &str,
-    r: Result<T, OjasError>,
-    op: &str,
-) -> T {
+pub fn deferred<T: std::fmt::Debug>(m: &MetalBackend, what: &str, r: Result<T, OjasError>, op: &str) -> T {
     let v = match r {
         Ok(v) => v,
         Err(e) => panic!("{what}: the op must record, not refuse: {e:?}"),
@@ -209,28 +188,17 @@ pub fn offset_view(m: &MetalBackend, t: &Tensor, lead: usize, seed: u64) -> Tens
 }
 
 /// Loss and gradient on the CPU Exact reference.
-pub fn cpu_ce(
-    logits: &[f32],
-    vocab: usize,
-    targets: &[u32],
-    ignore: Option<u32>,
-) -> (f32, Vec<f32>) {
+pub fn cpu_ce(logits: &[f32], vocab: usize, targets: &[u32], ignore: Option<u32>) -> (f32, Vec<f32>) {
     let c = cpu();
     let rows = targets.len();
     let lt = host(logits, &[rows, vocab]);
     let tt = host_u32(targets, &[rows]);
-    let loss = ok(
-        "cpu forward",
-        c.cross_entropy_mean_forward(&lt, &tt, ignore),
-    )
-    .to_f32_vec()
-    .unwrap()[0];
-    let grad = ok(
-        "cpu backward",
-        c.cross_entropy_mean_backward(&lt, &tt, ignore),
-    )
-    .to_f32_vec()
-    .unwrap();
+    let loss = ok("cpu forward", c.cross_entropy_mean_forward(&lt, &tt, ignore))
+        .to_f32_vec()
+        .unwrap()[0];
+    let grad = ok("cpu backward", c.cross_entropy_mean_backward(&lt, &tt, ignore))
+        .to_f32_vec()
+        .unwrap();
     (loss, grad)
 }
 
@@ -245,13 +213,7 @@ pub fn assert_ce_matches_cpu(
     (logits, vocab, targets, ignore): (&[f32], usize, &[u32], Option<u32>),
 ) {
     let (cpu_loss, cpu_grad) = cpu_ce(logits, vocab, targets, ignore);
-    assert_close(
-        &format!("{what}: loss vs CPU Exact"),
-        &[loss],
-        &[cpu_loss],
-        1e-5,
-        1e-5,
-    );
+    assert_close(&format!("{what}: loss vs CPU Exact"), &[loss], &[cpu_loss], 1e-5, 1e-5);
     let kept_rows = targets.iter().filter(|&&t| ignore != Some(t)).count();
     assert_ce_gradient_close(
         &format!("{what}: gradient vs CPU Exact"),

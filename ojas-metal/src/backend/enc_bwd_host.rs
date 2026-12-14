@@ -24,10 +24,9 @@
 //! None of it is bit-identical to the CPU; all of it repeats bit for bit.
 
 use ojas_core::{
-    broadcast_add_backward_dims, broadcast_mul_backward_dims, broadcast_shapes,
-    channel_layer_norm_backward_dims, gelu_erf_backward_dims, layer_norm_backward_dims,
-    linear_bias_backward_dims, softmax_backward_dims, AffineGrad, BackendModule, BroadcastDims,
-    OjasError, Tensor,
+    broadcast_add_backward_dims, broadcast_mul_backward_dims, broadcast_shapes, channel_layer_norm_backward_dims,
+    gelu_erf_backward_dims, layer_norm_backward_dims, linear_bias_backward_dims, softmax_backward_dims, AffineGrad,
+    BackendModule, BroadcastDims, OjasError, Tensor,
 };
 
 use super::{gated_rms_geom, metal_err, overflow, product, u32_dim, MetalBackend, Res};
@@ -50,11 +49,7 @@ fn exact_extent(op: &'static str, what: &str, n: usize) -> Res<u32> {
 fn three(op: &'static str, out: Vec<Tensor>) -> Res<AffineGrad> {
     let mut it = out.into_iter();
     match (it.next(), it.next(), it.next()) {
-        (Some(input), Some(weight), Some(bias)) => Ok(AffineGrad {
-            input,
-            weight,
-            bias,
-        }),
+        (Some(input), Some(weight), Some(bias)) => Ok(AffineGrad { input, weight, bias }),
         _ => Err(metal_err(format!("{op}: missing outputs"))),
     }
 }
@@ -80,14 +75,7 @@ impl MetalBackend {
         exact_extent(OP, "dim", dims.dim)?;
         let geom = LnBwdGeom::new(rows, dim);
         let scratch = geom.scratch().ok_or_else(|| overflow(OP))?;
-        let cmd = Cmd::LnBwd {
-            x,
-            w,
-            b,
-            gy,
-            geom,
-            eps,
-        };
+        let cmd = Cmd::LnBwd { x, w, b, gy, geom, eps };
         let shapes = [input.shape(), weight.shape(), bias.shape()];
         three(OP, self.outputs(OP, &shapes, scratch, cmd)?)
     }
@@ -124,34 +112,19 @@ impl MetalBackend {
         let channels = exact_extent(OP, "channels", dims.channels)?;
         let geom = ClnBwdGeom::new(positions, channels, u32_dim(OP, dims.spatial)?);
         let scratch = geom.scratch().ok_or_else(|| overflow(OP))?;
-        let cmd = Cmd::ClnBwd {
-            x,
-            w,
-            b,
-            gy,
-            geom,
-            eps,
-        };
+        let cmd = Cmd::ClnBwd { x, w, b, gy, geom, eps };
         let shapes = [input.shape(), weight.shape(), bias.shape()];
         three(OP, self.outputs(OP, &shapes, scratch, cmd)?)
     }
 
-    pub(super) fn enc_gelu_erf_backward(
-        &self,
-        input: &Tensor,
-        grad_output: &Tensor,
-    ) -> Res<Tensor> {
+    pub(super) fn enc_gelu_erf_backward(&self, input: &Tensor, grad_output: &Tensor) -> Res<Tensor> {
         const OP: &str = "gelu_erf_backward";
         gelu_erf_backward_dims(input, grad_output)?;
         let (x, gy) = (self.f32(OP, input)?, self.f32(OP, grad_output)?);
         self.one(OP, input.shape(), 0, Cmd::GeluErfBwd { x, gy })
     }
 
-    pub(super) fn enc_softmax_backward(
-        &self,
-        output: &Tensor,
-        grad_output: &Tensor,
-    ) -> Res<Tensor> {
+    pub(super) fn enc_softmax_backward(&self, output: &Tensor, grad_output: &Tensor) -> Res<Tensor> {
         const OP: &str = "softmax_backward";
         let dims = softmax_backward_dims(output, grad_output)?;
         let (y, gy) = (self.f32(OP, output)?, self.f32(OP, grad_output)?);

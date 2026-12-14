@@ -54,11 +54,7 @@ impl Worker {
 
     /// `slice_backward`: one element a thread of the input-shaped result, a
     /// gather from the gradient inside the window and +0 outside it.
-    pub(super) fn slice_bwd(
-        &mut self,
-        g: Arg,
-        [outer, inner, axis_len, start, len]: [u32; 5],
-    ) -> Res<Reply> {
+    pub(super) fn slice_bwd(&mut self, g: Arg, [outer, inner, axis_len, start, len]: [u32; 5]) -> Res<Reply> {
         const OP: &str = "slice_backward";
         let gv = self.view(g)?;
         let total = (outer as usize)

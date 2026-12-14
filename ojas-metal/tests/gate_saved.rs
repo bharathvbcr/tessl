@@ -50,19 +50,10 @@ fn the_saved_pair_is_the_plain_pair_bit_for_bit_and_matches_cpu() {
         let bias = rand(&[h], 23, 1.0);
         let a = rand(&[b, t, h, dh], 24, 1.0);
         let gy = rand(&[b, t, h, dh], 25, 1.0);
-        let d = [
-            up(&m, &x),
-            up(&m, &w),
-            up(&m, &bias),
-            up(&m, &a),
-            up(&m, &gy),
-        ];
+        let d = [up(&m, &x), up(&m, &w), up(&m, &bias), up(&m, &a), up(&m, &gy)];
         let tol = GEMM_ATOL * din.max(dh * b * t) as f32;
 
-        let plain = ok(
-            "forward",
-            m.per_head_sigmoid_gate_forward(&d[0], &d[1], &d[2], &d[3]),
-        );
+        let plain = ok("forward", m.per_head_sigmoid_gate_forward(&d[0], &d[1], &d[2], &d[3]));
         let (y, scales) = ok(
             "forward_saving",
             m.per_head_sigmoid_gate_forward_saving(&d[0], &d[1], &d[2], &d[3]),
@@ -79,13 +70,7 @@ fn the_saved_pair_is_the_plain_pair_bit_for_bit_and_matches_cpu() {
             b * t,
             din,
         );
-        close(
-            &format!("{tag} scales"),
-            &down(&scales),
-            &want_scales,
-            tol,
-            GEMM_RTOL,
-        );
+        close(&format!("{tag} scales"), &down(&scales), &want_scales, tol, GEMM_RTOL);
 
         let recomputed = ok(
             "backward",
@@ -103,20 +88,11 @@ fn the_saved_pair_is_the_plain_pair_bit_for_bit_and_matches_cpu() {
         ] {
             assert_eq!(bits(s), bits(r), "{tag} {name}: saved vs recomputed");
         }
-        let want = ok(
-            "cpu bwd",
-            c.per_head_sigmoid_gate_backward(&x, &w, &bias, &a, &gy),
-        );
+        let want = ok("cpu bwd", c.per_head_sigmoid_gate_backward(&x, &w, &bias, &a, &gy));
         same_tensor("gate dx", &saved.input, &want.input, tol, GEMM_RTOL);
         same_tensor("gate dw", &saved.weight, &want.weight, tol, GEMM_RTOL);
         same_tensor("gate db", &saved.bias, &want.bias, tol, GEMM_RTOL);
-        same_tensor(
-            "gate dattn",
-            &saved.attn_out,
-            &want.attn_out,
-            PW_ATOL,
-            PW_RTOL,
-        );
+        same_tensor("gate dattn", &saved.attn_out, &want.attn_out, PW_ATOL, PW_RTOL);
         ok("sync", m.sync());
     }
 }
@@ -138,16 +114,10 @@ fn the_saved_backward_refuses_a_wrong_scale_and_still_checks_the_bias() {
 
     let wrong = up(&m, &rand(&[heads, rows], 36, 1.0));
     let refused = m.per_head_sigmoid_gate_backward_saved(&x, &w, &bias, &attn, &gy, &wrong);
-    assert!(
-        matches!(refused, Err(OjasError::Shape { .. })),
-        "{refused:?}"
-    );
+    assert!(matches!(refused, Err(OjasError::Shape { .. })), "{refused:?}");
     let on_host = rand(&[rows, heads], 37, 1.0);
     let refused = m.per_head_sigmoid_gate_backward_saved(&x, &w, &bias, &attn, &gy, &on_host);
-    assert!(
-        matches!(refused, Err(OjasError::Placement { .. })),
-        "{refused:?}"
-    );
+    assert!(matches!(refused, Err(OjasError::Placement { .. })), "{refused:?}");
     ok("sync", m.sync());
 
     // The saved kernel never reads the bias, but a NaN bias is still the

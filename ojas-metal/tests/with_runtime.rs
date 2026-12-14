@@ -31,10 +31,7 @@ fn seen_by_closure(m: &MetalBackend) -> (usize, ThreadId) {
 }
 
 fn probe(m: &MetalBackend, values: &[f32]) -> Tensor {
-    let host = ok(
-        "from_f32",
-        Tensor::from_f32(values, &[values.len()], m.budget()),
-    );
+    let host = ok("from_f32", Tensor::from_f32(values, &[values.len()], m.budget()));
     up(m, &host)
 }
 
@@ -79,10 +76,7 @@ fn the_closures_error_is_returned_and_the_backend_stays_healthy() {
             })
         })
         .unwrap_err();
-    assert!(
-        matches!(err, OjasError::Unsupported { op: "probe", .. }),
-        "got {err:?}"
-    );
+    assert!(matches!(err, OjasError::Unsupported { op: "probe", .. }), "got {err:?}");
 
     ok("sync", m.sync());
     assert_eq!(down(&kept), vec![7.0, 8.0, 9.0]);
@@ -102,10 +96,7 @@ fn a_panicking_closure_poisons_the_backend() {
 
     assert!(matches!(m.sync(), Err(OjasError::Poisoned)));
     assert!(matches!(m.download(&kept), Err(OjasError::Poisoned)));
-    assert!(matches!(
-        m.with_runtime(|_| Ok(())),
-        Err(OjasError::Poisoned)
-    ));
+    assert!(matches!(m.with_runtime(|_| Ok(())), Err(OjasError::Poisoned)));
 }
 
 /// A closure that calls back into its own backend (`sync`, an op, `trim_pool`)
@@ -119,11 +110,7 @@ fn a_closure_that_calls_back_into_its_backend_is_refused_not_hung() {
     let seen = bounded("with_runtime re-entry", move || {
         let (tx, rx) = mpsc::channel();
         let ran = m.with_runtime(move |_| {
-            let _ = tx.send((
-                inner.sync(),
-                inner.silu_forward(&t).map(|_| ()),
-                inner.trim_pool(),
-            ));
+            let _ = tx.send((inner.sync(), inner.silu_forward(&t).map(|_| ()), inner.trim_pool()));
             Ok(())
         });
         (ran, rx.recv().expect("the closure ran"))
@@ -175,19 +162,13 @@ fn a_reservation_inside_the_closure_that_does_not_fit_is_capacity_exceeded() {
         ok(
             "with_runtime",
             m.with_runtime(move |_| {
-                let _ = tx.send((
-                    b.try_reserve(4096).map(|_| ()),
-                    c.try_reserve(4096).map(|_| ()),
-                ));
+                let _ = tx.send((b.try_reserve(4096).map(|_| ()), c.try_reserve(4096).map(|_| ())));
                 Ok(())
             }),
         );
         rx.recv().expect("the closure ran")
     });
-    assert!(
-        matches!(own, Err(OjasError::CapacityExceeded { .. })),
-        "{own:?}"
-    );
+    assert!(matches!(own, Err(OjasError::CapacityExceeded { .. })), "{own:?}");
     assert!(
         matches!(inherited, Err(OjasError::CapacityExceeded { .. })),
         "{inherited:?}"
@@ -215,10 +196,7 @@ fn pressure_on_a_with_budget_budget_inside_the_closure_does_not_block() {
         );
         rx.recv().expect("the closure ran")
     });
-    assert!(
-        matches!(r, Err(OjasError::CapacityExceeded { .. })),
-        "{r:?}"
-    );
+    assert!(matches!(r, Err(OjasError::CapacityExceeded { .. })), "{r:?}");
 }
 
 /// After a closure panic the backend is poisoned and the next op is refused
@@ -297,17 +275,9 @@ fn two_backends_reserving_past_capacity_in_their_closures_do_not_deadlock() {
             budget.try_reserve(4096).map(|_| ())
         }
     };
-    let (ra, rb) = in_both_closures(
-        a.clone(),
-        b.clone(),
-        reserve(budget.clone()),
-        reserve(budget.clone()),
-    );
+    let (ra, rb) = in_both_closures(a.clone(), b.clone(), reserve(budget.clone()), reserve(budget.clone()));
     for r in [ra, rb] {
-        assert!(
-            matches!(r, Err(OjasError::CapacityExceeded { .. })),
-            "{r:?}"
-        );
+        assert!(matches!(r, Err(OjasError::CapacityExceeded { .. })), "{r:?}");
     }
 
     let (a2, b2) = (a.clone(), b.clone());
@@ -334,12 +304,7 @@ fn two_closures_syncing_each_others_backend_are_refused_not_hung() {
             other.sync()
         }
     };
-    let (ra, rb) = in_both_closures(
-        a.clone(),
-        b.clone(),
-        sync_other(b.clone()),
-        sync_other(a.clone()),
-    );
+    let (ra, rb) = in_both_closures(a.clone(), b.clone(), sync_other(b.clone()), sync_other(a.clone()));
     for (name, r) in [("a calling b", ra), ("b calling a", rb)] {
         match r {
             Err(OjasError::Backend { detail, .. }) => {

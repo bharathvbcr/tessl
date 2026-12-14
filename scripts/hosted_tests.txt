@@ -74,7 +74,7 @@ bin shader_index_arithmetic 38
 bin strip_bitcode_script 9
 bin icb_flag_env 4
 bin bench_gemm_sweep_metallib 5
-bin ci_workflow_gates 6
+bin ci_workflow_gates 12
 bin bench_gemm_sweep_cli 5
 bin gemm_parity 43
 bin kernel_coverage 64

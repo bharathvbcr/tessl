@@ -14,9 +14,7 @@
 mod common;
 
 use common::*;
-use ojas_core::{
-    AttentionOpts, BackendCore, BackendModule, Budget, Conv2dParams, Numerics, OjasError,
-};
+use ojas_core::{AttentionOpts, BackendCore, BackendModule, Budget, Conv2dParams, Numerics, OjasError};
 use ojas_metal::Conv2dTensorOps;
 
 const IM2COL: &str = "ojas_im2col";

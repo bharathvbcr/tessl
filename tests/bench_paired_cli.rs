@@ -383,6 +383,45 @@ fn evidence_publishes_provenance_atomically_and_hashes_every_lane_input() {
     assert!(marker.contains("\"status\": \"published\""), "{marker}");
 }
 
+#[test]
+fn paired_artifacts_include_non_empty_git_torch_and_mlx_metadata() {
+    let d = scratch("meta");
+    let t = rows_lane(
+        &d,
+        "t",
+        "[{\"shape\":\"s1\",\"backend\":\"tensorops-bf16\",\"gflops\":300,\"git_sha\":\"abc1234\",\"torch_version\":\"2.15.0\",\"mlx_version\":\"0.32.3\",\"macos_version\":\"27.2\",\"device_name\":\"Apple M5 Pro\"}]",
+    );
+    let o = rows_lane(&d, "o", "[{\"shape\":\"s1\",\"backend\":\"mps-bf16\",\"gflops\":200}]");
+    let out_json = d.join("paired_meta.json");
+    let out = run(&[
+        "--format".into(),
+        "rows:shape,backend,gflops".into(),
+        "--compare".into(),
+        "tensorops-bf16:mps-bf16".into(),
+        "--keys".into(),
+        "s1".into(),
+        "--rounds".into(),
+        "2".into(),
+        "--max-spread".into(),
+        "1.25".into(),
+        "--out".into(),
+        out_json.display().to_string(),
+        format!("tessl={}", t.display()),
+        format!("torch={}", o.display()),
+    ]);
+    assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
+    let doc = fs::read_to_string(&out_json).unwrap();
+    for needle in [
+        "\"git_sha\": \"abc1234\"",
+        "\"torch_version\": \"2.15.0\"",
+        "\"mlx_version\": \"0.32.3\"",
+        "\"macos_version\": \"27.2\"",
+        "\"device_name\": \"Apple M5 Pro\"",
+    ] {
+        assert!(doc.contains(needle), "artifact lacks {needle}:\n{doc}");
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Adversarial-review regression tests. Tests marked `// pin a defect in the implementation as reviewed (commit 6f9d1f3): they FAIL
 // today (`cargo test --test bench_paired_cli -- --ignored`) and should be

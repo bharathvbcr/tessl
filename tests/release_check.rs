@@ -273,3 +273,50 @@ fn bad_invocations_and_unreadable_files_fail_loudly() {
     assert_eq!(r.code, Some(1));
     assert!(r.err.contains("is not UTF-8"), "{}", r.err);
 }
+
+#[test]
+fn dev_prerelease_versions_pass_on_main_and_fail_under_release_flag() {
+    let readme_rel = fixture("dev_readme_rel", "README.md", "| **Status** | [`0.3.0`](https://x) |\n");
+    let readme_dev = fixture(
+        "dev_readme_dev",
+        "README.md",
+        "| **Status** | [`0.3.1-dev`](https://x) |\n",
+    );
+    let changelog_rel = fixture(
+        "dev_changelog_rel",
+        "CHANGELOG.md",
+        "## [Unreleased]\n\n## [0.3.0] — 2026-12-13\n\n- change\n",
+    );
+
+    // On main (non-release), 0.3.1-dev accepts prior published 0.3.0 or exact 0.3.1-dev.
+    passes(&run(&["readme", readme_rel.to_str().unwrap(), "0.3.1-dev"]));
+    passes(&run(&["readme", readme_dev.to_str().unwrap(), "0.3.1-dev"]));
+    passes(&run(&["changelog", changelog_rel.to_str().unwrap(), "0.3.1-dev"]));
+
+    // A published version ahead of the -dev base still fails.
+    fails_with(
+        &run(&["readme", readme_rel.to_str().unwrap(), "0.2.1-dev"]),
+        "error: README Status is '0.3.0' but Cargo.toml is '0.2.1-dev'",
+    );
+
+    // Under --release, -dev versions are refused while exact x.y.z passes.
+    passes(&run(&["--release", "readme", readme_rel.to_str().unwrap(), "0.3.0"]));
+    passes(&run(&[
+        "--release",
+        "changelog",
+        changelog_rel.to_str().unwrap(),
+        "0.3.0",
+    ]));
+    fails_with(
+        &run(&["--release", "readme", readme_rel.to_str().unwrap(), "0.3.1-dev"]),
+        "error: release tag cannot use pre-release version '0.3.1-dev'",
+    );
+    fails_with(
+        &run(&["--release", "changelog", changelog_rel.to_str().unwrap(), "0.3.1-dev"]),
+        "error: release tag cannot use pre-release version '0.3.1-dev'",
+    );
+
+    let r = run(&["changelog-version", changelog_rel.to_str().unwrap()]);
+    assert_eq!(r.code, Some(0));
+    assert_eq!(r.out, "0.3.0\n");
+}

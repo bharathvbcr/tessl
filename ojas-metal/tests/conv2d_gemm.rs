@@ -28,25 +28,14 @@ fn params(stride: [usize; 2], padding: [usize; 2]) -> Conv2dParams {
 
 /// CPU and Metal agree on `conv2d_forward` of `x` `[n, c, h, w]` by a
 /// `[o, c, kh, kw]` weight, with or without a bias.
-fn check(
-    m: &MetalBackend,
-    what: &str,
-    x: &[usize],
-    w: &[usize],
-    with_bias: bool,
-    p: Conv2dParams,
-    seed: u64,
-) {
+fn check(m: &MetalBackend, what: &str, x: &[usize], w: &[usize], with_bias: bool, p: Conv2dParams, seed: u64) {
     let c = cpu();
     let x = rand(x, seed, 1.0);
     let w = rand(w, seed + 1, 0.1);
     let bias = with_bias.then(|| rand(&[w.shape()[0]], seed + 2, 1.0));
     let want = ok("cpu", c.conv2d_forward(&x, &w, bias.as_ref(), p));
     let dev_bias = bias.as_ref().map(|b| up(m, b));
-    let got = ok(
-        "metal",
-        m.conv2d_forward(&up(m, &x), &up(m, &w), dev_bias.as_ref(), p),
-    );
+    let got = ok("metal", m.conv2d_forward(&up(m, &x), &up(m, &w), dev_bias.as_ref(), p));
     ok("sync", m.sync());
     same_tensor(what, &got, &want, ATOL, RTOL);
 }
@@ -122,81 +111,25 @@ fn one_by_one_with_bias_at_the_neck_channel_counts_matches_cpu() {
         s1,
         11,
     );
-    check(
-        &m,
-        "1x1 no bias",
-        &[1, 5, 4, 6],
-        &[3, 5, 1, 1],
-        false,
-        s1,
-        12,
-    );
+    check(&m, "1x1 no bias", &[1, 5, 4, 6], &[3, 5, 1, 1], false, s1, 12);
 }
 
 #[test]
 fn three_by_three_padded_with_bias_at_the_neck_channel_counts_matches_cpu() {
     let m = metal();
     let p1 = params([1, 1], [1, 1]);
-    check(
-        &m,
-        "3x3 p1 256 72",
-        &[1, 256, 72, 72],
-        &[256, 256, 3, 3],
-        true,
-        p1,
-        20,
-    );
-    check(
-        &m,
-        "3x3 p1 256 odd",
-        &[2, 256, 17, 23],
-        &[256, 256, 3, 3],
-        true,
-        p1,
-        21,
-    );
+    check(&m, "3x3 p1 256 72", &[1, 256, 72, 72], &[256, 256, 3, 3], true, p1, 20);
+    check(&m, "3x3 p1 256 odd", &[2, 256, 17, 23], &[256, 256, 3, 3], true, p1, 21);
 }
 
 #[test]
 fn stride_one_at_other_kernels_and_paddings_matches_cpu() {
     let m = metal();
     let s1 = |pad: [usize; 2]| params([1, 1], pad);
-    check(
-        &m,
-        "3x3 p0",
-        &[2, 4, 9, 11],
-        &[6, 4, 3, 3],
-        true,
-        s1([0, 0]),
-        30,
-    );
-    check(
-        &m,
-        "5x5 p2",
-        &[1, 3, 8, 8],
-        &[4, 3, 5, 5],
-        true,
-        s1([2, 2]),
-        31,
-    );
-    check(
-        &m,
-        "3x3 p(0,1)",
-        &[1, 3, 6, 9],
-        &[2, 3, 3, 3],
-        false,
-        s1([0, 1]),
-        32,
-    );
-    check(
-        &m,
-        "3x1 p(2,0)",
-        &[1, 2, 7, 5],
-        &[3, 2, 3, 1],
-        true,
-        s1([2, 0]),
-        33,
-    );
+    check(&m, "3x3 p0", &[2, 4, 9, 11], &[6, 4, 3, 3], true, s1([0, 0]), 30);
+    check(&m, "5x5 p2", &[1, 3, 8, 8], &[4, 3, 5, 5], true, s1([2, 2]), 31);
+    check(&m, "3x3 p(0,1)", &[1, 3, 6, 9], &[2, 3, 3, 3], false, s1([0, 1]), 32);
+    check(&m, "3x1 p(2,0)", &[1, 2, 7, 5], &[3, 2, 3, 1], true, s1([2, 0]), 33);
     check(
         &m,
         "kernel as large as the padded image",
@@ -206,15 +139,7 @@ fn stride_one_at_other_kernels_and_paddings_matches_cpu() {
         s1([1, 1]),
         34,
     );
-    check(
-        &m,
-        "one pixel",
-        &[1, 1, 1, 1],
-        &[1, 1, 1, 1],
-        true,
-        s1([0, 0]),
-        35,
-    );
+    check(&m, "one pixel", &[1, 1, 1, 1], &[1, 1, 1, 1], true, s1([0, 0]), 35);
 }
 
 #[test]
@@ -366,25 +291,9 @@ fn strided_and_padded_convolutions_match_cpu() {
         p([14, 14], [1, 1]),
         115,
     );
-    check(
-        &m,
-        "1x1 s2",
-        &[1, 8, 9, 9],
-        &[4, 8, 1, 1],
-        true,
-        p([2, 2], [0, 0]),
-        116,
-    );
+    check(&m, "1x1 s2", &[1, 8, 9, 9], &[4, 8, 1, 1], true, p([2, 2], [0, 0]), 116);
     // Padding at and past the kernel edge: windows that see only zeros.
-    check(
-        &m,
-        "3x3 p3",
-        &[1, 2, 4, 4],
-        &[2, 2, 3, 3],
-        true,
-        p([1, 1], [3, 3]),
-        117,
-    );
+    check(&m, "3x3 p3", &[1, 2, 4, 4], &[2, 2, 3, 3], true, p([1, 1], [3, 3]), 117);
     check(
         &m,
         "3x3 s2 p5",
@@ -411,15 +320,7 @@ fn the_memory_encoder_downsampler_matches_cpu_at_its_channel_counts() {
         p,
         120,
     );
-    check(
-        &m,
-        "ds 16->64 72->36",
-        &[1, 16, 72, 72],
-        &[64, 16, 3, 3],
-        true,
-        p,
-        121,
-    );
+    check(&m, "ds 16->64 72->36", &[1, 16, 72, 72], &[64, 16, 3, 3], true, p, 121);
     check(
         &m,
         "ds 64->256 36->18",
@@ -494,27 +395,9 @@ fn a_malformed_call_is_refused_as_the_validator_refuses_it() {
     let p = params([1, 1], [1, 1]);
     let cases: Vec<(&str, Tensor, Tensor, Option<Tensor>, Conv2dParams)> = vec![
         ("rank 3 input", rand(&[4, 8, 8], 1, 1.0), w.clone(), None, p),
-        (
-            "weight channels",
-            x.clone(),
-            rand(&[4, 3, 3, 3], 2, 1.0),
-            None,
-            p,
-        ),
-        (
-            "bias length",
-            x.clone(),
-            w.clone(),
-            Some(rand(&[5], 3, 1.0)),
-            p,
-        ),
-        (
-            "zero stride",
-            x.clone(),
-            w.clone(),
-            None,
-            params([0, 1], [1, 1]),
-        ),
+        ("weight channels", x.clone(), rand(&[4, 3, 3, 3], 2, 1.0), None, p),
+        ("bias length", x.clone(), w.clone(), Some(rand(&[5], 3, 1.0)), p),
+        ("zero stride", x.clone(), w.clone(), None, params([0, 1], [1, 1])),
         (
             "kernel past the padded image",
             rand(&[1, 4, 2, 2], 4, 1.0),
@@ -533,11 +416,7 @@ fn a_malformed_call_is_refused_as_the_validator_refuses_it() {
     for (what, x, w, bias, p) in cases {
         let want = conv2d_forward_dims(&x, &w, bias.as_ref(), p).expect_err(what);
         let host_err = m.conv2d_forward(&x, &w, bias.as_ref(), p).expect_err(what);
-        assert_eq!(
-            format!("{host_err:?}"),
-            format!("{want:?}"),
-            "{what} (host)"
-        );
+        assert_eq!(format!("{host_err:?}"), format!("{want:?}"), "{what} (host)");
         if x.dtype() == ojas_core::DType::F32 {
             let dev_bias = bias.as_ref().map(|b| up(&m, b));
             let r = m.conv2d_forward(&up(&m, &x), &up(&m, &w), dev_bias.as_ref(), p);

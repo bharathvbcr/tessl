@@ -23,10 +23,7 @@ use std::sync::Arc;
 use std::thread;
 
 use common::*;
-use ojas_core::{
-    AdamWConfig, BackendCore, BackendFloat, BackendId, BackendModule, Budget, DType, OjasError,
-    Tensor,
-};
+use ojas_core::{AdamWConfig, BackendCore, BackendFloat, BackendId, BackendModule, Budget, DType, OjasError, Tensor};
 use tessl::shared_buf::SharedAlloc;
 
 /// tessl commits mid-command when either variable is set, which can submit
@@ -62,10 +59,7 @@ fn clip_grad_norm_reports_the_fault_a_raw_read_left_pending() {
     let clean = host(&[3.0, 4.0], &[2]);
     let mut grads = vec![up(&m, &clean)];
     // max_norm 1 < the norm 5, so a clean clip would scale: it must not.
-    assert_eq!(
-        nonfinite_op(m.clip_grad_norm(&mut grads, 1.0)),
-        "silu_forward"
-    );
+    assert_eq!(nonfinite_op(m.clip_grad_norm(&mut grads, 1.0)), "silu_forward");
     assert_eq!(
         bits(&down(&grads[0])),
         bits(&ok("clean", clean.to_f32_vec())),
@@ -90,20 +84,9 @@ fn adamw_step_neither_reports_nor_clears_a_pending_fault() {
     let mut m2 = up(&m, &host(&[0.0; 8], &[8]));
     ok(
         "adamw_step runs past a pending fault",
-        m.adamw_step(
-            &mut p,
-            &g,
-            &mut m1,
-            &mut m2,
-            1,
-            AdamWConfig::nanolab(1e-2, 0.1),
-        ),
+        m.adamw_step(&mut p, &g, &mut m1, &mut m2, 1, AdamWConfig::nanolab(1e-2, 0.1)),
     );
-    assert_ne!(
-        bits(&down(&p)),
-        bits(&[1.0; 8]),
-        "the step was applied, not refused"
-    );
+    assert_ne!(bits(&down(&p)), bits(&[1.0; 8]), "the step was applied, not refused");
     assert_eq!(nonfinite_op(m.sync()), "silu_forward", "still pending");
     m.sync().expect("reported once");
 }
@@ -175,9 +158,7 @@ fn a_mapped_tensor_to_host_is_a_raw_read_and_leaves_the_fault_pending() {
     let shared = rx.recv().expect("shared buf");
     {
         let mut w = shared.write().expect("write lease");
-        w.as_f32_mut()
-            .expect("f32")
-            .copy_from_slice(&[1.0, 2.0, 3.0, 4.0]);
+        w.as_f32_mut().expect("f32").copy_from_slice(&[1.0, 2.0, 3.0, 4.0]);
     }
     let mapped = ok(
         "from_mapped",
@@ -253,9 +234,7 @@ fn flush_waits_on_the_device_thread_and_a_mapped_download_waits_no_more() {
     let shared = rx.recv().expect("shared buf");
     {
         let mut w = shared.write().expect("write lease");
-        w.as_f32_mut()
-            .expect("f32")
-            .copy_from_slice(&[1.0, 2.0, 3.0, 4.0]);
+        w.as_f32_mut().expect("f32").copy_from_slice(&[1.0, 2.0, 3.0, 4.0]);
     }
     let mapped = ok(
         "from_mapped",
@@ -275,9 +254,5 @@ fn flush_waits_on_the_device_thread_and_a_mapped_download_waits_no_more() {
     let before = m.wait_counts();
     let h = ok("mapped download", m.download(&mapped));
     assert_eq!(ok("decode", h.to_f32_vec()), vec![2.0, 3.0, 4.0, 5.0]);
-    assert_eq!(
-        m.wait_counts().since(&before).total(),
-        0,
-        "the flush already waited"
-    );
+    assert_eq!(m.wait_counts().since(&before).total(), 0, "the flush already waited");
 }

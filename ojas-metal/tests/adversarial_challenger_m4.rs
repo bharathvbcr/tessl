@@ -61,23 +61,14 @@ fn test_gelu_tanh_stability_clamp_and_nonfinite_status_words() {
     // Forward check
     let got_fwd = ok("metal fwd", m.gelu_tanh_forward(&dev_x));
     let want_fwd = ok("cpu fwd", c.gelu_tanh_forward(&host_x));
-    same_tensor(
-        "gelu_tanh_forward stability",
-        &got_fwd,
-        &want_fwd,
-        2e-6,
-        1e-5,
-    );
+    same_tensor("gelu_tanh_forward stability", &got_fwd, &want_fwd, 2e-6, 1e-5);
 
     let fwd_vals = down(&got_fwd);
 
     // Verify limit invariants on Metal GPU
     for (i, &x) in xs.iter().enumerate() {
         let y = fwd_vals[i];
-        assert!(
-            y.is_finite(),
-            "GELU forward output at x={x} is non-finite: {y}"
-        );
+        assert!(y.is_finite(), "GELU forward output at x={x} is non-finite: {y}");
         if x <= -20.0 {
             assert!(
                 y.abs() <= 1e-7,
@@ -92,47 +83,29 @@ fn test_gelu_tanh_stability_clamp_and_nonfinite_status_words() {
     }
 
     // Continuity across boundary |x| = 20
-    let idx_20_neg_left = xs
-        .iter()
-        .position(|&x| (x - (-20.01)).abs() < 1e-4)
-        .unwrap();
-    let idx_20_neg_right = xs
-        .iter()
-        .position(|&x| (x - (-19.99)).abs() < 1e-4)
-        .unwrap();
+    let idx_20_neg_left = xs.iter().position(|&x| (x - (-20.01)).abs() < 1e-4).unwrap();
+    let idx_20_neg_right = xs.iter().position(|&x| (x - (-19.99)).abs() < 1e-4).unwrap();
     let jump_neg = (fwd_vals[idx_20_neg_right] - fwd_vals[idx_20_neg_left]).abs();
     assert!(jump_neg < 1e-5, "Discontinuity at x = -20: jump {jump_neg}");
 
     let idx_20_pos_left = xs.iter().position(|&x| (x - 19.99).abs() < 1e-4).unwrap();
     let idx_20_pos_right = xs.iter().position(|&x| (x - 20.01).abs() < 1e-4).unwrap();
     let jump_pos = (fwd_vals[idx_20_pos_right] - fwd_vals[idx_20_pos_left] - 0.02).abs();
-    assert!(
-        jump_pos < 1e-4,
-        "Discontinuity at x = +20: delta {jump_pos}"
-    );
+    assert!(jump_pos < 1e-4, "Discontinuity at x = +20: delta {jump_pos}");
 
     // Backward check
     let gy = rand(&[n], 777, 1.0);
     let dev_gy = up(&m, &gy);
     let got_bwd = ok("metal bwd", m.gelu_tanh_backward(&dev_x, &dev_gy));
     let want_bwd = ok("cpu bwd", c.gelu_tanh_backward(&host_x, &gy));
-    same_tensor(
-        "gelu_tanh_backward stability",
-        &got_bwd,
-        &want_bwd,
-        3e-6,
-        1e-5,
-    );
+    same_tensor("gelu_tanh_backward stability", &got_bwd, &want_bwd, 3e-6, 1e-5);
 
     let bwd_vals = down(&got_bwd);
     let gy_vals = down(&gy);
     for (i, &x) in xs.iter().enumerate() {
         let dx = bwd_vals[i];
         let g = gy_vals[i];
-        assert!(
-            dx.is_finite(),
-            "GELU backward output at x={x} is non-finite: {dx}"
-        );
+        assert!(dx.is_finite(), "GELU backward output at x={x} is non-finite: {dx}");
         if x <= -20.0 {
             assert!(
                 dx.abs() <= 1e-6,
@@ -263,10 +236,7 @@ fn test_sliding_window_attention_dual_routing_across_head_dims() {
         if d <= 256 {
             // 2. Metal scalar kernel via saving form (never routes to tiled encoder_attn)
             let before_scalar = m.dispatches();
-            let (got_scalar, _lse) = ok(
-                "metal swa scalar",
-                m.attention_forward_saving(&dq, &dk, &dv, opts),
-            );
+            let (got_scalar, _lse) = ok("metal swa scalar", m.attention_forward_saving(&dq, &dk, &dv, opts));
             ok("sync", m.sync());
             let scalar_dispatches = m.dispatches() - before_scalar;
 
@@ -432,13 +402,7 @@ fn test_seq_mean_forward_zero_readback_ragged() {
     // The mean pooling must ONLY average active tokens; padding must not affect result
     let host_corrupted = down(&got_corrupted);
     let host_clean = down(&got);
-    close(
-        "seq_mean padding invariance",
-        &host_corrupted,
-        &host_clean,
-        1e-6,
-        1e-6,
-    );
+    close("seq_mean padding invariance", &host_corrupted, &host_clean, 1e-6, 1e-6);
 
     // All-zero lengths batch: B=3, all length 0
     let all_zeros_lens = host_u32(&[0u32, 0u32, 0u32], &[3]);
@@ -478,15 +442,8 @@ fn test_l2_normalize_forward_fail_closed_eps() {
     let norm_vals = down(&got);
     for r in 0..rows {
         let row = &norm_vals[r * dim..(r + 1) * dim];
-        let norm: f64 = row
-            .iter()
-            .map(|&v| (v as f64) * (v as f64))
-            .sum::<f64>()
-            .sqrt();
-        assert!(
-            (norm - 1.0).abs() <= 1e-6,
-            "Row {r} must have unit L2 norm: got {norm}"
-        );
+        let norm: f64 = row.iter().map(|&v| (v as f64) * (v as f64)).sum::<f64>().sqrt();
+        assert!((norm - 1.0).abs() <= 1e-6, "Row {r} must have unit L2 norm: got {norm}");
     }
 
     // Fail-closed validation for non-1e-12 epsilons
@@ -535,10 +492,7 @@ fn test_l2_normalize_forward_fail_closed_eps() {
     let zero_data = vec![0.0f32; dim];
     let zero_host = host(&zero_data, &[1, dim]);
     let zero_dev = up(&m, &zero_host);
-    let zero_norm = ok(
-        "metal zero norm",
-        m.l2_normalize_forward(&zero_dev, eps_valid),
-    );
+    let zero_norm = ok("metal zero norm", m.l2_normalize_forward(&zero_dev, eps_valid));
     let zero_vals = down(&zero_norm);
     assert!(
         zero_vals.iter().all(|&v| v == 0.0),
@@ -552,11 +506,7 @@ fn test_l2_normalize_forward_fail_closed_eps() {
         let vals = down(&norm_prefix);
         for r in 0..rows {
             let row = &vals[r * target_dim..(r + 1) * target_dim];
-            let norm: f64 = row
-                .iter()
-                .map(|&v| (v as f64) * (v as f64))
-                .sum::<f64>()
-                .sqrt();
+            let norm: f64 = row.iter().map(|&v| (v as f64) * (v as f64)).sum::<f64>().sqrt();
             assert!(
                 (norm - 1.0).abs() <= 1e-6,
                 "Matryoshka prefix dim {target_dim} row {r} norm must be 1.0: got {norm}"
@@ -691,9 +641,7 @@ fn test_tier4_scenario_b_production_pipeline_on_metal() {
 
     let attn_bthd = be.permute(&attn_out, &[0, 2, 1, 3]).expect("attn bthd");
     let attn_merged = attn_bthd.reshape(&[2, 16, 64]).expect("attn merged");
-    let res1 = be
-        .residual_add_forward(&tokens, &attn_merged)
-        .expect("res1");
+    let res1 = be.residual_add_forward(&tokens, &attn_merged).expect("res1");
 
     // GeGLU Feedforward: gate * gelu_tanh(up) -> linear down
     let res1_flat = res1.reshape(&[32, 64]).expect("flat res1");
@@ -725,9 +673,7 @@ fn test_tier4_scenario_b_production_pipeline_on_metal() {
         let prefix = be.slice(&pooled_embeddings, 1, 0, d).expect("slice prefix");
         assert_eq!(prefix.shape(), &[2, d]);
 
-        let normalized = be
-            .l2_normalize_forward(&prefix, 1e-12)
-            .expect("l2 normalize");
+        let normalized = be.l2_normalize_forward(&prefix, 1e-12).expect("l2 normalize");
         assert_eq!(normalized.shape(), &[2, d]);
 
         let prefix_host = down(&prefix);
@@ -737,11 +683,7 @@ fn test_tier4_scenario_b_production_pipeline_on_metal() {
             let row_norm = &norm_host[seq_idx * d..(seq_idx + 1) * d];
             let row_prefix = &prefix_host[seq_idx * d..(seq_idx + 1) * d];
 
-            let unit_norm: f64 = row_norm
-                .iter()
-                .map(|&v| (v as f64) * (v as f64))
-                .sum::<f64>()
-                .sqrt();
+            let unit_norm: f64 = row_norm.iter().map(|&v| (v as f64) * (v as f64)).sum::<f64>().sqrt();
             assert!(
                 (unit_norm - 1.0).abs() < 1e-6,
                 "Metal Scenario B: Unit norm failed for d={d}, seq={seq_idx}: got {unit_norm}"
@@ -812,11 +754,7 @@ fn test_concurrency_stress_multithreaded_allocations_and_fences() {
                 // Verify unit norm
                 for r in 0..rows {
                     let row = &vals[r * dim..(r + 1) * dim];
-                    let norm: f64 = row
-                        .iter()
-                        .map(|&v| (v as f64) * (v as f64))
-                        .sum::<f64>()
-                        .sqrt();
+                    let norm: f64 = row.iter().map(|&v| (v as f64) * (v as f64)).sum::<f64>().sqrt();
                     assert!(
                         (norm - 1.0).abs() <= 1e-5,
                         "Thread {thread_idx} iter {iter} row {r} not unit norm: got {norm}"
@@ -828,8 +766,7 @@ fn test_concurrency_stress_multithreaded_allocations_and_fences() {
     }
 
     for (i, h) in handles.into_iter().enumerate() {
-        h.join()
-            .unwrap_or_else(|e| panic!("Thread {i} panicked: {e:?}"));
+        h.join().unwrap_or_else(|e| panic!("Thread {i} panicked: {e:?}"));
     }
 
     ok("sync", m.sync());

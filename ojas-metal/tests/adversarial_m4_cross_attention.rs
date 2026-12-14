@@ -84,10 +84,7 @@ fn check_cross_attention_case(
         bias: bias_host.as_ref(),
         ..Default::default()
     };
-    let want_cpu = ok(
-        "cpu",
-        c.attention_forward(&q_host, &k_host, &v_host, cpu_opts),
-    );
+    let want_cpu = ok("cpu", c.attention_forward(&q_host, &k_host, &v_host, cpu_opts));
     let want_vec = ok("cpu to_vec", want_cpu.to_f32_vec());
 
     // 2. Upload to Metal
@@ -105,10 +102,7 @@ fn check_cross_attention_case(
     let flash_before = m.kernel_dispatches(FLASH_KERNEL);
     let dispatches_before = m.dispatches();
 
-    let got_metal = ok(
-        "metal forward",
-        m.attention_forward(&q_dev, &k_dev, &v_dev, metal_opts),
-    );
+    let got_metal = ok("metal forward", m.attention_forward(&q_dev, &k_dev, &v_dev, metal_opts));
     ok("metal sync", m.sync());
 
     let dispatches_spent = m.dispatches() - dispatches_before;
@@ -208,32 +202,10 @@ fn stress_test_detr_cross_attention_with_additive_bias() {
     let m = metal();
     let c = cpu();
     // DETR decoder cross-attention: T_q = 201, T_k = 5184, H = 8, D = 32 with bias [1, 8, 201, 5184]
-    check_cross_attention_case(
-        &m,
-        &c,
-        1,
-        8,
-        8,
-        201,
-        5184,
-        32,
-        2001,
-        Some(vec![1, 8, 201, 5184]),
-    );
+    check_cross_attention_case(&m, &c, 1, 8, 8, 201, 5184, 32, 2001, Some(vec![1, 8, 201, 5184]));
 
     // Broadcast across heads: bias [1, 1, 201, 5184]
-    check_cross_attention_case(
-        &m,
-        &c,
-        1,
-        8,
-        8,
-        201,
-        5184,
-        32,
-        2002,
-        Some(vec![1, 1, 201, 5184]),
-    );
+    check_cross_attention_case(&m, &c, 1, 8, 8, 201, 5184, 32, 2002, Some(vec![1, 1, 201, 5184]));
 }
 
 #[test]
@@ -244,18 +216,7 @@ fn stress_test_ragged_cross_attention_with_additive_bias() {
     check_cross_attention_case(&m, &c, 1, 2, 2, 33, 65, 32, 2003, Some(vec![1, 2, 33, 65]));
 
     // Single token T_q = 1, T_k = 5184 with additive bias
-    check_cross_attention_case(
-        &m,
-        &c,
-        1,
-        8,
-        8,
-        1,
-        5184,
-        32,
-        2004,
-        Some(vec![1, 8, 1, 5184]),
-    );
+    check_cross_attention_case(&m, &c, 1, 8, 8, 1, 5184, 32, 2004, Some(vec![1, 8, 1, 5184]));
 }
 
 #[test]

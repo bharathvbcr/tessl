@@ -154,7 +154,6 @@ name = "ojas-io"
 version = "0.1.0"
 dependencies = [
  "ojas-core",
- "ojas-simd",
 ]
 
 [[package]]
@@ -247,7 +246,7 @@ dependencies = [
 
 [[package]]
 name = "tessl"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "block2",
  "dispatch2",

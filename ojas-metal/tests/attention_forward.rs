@@ -23,10 +23,7 @@ fn check_case(m: &MetalBackend, b: usize, h: usize, t: usize, d: usize, seed: u6
     let k = rand(&shape, seed + 1, 1.0);
     let v = rand(&shape, seed + 2, 1.0);
     let tag = format!("sdpa fwd b{b} h{h} t{t} d{d}");
-    let want = ok(
-        &tag,
-        c.causal_sdpa_forward(&q, &k, &v, None).map(|(y, _)| y),
-    );
+    let want = ok(&tag, c.causal_sdpa_forward(&q, &k, &v, None).map(|(y, _)| y));
     let got = ok(
         &tag,
         m.causal_sdpa_forward(&up(m, &q), &up(m, &k), &up(m, &v), None)
@@ -84,10 +81,7 @@ fn forward_matches_cpu_with_sharp_softmax() {
     let q = rand(&shape, 1, 8.0);
     let k = rand(&shape, 2, 8.0);
     let v = rand(&shape, 3, 1.0);
-    let want = ok(
-        "cpu",
-        c.causal_sdpa_forward(&q, &k, &v, None).map(|(y, _)| y),
-    );
+    let want = ok("cpu", c.causal_sdpa_forward(&q, &k, &v, None).map(|(y, _)| y));
     let got = ok(
         "metal",
         m.causal_sdpa_forward(&up(&m, &q), &up(&m, &k), &up(&m, &v), None)
@@ -111,9 +105,7 @@ fn head_dims_above_64_follow_the_core_limit() {
         let v = rand(&shape, d as u64 + 2, 1.0);
         let g = rand(&shape, d as u64 + 3, 1.0);
         let dd = [up(&m, &q), up(&m, &k), up(&m, &v), up(&m, &g)];
-        let fwd = m
-            .causal_sdpa_forward(&dd[0], &dd[1], &dd[2], None)
-            .map(|(y, _)| y);
+        let fwd = m.causal_sdpa_forward(&dd[0], &dd[1], &dd[2], None).map(|(y, _)| y);
         let bwd = m.causal_sdpa_backward_recompute(&dd[0], &dd[1], &dd[2], &dd[3], None);
         if d > limit {
             assert!(
@@ -134,10 +126,7 @@ fn head_dims_above_64_follow_the_core_limit() {
         same_tensor(
             &tag,
             &ok(&tag, fwd),
-            &ok(
-                &tag,
-                c.causal_sdpa_forward(&q, &k, &v, None).map(|(y, _)| y),
-            ),
+            &ok(&tag, c.causal_sdpa_forward(&q, &k, &v, None).map(|(y, _)| y)),
             tol(45),
             1e-4,
         );
@@ -175,13 +164,9 @@ fn grouped_query_matches_cpu() {
             &tag,
             &ok(
                 &tag,
-                m.causal_sdpa_forward(&dd[0], &dd[1], &dd[2], None)
-                    .map(|(y, _)| y),
+                m.causal_sdpa_forward(&dd[0], &dd[1], &dd[2], None).map(|(y, _)| y),
             ),
-            &ok(
-                &tag,
-                c.causal_sdpa_forward(&q, &k, &v, None).map(|(y, _)| y),
-            ),
+            &ok(&tag, c.causal_sdpa_forward(&q, &k, &v, None).map(|(y, _)| y)),
             tol(t),
             1e-4,
         );
@@ -203,20 +188,15 @@ fn forward_is_deterministic() {
     let d: Vec<Tensor> = (0..3).map(|i| up(&m, &rand(&shape, 60 + i, 1.0))).collect();
     let first = down(&ok(
         "first",
-        m.causal_sdpa_forward(&d[0], &d[1], &d[2], None)
-            .map(|(y, _)| y),
+        m.causal_sdpa_forward(&d[0], &d[1], &d[2], None).map(|(y, _)| y),
     ));
     for _ in 0..3 {
         let again = down(&ok(
             "again",
-            m.causal_sdpa_forward(&d[0], &d[1], &d[2], None)
-                .map(|(y, _)| y),
+            m.causal_sdpa_forward(&d[0], &d[1], &d[2], None).map(|(y, _)| y),
         ));
         assert!(
-            first
-                .iter()
-                .zip(&again)
-                .all(|(x, y)| x.to_bits() == y.to_bits()),
+            first.iter().zip(&again).all(|(x, y)| x.to_bits() == y.to_bits()),
             "two runs differ"
         );
     }
@@ -264,22 +244,13 @@ fn non_finite_inputs_and_overflowing_scores_are_refused() {
             vals[n / 2 + which] = bad;
             ins[which] = host(&vals, &shape);
             let d: Vec<Tensor> = ins.iter().map(|t| up(&m, t)).collect();
-            let r = m
-                .causal_sdpa_forward(&d[0], &d[1], &d[2], None)
-                .map(|(y, _)| y);
-            deferred(
-                &m,
-                &format!("input {which} = {bad}"),
-                r,
-                "causal_sdpa_forward",
-            );
+            let r = m.causal_sdpa_forward(&d[0], &d[1], &d[2], None).map(|(y, _)| y);
+            deferred(&m, &format!("input {which} = {bad}"), r, "causal_sdpa_forward");
         }
     }
     // Finite inputs whose scores overflow f32.
     let huge = up(&m, &host(&vec![3.0e19f32; n], &shape));
     let small = up(&m, &rand(&shape, 7, 1.0));
-    let r = m
-        .causal_sdpa_forward(&huge, &huge, &small, None)
-        .map(|(y, _)| y);
+    let r = m.causal_sdpa_forward(&huge, &huge, &small, None).map(|(y, _)| y);
     deferred(&m, "overflowing scores", r, "causal_sdpa_forward");
 }

@@ -82,25 +82,13 @@ fn sequence(m: &MetalBackend, seed: u64) -> Vec<Vec<u32>> {
     keep(&ok("sum1", m.reduce_sum(&x, 1)));
     keep(&ok("mean0", m.reduce_mean(&x, 0)));
     keep(&ok("mean1", m.reduce_mean(&x, 1)));
-    keep(&ok(
-        "sum bwd",
-        m.reduce_sum_backward(&lane_axis0, &[64, 33], 0),
-    ));
-    keep(&ok(
-        "mean bwd",
-        m.reduce_mean_backward(&lane_axis1, &[64, 33], 1),
-    ));
+    keep(&ok("sum bwd", m.reduce_sum_backward(&lane_axis0, &[64, 33], 0)));
+    keep(&ok("mean bwd", m.reduce_mean_backward(&lane_axis1, &[64, 33], 1)));
     keep(&ok("linear dW", m.linear_backward_weight(&lx, &lw, &lg)));
     keep(&ok("avg", m.avg_pool2d_forward(&img, [2, 2], [2, 2])));
     keep(&ok("global", m.avg_pool2d_forward(&img, [8, 8], [8, 8])));
-    keep(&ok(
-        "avg bwd",
-        m.avg_pool2d_backward(&img, &pooled, [2, 2], [2, 2]),
-    ));
-    let bn = ok(
-        "bn",
-        m.batch_norm_forward(&img, &w, &b, &rm, &rv, true, MOMENTUM, EPS),
-    );
+    keep(&ok("avg bwd", m.avg_pool2d_backward(&img, &pooled, [2, 2], [2, 2])));
+    let bn = ok("bn", m.batch_norm_forward(&img, &w, &b, &rm, &rv, true, MOMENTUM, EPS));
     keep(&bn.output);
     keep(&bn.saved_mean);
     keep(&bn.saved_invstd);
@@ -152,10 +140,7 @@ fn two_threads_on_one_backend_get_the_serial_bits() {
     });
     for (thread_index, repeats) in concurrent.iter().enumerate() {
         for (i, got) in repeats.iter().enumerate() {
-            assert_eq!(
-                got, &serial[thread_index],
-                "thread {thread_index} repeat {i}"
-            );
+            assert_eq!(got, &serial[thread_index], "thread {thread_index} repeat {i}");
         }
     }
 }
@@ -168,21 +153,13 @@ fn reductions_are_exact_at_every_tree_edge_and_never_drop_the_tail() {
     for n in EDGES {
         let what = format!("n {n}");
         let ones = dev(&m, &vec![1.0; n], &[n]);
-        assert_eq!(
-            down(&ok("sum", m.reduce_sum(&ones, 0))),
-            [n as f32],
-            "{what}"
-        );
+        assert_eq!(down(&ok("sum", m.reduce_sum(&ones, 0))), [n as f32], "{what}");
         assert_eq!(down(&ok("mean", m.reduce_mean(&ones, 0))), [1.0], "{what}");
         // Small integers: every partial sum is exact in f32.
         let ints: Vec<f32> = (0..n).map(|i| (i % 5) as f32 - 2.0).collect();
         let exact: i64 = (0..n).map(|i| (i % 5) as i64 - 2).sum();
         let x = dev(&m, &ints, &[n]);
-        assert_eq!(
-            down(&ok("sum", m.reduce_sum(&x, 0))),
-            [exact as f32],
-            "{what}"
-        );
+        assert_eq!(down(&ok("sum", m.reduce_sum(&x, 0))), [exact as f32], "{what}");
         close(
             &format!("{what} mean"),
             &down(&ok("mean", m.reduce_mean(&x, 0))),
@@ -238,9 +215,7 @@ fn the_mean_extent_cap_is_exactly_two_to_the_24() {
     assert_eq!(down(&ok("mean at 2^24", m.reduce_mean(&x, 0))), [1.0]);
     let over = dev(&m, &vec![1.0; at + 1], &[at + 1]);
     match m.reduce_mean(&over, 0) {
-        Err(OjasError::Unsupported {
-            op: "reduce_mean", ..
-        }) => {}
+        Err(OjasError::Unsupported { op: "reduce_mean", .. }) => {}
         other => panic!("expected Unsupported at 2^24 + 1, got {other:?}"),
     }
     ok("sync", m.sync());
@@ -277,11 +252,7 @@ fn a_pooling_window_and_a_batch_norm_count_of_exactly_two_to_the_24_are_accepted
 #[test]
 fn tanh_keeps_the_sign_of_zero_and_saturates_exactly() {
     let m = metal();
-    let x = dev(
-        &m,
-        &[-0.0, 0.0, 1e-45, -1e-45, 20.0, -20.0, f32::MAX, f32::MIN],
-        &[8],
-    );
+    let x = dev(&m, &[-0.0, 0.0, 1e-45, -1e-45, 20.0, -20.0, f32::MAX, f32::MIN], &[8]);
     let y = down(&ok("tanh", m.tanh_forward(&x)));
     assert_eq!(y[0].to_bits(), (-0.0f32).to_bits(), "tanh(-0.0) is -0.0");
     assert_eq!(y[1].to_bits(), 0.0f32.to_bits());
@@ -297,23 +268,13 @@ fn an_infinity_in_tanh_is_a_deferred_fault_at_any_position() {
         for at in [0usize, 255, 256, 1000] {
             let data: Vec<f32> = (0..1001).map(|i| if i == at { bad } else { 0.5 }).collect();
             let x = dev(&m, &data, &[1001]);
-            deferred(
-                &m,
-                &format!("tanh {bad} at {at}"),
-                m.tanh_forward(&x),
-                "tanh_forward",
-            );
+            deferred(&m, &format!("tanh {bad} at {at}"), m.tanh_forward(&x), "tanh_forward");
         }
     }
     // An output the backward turns non-finite: y = inf.
     let y = dev(&m, &[0.5, f32::INFINITY], &[2]);
     let g = dev(&m, &[1.0, 1.0], &[2]);
-    deferred(
-        &m,
-        "tanh_backward",
-        m.tanh_backward(&y, &g),
-        "tanh_backward",
-    );
+    deferred(&m, "tanh_backward", m.tanh_backward(&y, &g), "tanh_backward");
 }
 
 // --------------------------------------------------------------- pooling --
@@ -341,9 +302,7 @@ fn a_stride_past_the_input_gives_one_window_or_a_typed_refusal() {
     // answer, never a panic or a wrong number.
     match m.avg_pool2d_forward(&x, [2, 2], [usize::MAX, usize::MAX]) {
         Ok(y) => assert_eq!(down(&y), [2.5]),
-        Err(
-            OjasError::Shape { .. } | OjasError::OutOfRange { .. } | OjasError::Unsupported { .. },
-        ) => {}
+        Err(OjasError::Shape { .. } | OjasError::OutOfRange { .. } | OjasError::Unsupported { .. }) => {}
         Err(other) => panic!("usize::MAX stride: unexpected {other:?}"),
     }
     for (k, s) in [
@@ -385,13 +344,8 @@ fn two_values_per_channel_match_the_closed_form_for_each_momentum() {
     let (w, b) = (dev(&m, &[2.0], &[1]), dev(&m, &[0.5], &[1]));
     let (rm, rv) = (dev(&m, &[0.5], &[1]), dev(&m, &[3.0], &[1]));
     // eps 3: invstd 1 / sqrt(1 + 3) = 0.5 (the device rsqrt is not exact).
-    for (momentum, want_mean, want_var) in
-        [(0.0f32, 0.5f32, 3.0f32), (0.5, 1.25, 2.5), (1.0, 2.0, 2.0)]
-    {
-        let out = ok(
-            "bn",
-            m.batch_norm_forward(&x, &w, &b, &rm, &rv, true, momentum, 3.0),
-        );
+    for (momentum, want_mean, want_var) in [(0.0f32, 0.5f32, 3.0f32), (0.5, 1.25, 2.5), (1.0, 2.0, 2.0)] {
+        let out = ok("bn", m.batch_norm_forward(&x, &w, &b, &rm, &rv, true, momentum, 3.0));
         let what = format!("momentum {momentum}");
         close(&what, &down(&out.output), &[-0.5, 1.5], 1e-6, 1e-6);
         close(&what, &down(&out.saved_mean), &[2.0], 1e-6, 1e-6);
@@ -400,10 +354,7 @@ fn two_values_per_channel_match_the_closed_form_for_each_momentum() {
         close(&what, &down(&running.mean), &[want_mean], 1e-6, 1e-6);
         close(&what, &down(&running.var), &[want_var], 1e-6, 1e-6);
     }
-    let out = ok(
-        "bn",
-        m.batch_norm_forward(&x, &w, &b, &rm, &rv, true, 0.5, 3.0),
-    );
+    let out = ok("bn", m.batch_norm_forward(&x, &w, &b, &rm, &rv, true, 0.5, 3.0));
     let g = dev(&m, &[1.0, 0.0], &[2, 1, 1, 1]);
     let grads = ok(
         "bn bwd",
@@ -470,11 +421,7 @@ fn a_constant_channel_of_0_1_at_the_smallest_eps_matches_the_cpu_not_garbage() {
 fn a_negative_running_variance_in_eval_is_a_deferred_fault_where_it_cannot_normalise() {
     let m = metal();
     let x = dev(&m, &[1.0, 3.0], &[2, 1, 1, 1]);
-    let (w, b, rm) = (
-        dev(&m, &[2.0], &[1]),
-        dev(&m, &[0.5], &[1]),
-        dev(&m, &[0.0], &[1]),
-    );
+    let (w, b, rm) = (dev(&m, &[2.0], &[1]), dev(&m, &[0.5], &[1]), dev(&m, &[0.0], &[1]));
     for rv in [-0.5f32, -EPS] {
         let var = dev(&m, &[rv], &[1]);
         deferred(
@@ -509,14 +456,8 @@ fn malformed_calls_are_typed_refusals_on_a_device() {
         refused_shape(m.reduce_sum(&x, axis), "reduce_sum");
         refused_shape(m.reduce_mean(&x, axis), "reduce_mean");
         let g = dev(&m, &[1.0; 3], &[3]);
-        refused_shape(
-            m.reduce_sum_backward(&g, &[2, 3], axis),
-            "reduce_sum_backward",
-        );
-        refused_shape(
-            m.reduce_mean_backward(&g, &[2, 3], axis),
-            "reduce_mean_backward",
-        );
+        refused_shape(m.reduce_sum_backward(&g, &[2, 3], axis), "reduce_sum_backward");
+        refused_shape(m.reduce_mean_backward(&g, &[2, 3], axis), "reduce_mean_backward");
     }
     // A gradient one element too long and the same count in another shape.
     for bad in [vec![4usize], vec![1, 3]] {
@@ -530,12 +471,7 @@ fn malformed_calls_are_typed_refusals_on_a_device() {
         "avg_pool2d_forward",
     );
     refused_dtype(
-        m.avg_pool2d_backward(
-            &img,
-            &up(&m, &host_u32(&[1; 4], &[1, 1, 2, 2])),
-            [2, 2],
-            [2, 2],
-        ),
+        m.avg_pool2d_backward(&img, &up(&m, &host_u32(&[1; 4], &[1, 1, 2, 2])), [2, 2], [2, 2]),
         "avg_pool2d_backward",
     );
     for bad in [vec![1usize, 1, 1, 4], vec![1, 1, 2, 3]] {
@@ -565,32 +501,14 @@ fn malformed_calls_are_typed_refusals_on_a_device() {
 
 // ---------------------------------------------------------- budget sweep --
 
-const CAPS: [u64; 10] = [
-    0,
-    4,
-    64,
-    256,
-    1 << 10,
-    1 << 12,
-    1 << 14,
-    1 << 16,
-    1 << 20,
-    1 << 24,
-];
+const CAPS: [u64; 10] = [0, 4, 64, 256, 1 << 10, 1 << 12, 1 << 14, 1 << 16, 1 << 20, 1 << 24];
 
 /// `run` against sibling backends of `pool` with each cap: refused with
 /// CapacityExceeded below its need, answering from it up, nothing live on the
 /// sibling afterwards and its sync clean; then `pool` answers `run` with the
 /// same bits as a roomy sibling did.
-fn sweep(
-    what: &str,
-    pool: &MetalBackend,
-    run: impl Fn(&MetalBackend) -> Vec<Result<Tensor, OjasError>>,
-) {
-    let reference: Vec<Vec<u32>> = run(pool)
-        .into_iter()
-        .map(|r| bits(&down(&ok(what, r))))
-        .collect();
+fn sweep(what: &str, pool: &MetalBackend, run: impl Fn(&MetalBackend) -> Vec<Result<Tensor, OjasError>>) {
+    let reference: Vec<Vec<u32>> = run(pool).into_iter().map(|r| bits(&down(&ok(what, r)))).collect();
     let (mut refused, mut answered) = (0u32, 0u32);
     for cap in CAPS {
         let tight = pool.with_budget(Budget::new(cap));
@@ -598,10 +516,7 @@ fn sweep(
         let all_ok = results.iter().all(Result::is_ok);
         if all_ok {
             answered += 1;
-            let got: Vec<Vec<u32>> = results
-                .into_iter()
-                .map(|r| bits(&down(&ok(what, r))))
-                .collect();
+            let got: Vec<Vec<u32>> = results.into_iter().map(|r| bits(&down(&ok(what, r)))).collect();
             assert_eq!(got, reference, "{what}: cap {cap} answered with other bits");
         } else {
             assert_eq!(answered, 0, "{what}: refused at cap {cap} after an answer");
@@ -626,14 +541,8 @@ fn sweep(
         refused > 0 && answered > 0,
         "{what}: refused {refused}, answered {answered}"
     );
-    let again: Vec<Vec<u32>> = run(pool)
-        .into_iter()
-        .map(|r| bits(&down(&ok(what, r))))
-        .collect();
-    assert_eq!(
-        again, reference,
-        "{what}: the pool backend changed after refusals"
-    );
+    let again: Vec<Vec<u32>> = run(pool).into_iter().map(|r| bits(&down(&ok(what, r)))).collect();
+    assert_eq!(again, reference, "{what}: the pool backend changed after refusals");
 }
 
 #[test]
@@ -654,18 +563,14 @@ fn each_new_op_is_refused_below_its_need_leaks_nothing_and_leaves_the_backend_us
     sweep("tanh", &m, |b| {
         vec![b.tanh_forward(&flat), b.tanh_backward(&flat, &flat)]
     });
-    sweep("reduce", &m, |b| {
-        vec![b.reduce_sum(&flat, 1), b.reduce_mean(&flat, 0)]
-    });
+    sweep("reduce", &m, |b| vec![b.reduce_sum(&flat, 1), b.reduce_mean(&flat, 0)]);
     sweep("reduce backward", &m, |b| {
         vec![
             b.reduce_sum_backward(&one, &[2, 3], 0),
             b.reduce_mean_backward(&dev(&m, &[1.0, 2.0], &[2]), &[2, 3], 1),
         ]
     });
-    sweep("linear dW", &m, |b| {
-        vec![b.linear_backward_weight(&flat, &lw, &lg)]
-    });
+    sweep("linear dW", &m, |b| vec![b.linear_backward_weight(&flat, &lw, &lg)]);
     sweep("avg pool", &m, |b| {
         vec![
             b.avg_pool2d_forward(&x, [2, 2], [2, 2]),

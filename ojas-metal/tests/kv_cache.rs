@@ -47,11 +47,7 @@ fn naive(q: &[f32], k: &[f32], v: &[f32], s: Dims) -> Vec<f32> {
                 let scores: Vec<f64> = (0..=pos)
                     .map(|j| {
                         let krow = &k[((b * s.cap + j) * s.hkv + kh) * s.d..][..s.d];
-                        let dot: f64 = qrow
-                            .iter()
-                            .zip(krow)
-                            .map(|(a, c)| f64::from(*a) * f64::from(*c))
-                            .sum();
+                        let dot: f64 = qrow.iter().zip(krow).map(|(a, c)| f64::from(*a) * f64::from(*c)).sum();
                         dot * scale
                     })
                     .collect();
@@ -146,13 +142,7 @@ fn full_cache_without_grouping_equals_causal_sdpa_after_the_permute() {
 fn grouped_query_attention_matches_a_naive_f64_reference() {
     let mut cases = Vec::new();
     for (hkv, h) in [(1usize, 6usize), (2, 6), (3, 6), (6, 6), (1, 1)] {
-        for (tq, kv_len, cap) in [
-            (1usize, 1usize, 9usize),
-            (1, 9, 9),
-            (3, 7, 12),
-            (5, 5, 5),
-            (4, 64, 80),
-        ] {
+        for (tq, kv_len, cap) in [(1usize, 1usize, 9usize), (1, 9, 9), (3, 7, 12), (5, 5, 5), (4, 64, 80)] {
             for d in [8usize, 64, 128] {
                 cases.push(Dims {
                     b: 2,
@@ -230,13 +220,7 @@ fn decode_after_each_cache_write_matches_the_reference() {
         };
         let got = ok(
             "attend",
-            m.cached_attention_forward(
-                &up(&m, &host(&q, &[b, tn, h, d])),
-                &cache_k,
-                &cache_v,
-                at,
-                None,
-            ),
+            m.cached_attention_forward(&up(&m, &host(&q, &[b, tn, h, d])), &cache_k, &cache_v, at, None),
         );
         close(
             &format!("step {step}"),
@@ -263,16 +247,10 @@ fn cached_attention_is_deterministic() {
     let q = up(&m, &rand(&[s.b, s.tq, s.h, s.d], 1, 1.0));
     let k = up(&m, &rand(&[s.b, s.cap, s.hkv, s.d], 2, 1.0));
     let v = up(&m, &rand(&[s.b, s.cap, s.hkv, s.d], 3, 1.0));
-    let first = bits(&ok(
-        "a",
-        m.cached_attention_forward(&q, &k, &v, s.kv_len, None),
-    ));
+    let first = bits(&ok("a", m.cached_attention_forward(&q, &k, &v, s.kv_len, None)));
     for _ in 0..5 {
         assert_eq!(
-            bits(&ok(
-                "b",
-                m.cached_attention_forward(&q, &k, &v, s.kv_len, None)
-            )),
+            bits(&ok("b", m.cached_attention_forward(&q, &k, &v, s.kv_len, None))),
             first
         );
     }
@@ -287,10 +265,7 @@ fn cached_attention_refusals() {
     let v = up(&m, &rand(&[b, cap, hkv, d], 3, 1.0));
     for kv_len in [1usize, cap + 1] {
         let r = m.cached_attention_forward(&q, &k, &v, kv_len, None);
-        assert!(
-            matches!(r, Err(OjasError::OutOfRange { .. })),
-            "kv_len {kv_len}: {r:?}"
-        );
+        assert!(matches!(r, Err(OjasError::OutOfRange { .. })), "kv_len {kv_len}: {r:?}");
     }
     let q3 = up(&m, &rand(&[b, tq, 3, d], 4, 1.0));
     let r = m.cached_attention_forward(&q3, &k, &v, 4, None);
@@ -329,24 +304,9 @@ fn cached_attention_refusals() {
     let last_in_window = ((kv_len - 1) * hkv + hkv - 1) * d + d - 1;
     for val in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
         let cases = [
-            (
-                "q",
-                poison_at(&qs, b * tq * h * d - 1, 8, val),
-                k.clone(),
-                v.clone(),
-            ),
-            (
-                "k",
-                q.clone(),
-                poison_at(&cs, last_in_window, 9, val),
-                v.clone(),
-            ),
-            (
-                "v",
-                q.clone(),
-                k.clone(),
-                poison_at(&cs, last_in_window, 10, val),
-            ),
+            ("q", poison_at(&qs, b * tq * h * d - 1, 8, val), k.clone(), v.clone()),
+            ("k", q.clone(), poison_at(&cs, last_in_window, 9, val), v.clone()),
+            ("v", q.clone(), k.clone(), poison_at(&cs, last_in_window, 10, val)),
             ("k first", q.clone(), poison_at(&cs, 0, 11, val), v.clone()),
         ];
         for (what, qq, kk, vv) in cases {
@@ -356,10 +316,7 @@ fn cached_attention_refusals() {
     }
     // Positions at or past kv_len are not read, so they are not checked.
     let tail = poison_at(&cs, kv_len * hkv * d, 12, f32::NAN);
-    ok(
-        "tail",
-        m.cached_attention_forward(&q, &tail, &tail, kv_len, None),
-    );
+    ok("tail", m.cached_attention_forward(&q, &tail, &tail, kv_len, None));
     ok("tail leaves nothing pending", m.sync());
     // Scores that overflow f32 are a non-finite intermediate.
     let huge = |shape: &[usize]| up(&m, &host(&vec![1e30; shape.iter().product()], shape));
@@ -372,12 +329,9 @@ fn cached_attention_refusals() {
 fn cached_attention_matches_the_cpu_reference() {
     let m = metal();
     let c = cpu();
-    for (i, (tq, kv_len, h, hkv, d)) in [
-        (1usize, 1024usize, 12usize, 12usize, 64usize),
-        (4, 37, 6, 2, 128),
-    ]
-    .into_iter()
-    .enumerate()
+    for (i, (tq, kv_len, h, hkv, d)) in [(1usize, 1024usize, 12usize, 12usize, 64usize), (4, 37, 6, 2, 128)]
+        .into_iter()
+        .enumerate()
     {
         let cap = kv_len + 3;
         let q = rand(&[1, tq, h, d], 50 + i as u64, 1.0);
@@ -400,9 +354,7 @@ fn cached_attention_matches_the_cpu_reference() {
 #[test]
 fn split_cache_walk_matches_a_naive_f64_reference() {
     let cases = [
-        (
-            1usize, 1usize, 12usize, 12usize, 64usize, 1024usize, 1030usize,
-        ),
+        (1usize, 1usize, 12usize, 12usize, 64usize, 1024usize, 1030usize),
         (1, 1, 12, 12, 64, 129, 129),
         (1, 1, 12, 12, 64, 1000, 1024),
         (1, 1, 1, 1, 64, 4097, 4100),
@@ -449,30 +401,17 @@ fn split_cache_walk_reports_non_finite_values() {
         for val in [f32::NAN, f32::INFINITY] {
             let kk = poison_at(&cs, at(pos, h - 1, d - 1), 64, val);
             let r = m.cached_attention_forward(&q, &kk, &v, kv_len, None);
-            deferred(
-                &m,
-                &format!("k at {pos}: {val}"),
-                r,
-                "cached_attention_forward",
-            );
+            deferred(&m, &format!("k at {pos}: {val}"), r, "cached_attention_forward");
             let vv = poison_at(&cs, at(pos, 0, 0), 65, val);
             let r = m.cached_attention_forward(&q, &k, &vv, kv_len, None);
-            deferred(
-                &m,
-                &format!("v at {pos}: {val}"),
-                r,
-                "cached_attention_forward",
-            );
+            deferred(&m, &format!("v at {pos}: {val}"), r, "cached_attention_forward");
         }
     }
     let qq = poison_at(&qs, h * d - 1, 66, f32::NEG_INFINITY);
     let r = m.cached_attention_forward(&qq, &k, &v, kv_len, None);
     deferred(&m, "q", r, "cached_attention_forward");
     let tail = poison_at(&cs, at(kv_len, 0, 0), 67, f32::NAN);
-    ok(
-        "tail",
-        m.cached_attention_forward(&q, &tail, &tail, kv_len, None),
-    );
+    ok("tail", m.cached_attention_forward(&q, &tail, &tail, kv_len, None));
     ok("tail leaves nothing pending", m.sync());
     let huge = |shape: &[usize]| up(&m, &host(&vec![1e30; shape.iter().product()], shape));
     let r = m.cached_attention_forward(&huge(&qs), &huge(&cs), &v, kv_len, None);
@@ -517,17 +456,9 @@ fn kv_cache_write_refusals_leave_the_cache_unchanged() {
     let src = |tn: usize, seed| up(&m, &rand(&[b, tn, hkv, d], seed, 1.0));
     // Past Tcap positions wrap the ring; more positions than slots, or an
     // `at + tn` that overflows, are refused.
-    for (tn, at) in [
-        (7usize, 0usize),
-        (7, 4),
-        (1, usize::MAX),
-        (2, usize::MAX - 1),
-    ] {
+    for (tn, at) in [(7usize, 0usize), (7, 4), (1, usize::MAX), (2, usize::MAX - 1)] {
         let r = m.kv_cache_write(&mut cache, &src(tn, 2), at);
-        assert!(
-            matches!(r, Err(OjasError::OutOfRange { .. })),
-            "tn {tn} at {at}: {r:?}"
-        );
+        assert!(matches!(r, Err(OjasError::OutOfRange { .. })), "tn {tn} at {at}: {r:?}");
     }
     let r = m.kv_cache_write(&mut cache, &up(&m, &rand(&[b, 1, hkv, d + 1], 3, 1.0)), 0);
     assert!(matches!(r, Err(OjasError::Shape { .. })), "{r:?}");
@@ -588,14 +519,8 @@ fn windowed_ring_decode_matches_the_cpu_backend() {
         ok("metal k", m.kv_cache_write(&mut km, &up(&m, &k), pos));
         ok("metal v", m.kv_cache_write(&mut vm, &up(&m, &v), pos));
         pos += step;
-        let want = ok(
-            "cpu",
-            c.cached_attention_forward(&q, &kc, &vc, pos, Some(w)),
-        );
-        let got = ok(
-            "metal",
-            m.cached_attention_forward(&up(&m, &q), &km, &vm, pos, Some(w)),
-        );
+        let want = ok("cpu", c.cached_attention_forward(&q, &kc, &vc, pos, Some(w)));
+        let got = ok("metal", m.cached_attention_forward(&up(&m, &q), &km, &vm, pos, Some(w)));
         ok("sync", m.sync());
         same_tensor(&format!("to {pos} (+{step})"), &got, &want, 1e-5, 1e-5);
     }

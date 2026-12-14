@@ -31,20 +31,27 @@ on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
+  schedule:
+    # Nightly GPU validation run (06:00 UTC).
+    - cron: '0 6 * * *'
   workflow_dispatch:
     inputs:
       ojas_ref:
         description: ojas ref
         default: main
 
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
   OJAS_REF: ${{ inputs.ojas_ref || 'main' }}
 
-# A newer push to the same branch supersedes an in-flight run.
+# A push to main or nightly schedule always finishes; superseded PR runs cancel.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   # ---------------------------------------------------------------------------
@@ -59,33 +66,21 @@ jobs:
       run:
         working-directory: code/research/tessl
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           path: code/research/tessl
-      - uses: actions/checkout@v4
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: bharathvbcr/ojas
           ref: ${{ env.OJAS_REF }}
           path: code/research/ojas
-      - name: Patch unreleased ojas crates from sibling checkout
+          persist-credentials: false
+      - name: Configure sibling ojas patch overrides
         run: |
           mkdir -p ../.cargo
-          cat <<'EOF' > ../.cargo/config.toml
-          [patch.crates-io]
-          ojas-core = { path = "${{ github.workspace }}/code/research/ojas/ojas-core" }
-          ojas-io = { path = "${{ github.workspace }}/code/research/ojas/ojas-io" }
-          ojas-device = { path = "${{ github.workspace }}/code/research/ojas/ojas-device" }
-          ojas-kernels = { path = "${{ github.workspace }}/code/research/ojas/ojas-kernels" }
-          ojas-cpu = { path = "${{ github.workspace }}/code/research/ojas/ojas-cpu" }
-          ojas-autograd = { path = "${{ github.workspace }}/code/research/ojas/ojas-autograd" }
-          ojas-data = { path = "${{ github.workspace }}/code/research/ojas/ojas-data" }
-          ojas-train = { path = "${{ github.workspace }}/code/research/ojas/ojas-train" }
-          ojas-model = { path = "${{ github.workspace }}/code/research/ojas/ojas-model" }
-          ojas-oracle = { path = "${{ github.workspace }}/code/research/ojas/ojas-oracle" }
-          ojas-cluster = { path = "${{ github.workspace }}/code/research/ojas/ojas-cluster" }
-          ojas-qwen35 = { path = "${{ github.workspace }}/code/research/ojas/ojas-qwen35" }
-          EOF
-      - uses: dtolnay/rust-toolchain@stable
+          sed 's|"\.\./ojas/|"ojas/|g' .cargo/config.local.toml.example > ../.cargo/config.toml
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: rustfmt
 
@@ -112,6 +107,117 @@ jobs:
       # covers exactly tessl's own packages. ojas does the same, for the same
       # reason (ojas/scripts/fmt_check.sh).
       - run: ./scripts/fmt_check.sh
+
+      - name: Go and Cargo gusset versions match
+        run: ./scripts/check_gusset_parity.sh
+
+  # ---------------------------------------------------------------------------
+  # Fast Linux checks for the ojas adapter crates and ojas-test-support:
+  # runs ojas-test-support clippy + tests and verifies that ojas-metal and
+  # ojas-cluster-metal compile cleanly as non-macOS stubs without waiting for
+  # a macOS runner.
+  # ---------------------------------------------------------------------------
+  ojas-crates-linux:
+    name: ojas crates (Linux stubs + test-support)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: code/research/tessl
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          path: code/research/tessl
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: bharathvbcr/ojas
+          ref: ${{ env.OJAS_REF }}
+          path: code/research/ojas
+          persist-credentials: false
+      - name: Configure sibling ojas patch overrides
+        run: |
+          mkdir -p ../.cargo
+          sed 's|"\.\./ojas/|"ojas/|g' .cargo/config.local.toml.example > ../.cargo/config.toml
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: clippy
+      - name: Sibling checkouts resolve (ojas)
+        run: ./scripts/check_siblings.sh --network
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: code/research/tessl
+      - name: Clippy (ojas-test-support)
+        run: cargo clippy --manifest-path ojas-test-support/Cargo.toml --all-targets -- -D warnings
+      - name: Test (ojas-test-support)
+        run: cargo test --manifest-path ojas-test-support/Cargo.toml
+      - name: Check non-macOS stubs (ojas-metal, ojas-cluster-metal)
+        run: cargo check --no-default-features -p ojas-metal -p ojas-cluster-metal
+
+  # ---------------------------------------------------------------------------
+  # Dedicated macOS job for the three ojas workspace adapter crates in parallel
+  # with `check` and `msrv`: builds, lints, documents, and MSRV-checks
+  # ojas-metal, ojas-cluster-metal, and ojas-qwen35-metal so their failure
+  # signals stay isolated from root `tessl` without inflating `check` latency.
+  # ---------------------------------------------------------------------------
+  ojas-crates-macos:
+    name: ojas crates (macOS build + clippy + docs + MSRV)
+    runs-on: macos-26
+    defaults:
+      run:
+        working-directory: code/research/tessl
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          path: code/research/tessl
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: bharathvbcr/ojas
+          ref: ${{ env.OJAS_REF }}
+          path: code/research/ojas
+          persist-credentials: false
+      - name: Configure sibling ojas patch overrides
+        run: |
+          mkdir -p ../.cargo
+          sed 's|"\.\./ojas/|"ojas/|g' .cargo/config.local.toml.example > ../.cargo/config.toml
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: clippy
+      - name: Sibling checkouts resolve (ojas)
+        run: ./scripts/check_siblings.sh --network
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: code/research/tessl
+      - name: Report the toolchain this runner actually has
+        run: |
+          echo "xcode-select: $(xcode-select -p)"
+          xcodebuild -version
+          sw_vers
+      - name: Install the Metal Toolchain
+        run: |
+          if xcrun --find metal >/dev/null 2>&1; then
+            echo "Metal compiler already present: $(xcrun --find metal)"
+          else
+            echo "Metal compiler absent; downloading the component"
+            xcodebuild -downloadComponent MetalToolchain
+          fi
+          xcrun --find metal
+          xcrun metal --version
+      - name: Build (ojas workspace crates)
+        run: cargo build --release --all-targets -p ojas-metal -p ojas-cluster-metal -p ojas-qwen35-metal
+      - name: Clippy (ojas workspace crates)
+        run: cargo clippy --release --all-targets -p ojas-metal -p ojas-cluster-metal -p ojas-qwen35-metal -- -D warnings
+      - name: Rustdoc (ojas workspace crates)
+        run: cargo doc --no-deps -p ojas-metal -p ojas-cluster-metal -p ojas-qwen35-metal
+        env:
+          RUSTDOCFLAGS: -D warnings
+      - name: MSRV check (ojas workspace crates)
+        run: |
+          msrv=$(sed -n 's/^rust-version = "\([0-9.]*\)"/\1/p' Cargo.toml)
+          test -n "$msrv"
+          rustup toolchain install "$msrv" --profile minimal
+          rustc "+$msrv" --version
+          cargo "+$msrv" check --locked --all-targets -p ojas-metal -p ojas-cluster-metal -p ojas-qwen35-metal
 
   # ---------------------------------------------------------------------------
   # The Qwen3.5 kernels on a CPU emulator, against transformers' own code.
@@ -141,15 +247,16 @@ jobs:
       # still checked out at the same nested path as every other job so the
       # layout is uniform. ADD AN OJAS CHECKOUT, like the jobs below, before
       # adding any cargo step here.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           path: code/research/tessl
-      - uses: actions/setup-python@v5
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.11"
           cache: pip
           cache-dependency-path: code/research/tessl/tools/msl_emu/requirements.txt
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - name: MSL dialect lint
         # No Metal compiler on Linux: fail instead on any construct the Qwen3.5
         # kernels use that no compiling tessl kernel uses and nobody reviewed.
@@ -205,7 +312,7 @@ jobs:
       run:
         working-directory: code/research/tessl
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           path: code/research/tessl
           # Full history for this tessl checkout only (ft-bab435ce): the
@@ -214,30 +321,18 @@ jobs:
           # default fetch-depth of 1 holds only the tip commit. The ojas
           # checkout below does not need it.
           fetch-depth: 0
-      - uses: actions/checkout@v4
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: bharathvbcr/ojas
           ref: ${{ env.OJAS_REF }}
           path: code/research/ojas
-      - name: Patch unreleased ojas crates from sibling checkout
+          persist-credentials: false
+      - name: Configure sibling ojas patch overrides
         run: |
           mkdir -p ../.cargo
-          cat <<'EOF' > ../.cargo/config.toml
-          [patch.crates-io]
-          ojas-core = { path = "${{ github.workspace }}/code/research/ojas/ojas-core" }
-          ojas-io = { path = "${{ github.workspace }}/code/research/ojas/ojas-io" }
-          ojas-device = { path = "${{ github.workspace }}/code/research/ojas/ojas-device" }
-          ojas-kernels = { path = "${{ github.workspace }}/code/research/ojas/ojas-kernels" }
-          ojas-cpu = { path = "${{ github.workspace }}/code/research/ojas/ojas-cpu" }
-          ojas-autograd = { path = "${{ github.workspace }}/code/research/ojas/ojas-autograd" }
-          ojas-data = { path = "${{ github.workspace }}/code/research/ojas/ojas-data" }
-          ojas-train = { path = "${{ github.workspace }}/code/research/ojas/ojas-train" }
-          ojas-model = { path = "${{ github.workspace }}/code/research/ojas/ojas-model" }
-          ojas-oracle = { path = "${{ github.workspace }}/code/research/ojas/ojas-oracle" }
-          ojas-cluster = { path = "${{ github.workspace }}/code/research/ojas/ojas-cluster" }
-          ojas-qwen35 = { path = "${{ github.workspace }}/code/research/ojas/ojas-qwen35" }
-          EOF
-      - uses: dtolnay/rust-toolchain@stable
+          sed 's|"\.\./ojas/|"ojas/|g' .cargo/config.local.toml.example > ../.cargo/config.toml
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: clippy
       - name: Sibling checkouts resolve (ojas)
@@ -256,12 +351,12 @@ jobs:
         # `block2`, naming the crates.io index).
         run: ./scripts/check_siblings.sh --network
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: code/research/tessl
       - name: Python for the source-text gates
         # The parity harness below needs numpy.
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.11"
           cache: pip
@@ -384,33 +479,21 @@ jobs:
       run:
         working-directory: code/research/tessl
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           path: code/research/tessl
-      - uses: actions/checkout@v4
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: bharathvbcr/ojas
           ref: ${{ env.OJAS_REF }}
           path: code/research/ojas
-      - name: Patch unreleased ojas crates from sibling checkout
+          persist-credentials: false
+      - name: Configure sibling ojas patch overrides
         run: |
           mkdir -p ../.cargo
-          cat <<'EOF' > ../.cargo/config.toml
-          [patch.crates-io]
-          ojas-core = { path = "${{ github.workspace }}/code/research/ojas/ojas-core" }
-          ojas-io = { path = "${{ github.workspace }}/code/research/ojas/ojas-io" }
-          ojas-device = { path = "${{ github.workspace }}/code/research/ojas/ojas-device" }
-          ojas-kernels = { path = "${{ github.workspace }}/code/research/ojas/ojas-kernels" }
-          ojas-cpu = { path = "${{ github.workspace }}/code/research/ojas/ojas-cpu" }
-          ojas-autograd = { path = "${{ github.workspace }}/code/research/ojas/ojas-autograd" }
-          ojas-data = { path = "${{ github.workspace }}/code/research/ojas/ojas-data" }
-          ojas-train = { path = "${{ github.workspace }}/code/research/ojas/ojas-train" }
-          ojas-model = { path = "${{ github.workspace }}/code/research/ojas/ojas-model" }
-          ojas-oracle = { path = "${{ github.workspace }}/code/research/ojas/ojas-oracle" }
-          ojas-cluster = { path = "${{ github.workspace }}/code/research/ojas/ojas-cluster" }
-          ojas-qwen35 = { path = "${{ github.workspace }}/code/research/ojas/ojas-qwen35" }
-          EOF
-      - uses: dtolnay/rust-toolchain@stable
+          sed 's|"\.\./ojas/|"ojas/|g' .cargo/config.local.toml.example > ../.cargo/config.toml
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: rustfmt
       - name: Sibling checkouts resolve (ojas)
@@ -429,11 +512,11 @@ jobs:
         # `block2`, naming the crates.io index).
         run: ./scripts/check_siblings.sh --network
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           # The engine builds into its own target dir (go/Makefile --target-dir).
           workspaces: code/research/tessl/go/engine -> target
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: code/research/tessl/go/go.mod
           cache-dependency-path: code/research/tessl/go/go.sum
@@ -446,6 +529,9 @@ jobs:
             xcodebuild -downloadComponent MetalToolchain
           fi
           xcrun metal --version
+
+      - name: Go and Cargo gusset versions match
+        run: ./scripts/check_gusset_parity.sh
 
       - name: Engine, gofmt, go vet and the Go unit tests
         run: make -C go unit
@@ -497,41 +583,102 @@ jobs:
   # tests/ci_workflow_gates.rs holds every job that is not provably GitHub-hosted
   # to this guard, so the accidental case stays closed.
   # ---------------------------------------------------------------------------
+  # ---------------------------------------------------------------------------
+  # Ephemeral bare-metal Apple Silicon Metal 4 suite (`gpu`).
+  #
+  # Provisioned via GitHub OIDC on single-use bare-metal Apple Silicon cloud
+  # hosts (e.g. MacStadium Orka or dedicated cloud Mac hosts with Metal 4
+  # command queues and M5-class TensorOps), triggered on main pushes, nightly
+  # schedules, workflow_dispatch, and pull requests carrying the maintainer-
+  # applied `run-gpu` label. `teardown-metal-gpu` runs with `if: always()` so
+  # every ephemeral host terminates immediately on completion or timeout.
+  #
+  # `bench` below remains on dedicated bare-metal (`HAS_METAL_RUNNER`) because
+  # cloud throughput measurements are out of scope for ephemeral hosts.
+  # tests/ci_workflow_gates.rs holds every non-hosted job to an explicit guard.
+  # ---------------------------------------------------------------------------
+  provision-metal-gpu:
+    name: provision ephemeral Apple Silicon Metal 4 runner
+    if: ${{ vars.EPHEMERAL_METAL_RUNNER_ENABLED == 'true' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'run-gpu'))) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      runner_label: ${{ steps.provision.outputs.runner_label }}
+      instance_id: ${{ steps.provision.outputs.instance_id }}
+    steps:
+      - name: Provision ephemeral Apple Silicon Metal 4 runner via OIDC
+        id: provision
+        env:
+          METAL_GPU_RUNNER: ${{ vars.METAL_GPU_RUNNER }}
+          PROVISION_URL: ${{ vars.METAL_CLOUD_PROVISION_URL }}
+          OIDC_AUDIENCE: ${{ vars.CLOUD_OIDC_AUDIENCE || 'ojas-ci-gpu-runners' }}
+          SPEND_CAP_USD: ${{ vars.GPU_MONTHLY_SPEND_CAP_USD || '300' }}
+        run: |
+          set -euo pipefail
+          if [ -n "$PROVISION_URL" ]; then
+            oidc_token=$(curl -fsSL \
+              -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+              "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=${OIDC_AUDIENCE}" | jq -r '.value')
+            [ -n "$oidc_token" ] && [ "$oidc_token" != "null" ] || {
+              echo "::error::failed to mint GitHub OIDC token for Apple Silicon provisioning" >&2
+              exit 1
+            }
+            payload=$(jq -n \
+              --arg backend "metal4-m5" \
+              --arg repo "$GITHUB_REPOSITORY" \
+              --arg run_id "$GITHUB_RUN_ID" \
+              --arg run_attempt "$GITHUB_RUN_ATTEMPT" \
+              --argjson max_lifetime_minutes 105 \
+              --argjson spend_cap_usd "$SPEND_CAP_USD" \
+              '{backend: $backend, repository: $repo, run_id: $run_id, run_attempt: $run_attempt, ephemeral: true, require_metal4_tensorops: true, max_lifetime_minutes: $max_lifetime_minutes, monthly_spend_cap_usd: $spend_cap_usd}')
+            resp=$(curl -fsSL -X POST "$PROVISION_URL" \
+              -H "Authorization: Bearer $oidc_token" \
+              -H "Content-Type: application/json" \
+              -d "$payload")
+            runner_label=$(jq -er '.runner_label' <<<"$resp")
+            instance_id=$(jq -er '.instance_id' <<<"$resp")
+            printf 'runner_label=%s\n' "$runner_label" >> "$GITHUB_OUTPUT"
+            printf 'instance_id=%s\n' "$instance_id" >> "$GITHUB_OUTPUT"
+            echo "Provisioned ephemeral Apple Silicon runner $instance_id (label: $runner_label)"
+          elif [ -n "$METAL_GPU_RUNNER" ]; then
+            printf 'runner_label=%s\n' "$METAL_GPU_RUNNER" >> "$GITHUB_OUTPUT"
+            printf 'instance_id=\n' >> "$GITHUB_OUTPUT"
+            echo "Using ephemeral Apple Silicon runner pool label: $METAL_GPU_RUNNER"
+          else
+            echo "::error::configure either vars.METAL_CLOUD_PROVISION_URL (OIDC) or vars.METAL_GPU_RUNNER" >&2
+            exit 1
+          fi
+
   gpu:
-    name: GPU suite on bare metal
-    if: ${{ vars.HAS_METAL_RUNNER == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
-    runs-on: [self-hosted, macOS, ARM64]
+    name: GPU suite on ephemeral bare-metal Apple Silicon
+    needs: provision-metal-gpu
+    if: ${{ vars.EPHEMERAL_METAL_RUNNER_ENABLED == 'true' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'run-gpu'))) }}
+    runs-on: ${{ needs.provision-metal-gpu.outputs.runner_label }}
+    timeout-minutes: 90
+    permissions:
+      contents: read
     defaults:
       run:
         working-directory: code/research/tessl
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           path: code/research/tessl
-      - uses: actions/checkout@v4
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: bharathvbcr/ojas
           ref: ${{ env.OJAS_REF }}
           path: code/research/ojas
-      - name: Patch unreleased ojas crates from sibling checkout
+          persist-credentials: false
+      - name: Configure sibling ojas patch overrides
         run: |
           mkdir -p ../.cargo
-          cat <<'EOF' > ../.cargo/config.toml
-          [patch.crates-io]
-          ojas-core = { path = "${{ github.workspace }}/code/research/ojas/ojas-core" }
-          ojas-io = { path = "${{ github.workspace }}/code/research/ojas/ojas-io" }
-          ojas-device = { path = "${{ github.workspace }}/code/research/ojas/ojas-device" }
-          ojas-kernels = { path = "${{ github.workspace }}/code/research/ojas/ojas-kernels" }
-          ojas-cpu = { path = "${{ github.workspace }}/code/research/ojas/ojas-cpu" }
-          ojas-autograd = { path = "${{ github.workspace }}/code/research/ojas/ojas-autograd" }
-          ojas-data = { path = "${{ github.workspace }}/code/research/ojas/ojas-data" }
-          ojas-train = { path = "${{ github.workspace }}/code/research/ojas/ojas-train" }
-          ojas-model = { path = "${{ github.workspace }}/code/research/ojas/ojas-model" }
-          ojas-oracle = { path = "${{ github.workspace }}/code/research/ojas/ojas-oracle" }
-          ojas-cluster = { path = "${{ github.workspace }}/code/research/ojas/ojas-cluster" }
-          ojas-qwen35 = { path = "${{ github.workspace }}/code/research/ojas/ojas-qwen35" }
-          EOF
-      - uses: dtolnay/rust-toolchain@stable
+          sed 's|"\.\./ojas/|"ojas/|g' .cargo/config.local.toml.example > ../.cargo/config.toml
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - name: Sibling checkouts resolve (ojas)
         # The first thing in this job that touches cargo, and deliberately
         # ahead of rust-cache: that action's restore runs `cargo metadata`
@@ -548,7 +695,7 @@ jobs:
         # `block2`, naming the crates.io index).
         run: ./scripts/check_siblings.sh --network
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: code/research/tessl
       - name: Install the Metal Toolchain
@@ -579,7 +726,7 @@ jobs:
         #
         # This covers doc tests too: passing a harness argument does not
         # suppress them, and the `Doc-tests tessl` section is part of the suite.
-        run: cargo test --release -- --test-threads=1
+        run: cargo test --workspace --release -- --test-threads=1
 
       - name: mtl_tensor tests (quant-prep)
         # `mtl_tensor` is compiled only with `quant-prep`, so the full suite
@@ -591,7 +738,7 @@ jobs:
         # The filter is checked to have matched: a filter that selects nothing
         # also exits 0, and that must not read as a pass.
         run: |
-          out=$(cargo test --release --features quant-prep --lib mtl_tensor:: -- --test-threads=1 2>&1) || { echo "$out"; exit 1; }
+          out=$(cargo test --release -p tessl --features quant-prep --lib mtl_tensor:: -- --test-threads=1 2>&1) || { echo "$out"; exit 1; }
           echo "$out"
           grep -Eq 'test result: ok\. [1-9][0-9]* passed' <<<"$out" || { echo "mtl_tensor filter matched no tests"; exit 1; }
 
@@ -603,7 +750,7 @@ jobs:
           cargo run --release --example nn_layer
           cargo run --release --example epilogue_cost
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: code/research/tessl/go/go.mod
           cache-dependency-path: code/research/tessl/go/go.sum
@@ -614,6 +761,34 @@ jobs:
         # fixtures, and TESSL_GO_REQUIRE_DEVICE makes a missing one a failure,
         # not a skip). Needs the device, so it runs here and not in `go`.
         run: make -C go device
+
+  teardown-metal-gpu:
+    name: teardown ephemeral Apple Silicon Metal 4 runner
+    needs: [provision-metal-gpu, gpu]
+    if: ${{ always() && needs.provision-metal-gpu.outputs.instance_id != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Terminate ephemeral Apple Silicon runner via OIDC
+        env:
+          PROVISION_URL: ${{ vars.METAL_CLOUD_PROVISION_URL }}
+          INSTANCE_ID: ${{ needs.provision-metal-gpu.outputs.instance_id }}
+          OIDC_AUDIENCE: ${{ vars.CLOUD_OIDC_AUDIENCE || 'ojas-ci-gpu-runners' }}
+        run: |
+          set -euo pipefail
+          oidc_token=$(curl -fsSL \
+            -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=${OIDC_AUDIENCE}" | jq -r '.value')
+          [ -n "$oidc_token" ] && [ "$oidc_token" != "null" ] || {
+            echo "::error::failed to mint GitHub OIDC token for Apple Silicon teardown" >&2
+            exit 1
+          }
+          curl -fsSL -X DELETE "${PROVISION_URL%/}/${INSTANCE_ID}" \
+            -H "Authorization: Bearer $oidc_token"
+          echo "Terminated ephemeral Apple Silicon runner instance $INSTANCE_ID"
 
   # ---------------------------------------------------------------------------
   # Unverified, `rust-version` is just a string in a manifest, so this builds
@@ -635,32 +810,20 @@ jobs:
       run:
         working-directory: code/research/tessl
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           path: code/research/tessl
-      - uses: actions/checkout@v4
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: bharathvbcr/ojas
           ref: ${{ env.OJAS_REF }}
           path: code/research/ojas
-      - name: Patch unreleased ojas crates from sibling checkout
+          persist-credentials: false
+      - name: Configure sibling ojas patch overrides
         run: |
           mkdir -p ../.cargo
-          cat <<'EOF' > ../.cargo/config.toml
-          [patch.crates-io]
-          ojas-core = { path = "${{ github.workspace }}/code/research/ojas/ojas-core" }
-          ojas-io = { path = "${{ github.workspace }}/code/research/ojas/ojas-io" }
-          ojas-device = { path = "${{ github.workspace }}/code/research/ojas/ojas-device" }
-          ojas-kernels = { path = "${{ github.workspace }}/code/research/ojas/ojas-kernels" }
-          ojas-cpu = { path = "${{ github.workspace }}/code/research/ojas/ojas-cpu" }
-          ojas-autograd = { path = "${{ github.workspace }}/code/research/ojas/ojas-autograd" }
-          ojas-data = { path = "${{ github.workspace }}/code/research/ojas/ojas-data" }
-          ojas-train = { path = "${{ github.workspace }}/code/research/ojas/ojas-train" }
-          ojas-model = { path = "${{ github.workspace }}/code/research/ojas/ojas-model" }
-          ojas-oracle = { path = "${{ github.workspace }}/code/research/ojas/ojas-oracle" }
-          ojas-cluster = { path = "${{ github.workspace }}/code/research/ojas/ojas-cluster" }
-          ojas-qwen35 = { path = "${{ github.workspace }}/code/research/ojas/ojas-qwen35" }
-          EOF
+          sed 's|"\.\./ojas/|"ojas/|g' .cargo/config.local.toml.example > ../.cargo/config.toml
       - name: Rust toolchain at the declared rust-version
         # `test -n` so a renamed or reformatted field fails here instead of
         # quietly installing whatever `rustup default ""` would pick.
@@ -686,7 +849,7 @@ jobs:
         # `block2`, naming the crates.io index).
         run: ./scripts/check_siblings.sh --network
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: code/research/tessl
       - name: Install the Metal Toolchain
@@ -733,33 +896,21 @@ jobs:
       run:
         working-directory: code/research/tessl
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           path: code/research/tessl
-      - uses: actions/checkout@v4
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: bharathvbcr/ojas
           ref: ${{ env.OJAS_REF }}
           path: code/research/ojas
-      - name: Patch unreleased ojas crates from sibling checkout
+          persist-credentials: false
+      - name: Configure sibling ojas patch overrides
         run: |
           mkdir -p ../.cargo
-          cat <<'EOF' > ../.cargo/config.toml
-          [patch.crates-io]
-          ojas-core = { path = "${{ github.workspace }}/code/research/ojas/ojas-core" }
-          ojas-io = { path = "${{ github.workspace }}/code/research/ojas/ojas-io" }
-          ojas-device = { path = "${{ github.workspace }}/code/research/ojas/ojas-device" }
-          ojas-kernels = { path = "${{ github.workspace }}/code/research/ojas/ojas-kernels" }
-          ojas-cpu = { path = "${{ github.workspace }}/code/research/ojas/ojas-cpu" }
-          ojas-autograd = { path = "${{ github.workspace }}/code/research/ojas/ojas-autograd" }
-          ojas-data = { path = "${{ github.workspace }}/code/research/ojas/ojas-data" }
-          ojas-train = { path = "${{ github.workspace }}/code/research/ojas/ojas-train" }
-          ojas-model = { path = "${{ github.workspace }}/code/research/ojas/ojas-model" }
-          ojas-oracle = { path = "${{ github.workspace }}/code/research/ojas/ojas-oracle" }
-          ojas-cluster = { path = "${{ github.workspace }}/code/research/ojas/ojas-cluster" }
-          ojas-qwen35 = { path = "${{ github.workspace }}/code/research/ojas/ojas-qwen35" }
-          EOF
-      - uses: dtolnay/rust-toolchain@stable
+          sed 's|"\.\./ojas/|"ojas/|g' .cargo/config.local.toml.example > ../.cargo/config.toml
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - name: Sibling checkouts resolve (ojas)
         # The first thing in this job that touches cargo, and deliberately
         # ahead of rust-cache: that action's restore runs `cargo metadata`
@@ -776,7 +927,7 @@ jobs:
         # `block2`, naming the crates.io index).
         run: ./scripts/check_siblings.sh --network
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: code/research/tessl
       # No `cargo test` here: the `gpu` job above runs the suite on this same
@@ -787,3 +938,96 @@ jobs:
         # Not a gate — the numbers land in the job log so a throughput
         # regression is visible without anyone running it by hand.
         run: cargo run --release --bin bench_gemm_sweep
+
+  rustdoc:
+    name: rustdoc (-D warnings)
+    uses: bharathvbcr/ojas/.github/workflows/reusable-rustdoc.yml@ac98092eef507fbc5b90fa8fdb796a97a1ab579e # v1
+    with:
+      runs-on: '["macos-26"]'
+      timeout-minutes: 30
+      checkout-path: code/research/tessl
+      working-directory: code/research/tessl
+      doc-args-list: '--config .cargo/config.local.toml.example'
+      install-metal-toolchain: true
+      checkout-ojas: true
+      ojas-ref: ${{ inputs.ojas_ref || 'main' }}
+
+  # Uses the pinned canonical deny baseline and merger from bharathvbcr/ojas,
+  # activating .cargo/config.local.toml.example in the ephemeral runner so
+  # unreleased ojas-* crates resolve against the sibling ojas checkout.
+  # Once ojas-* crates are published to crates.io (or reusable-cargo-deny.yml
+  # gains a cargo-config input), this can delegate directly via `uses:`.
+  deny:
+    name: cargo-deny (licenses, advisories, bans, sources)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      CARGO_TERM_COLOR: always
+      RUSTUP_TOOLCHAIN: stable
+      CARGO_DENY_VERSION: '0.20.2'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: code/research/tessl
+          persist-credentials: false
+
+      - name: Check out shared deny policy
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: bharathvbcr/ojas
+          ref: ac98092eef507fbc5b90fa8fdb796a97a1ab579e
+          sparse-checkout: ci
+          path: .ci-policy
+          persist-credentials: false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: bharathvbcr/ojas
+          ref: ${{ inputs.ojas_ref || 'main' }}
+          path: code/research/ojas
+          persist-credentials: false
+
+      - name: Rust toolchain (cargo metadata for cargo-deny)
+        shell: bash
+        run: rustup toolchain install stable --profile minimal
+
+      - name: Install pinned cargo-deny binary (Docker-free)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/bin"
+          arch=$(uname -m)
+          case "$arch" in
+            x86_64)  target="x86_64-unknown-linux-musl" ;;
+            aarch64) target="aarch64-unknown-linux-musl" ;;
+            *) echo "::error::Unsupported Linux arch for cargo-deny: $arch" >&2; exit 1 ;;
+          esac
+          url="https://github.com/EmbarkStudios/cargo-deny/releases/download/${CARGO_DENY_VERSION}/cargo-deny-${CARGO_DENY_VERSION}-${target}.tar.gz"
+          curl -fsSL "$url" | tar -xz -C "$RUNNER_TEMP/bin" --strip-components=1 --wildcards '*/cargo-deny'
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Merge canonical deny baseline
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 ".ci-policy/ci/merge_deny.py" \
+            --baseline ".ci-policy/ci/deny-baseline.toml" \
+            --output "$RUNNER_TEMP/effective-deny.toml"
+
+      - name: Activate sibling ojas Cargo patch overrides for CI
+        shell: bash
+        working-directory: code/research/tessl
+        run: |
+          set -euo pipefail
+          printf '\n' >> .cargo/config.toml
+          cat .cargo/config.local.toml.example >> .cargo/config.toml
+
+      - name: Run cargo-deny check
+        shell: bash
+        working-directory: code/research/tessl
+        run: |
+          set -euo pipefail
+          test "$(cargo-deny --version)" = "cargo-deny $CARGO_DENY_VERSION"
+          cargo-deny --log-level warn --manifest-path Cargo.toml --config "$RUNNER_TEMP/effective-deny.toml" --all-features check

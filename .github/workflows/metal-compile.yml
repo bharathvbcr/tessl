@@ -17,6 +17,10 @@ on:
       - "kernels/**"
       - "src/**"
       - "tests/**"
+      - "ojas-metal/**"
+      - "ojas-cluster-metal/**"
+      - "ojas-qwen35-metal/**"
+      - "ojas-test-support/**"
       - "build.rs"
       - "Cargo.toml"
       - "Cargo.lock"
@@ -26,6 +30,10 @@ on:
       - "kernels/**"
       - "src/**"
       - "tests/**"
+      - "ojas-metal/**"
+      - "ojas-cluster-metal/**"
+      - "ojas-qwen35-metal/**"
+      - "ojas-test-support/**"
       - "build.rs"
       - "Cargo.toml"
       - "Cargo.lock"
@@ -35,6 +43,9 @@ on:
       ojas_ref:
         description: ojas ref
         default: main
+
+permissions:
+  contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -52,36 +63,24 @@ jobs:
       run:
         working-directory: code/research/tessl
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           path: code/research/tessl
-      - uses: actions/checkout@v4
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: bharathvbcr/ojas
           ref: ${{ env.OJAS_REF }}
           path: code/research/ojas
-      - name: Patch unreleased ojas crates from sibling checkout
+          persist-credentials: false
+      - name: Configure sibling ojas patch overrides
         run: |
           mkdir -p ../.cargo
-          cat <<'EOF' > ../.cargo/config.toml
-          [patch.crates-io]
-          ojas-core = { path = "${{ github.workspace }}/code/research/ojas/ojas-core" }
-          ojas-io = { path = "${{ github.workspace }}/code/research/ojas/ojas-io" }
-          ojas-device = { path = "${{ github.workspace }}/code/research/ojas/ojas-device" }
-          ojas-kernels = { path = "${{ github.workspace }}/code/research/ojas/ojas-kernels" }
-          ojas-cpu = { path = "${{ github.workspace }}/code/research/ojas/ojas-cpu" }
-          ojas-autograd = { path = "${{ github.workspace }}/code/research/ojas/ojas-autograd" }
-          ojas-data = { path = "${{ github.workspace }}/code/research/ojas/ojas-data" }
-          ojas-train = { path = "${{ github.workspace }}/code/research/ojas/ojas-train" }
-          ojas-model = { path = "${{ github.workspace }}/code/research/ojas/ojas-model" }
-          ojas-oracle = { path = "${{ github.workspace }}/code/research/ojas/ojas-oracle" }
-          ojas-cluster = { path = "${{ github.workspace }}/code/research/ojas/ojas-cluster" }
-          ojas-qwen35 = { path = "${{ github.workspace }}/code/research/ojas/ojas-qwen35" }
-          EOF
-      - uses: dtolnay/rust-toolchain@stable
+          sed 's|"\.\./ojas/|"ojas/|g' .cargo/config.local.toml.example > ../.cargo/config.toml
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: code/research/tessl
 
@@ -111,7 +110,7 @@ jobs:
           TESSL_GEMM_TUNE: "1"
         run: |
           set -o pipefail
-          cargo build --release --all-targets 2>&1 | tee "$RUNNER_TEMP/build.log"
+          cargo build --workspace --release --all-targets 2>&1 | tee "$RUNNER_TEMP/build.log"
 
       - name: No kernel fell back to metal3.2
         run: |
@@ -190,8 +189,8 @@ jobs:
           exit $missing
 
       - name: Clippy
-        run: cargo clippy --release --all-targets -- -D warnings
+        run: cargo clippy --workspace --release --all-targets -- -D warnings
 
       - name: Clippy (quant-prep)
         # `mtl_tensor` is compiled only with `quant-prep`.
-        run: cargo clippy --release --all-targets --features quant-prep -- -D warnings
+        run: cargo clippy --release --all-targets -p tessl --features quant-prep -- -D warnings

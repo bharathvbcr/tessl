@@ -65,6 +65,7 @@ const EMEANS_RS: &str = include_str!("../src/emeans.rs");
 const QWEN35_TRAIN_STORAGE: &str = include_str!("../kernels/qwen35_train_storage.metal");
 const DEQUANT_AFFINE: &str = include_str!("../kernels/dequant_affine.metal");
 const DEQUANT_RS: &str = include_str!("../src/dequant.rs");
+const LINEAR_Q_AFFINE: &str = include_str!("../kernels/linear_q_affine.metal");
 const TIMESFM3: &str = include_str!("../kernels/timesfm3.metal");
 const TIMESFM3_RS: &str = include_str!("../src/timesfm3.rs");
 const WHISPER: &str = include_str!("../kernels/whisper.metal");
@@ -101,6 +102,7 @@ const INSPECTED_KERNELS: &[&str] = &[
     "gqa_decode.metal",
     "i8_w8a8.metal",
     "kv_store.metal",
+    "linear_q_affine.metal",
     "matmul_simdgroup.metal",
     "mtl_tensor.metal",
     "qwen35_attn.metal",
@@ -1748,6 +1750,30 @@ fn vision_qkv_norm_rope_checks_simd_width_before_dispatch() {
     );
 }
 
+/// The fused Q4/Q8 linear kernels (forward and backward-input) form every
+/// global offset in 64 bits: the activation and output rows, the packed weight
+/// words, and the per-group scale/bias index.
+#[test]
+fn linear_q_affine_offsets_are_widened() {
+    let label = "linear_q_affine.metal";
+    for fragment in [
+        "const ulong groups = (ulong)(K >> 6);",
+        "const ulong words_per_row = ((ulong)K * (ulong)BITS) >> 5;",
+        "const ulong x_base = (ulong)row_m * (ulong)K + (ulong)(k0 + c_a0);",
+        "const ulong g_idx = (ulong)col_n * groups + (ulong)(k_abs >> 6);",
+        "packed[(ulong)col_n * words_per_row + (ulong)(k_abs >> 3)]",
+        "const ulong w_base = (ulong)col_n * words_per_row + (ulong)(k_abs >> 2);",
+        "const ulong y_row = (ulong)row_m * (ulong)N;",
+        "const ulong gy_row = (ulong)row_m * (ulong)N;",
+        "const ulong g_idx = (ulong)row_n * groups + col_group;",
+        "packed[(ulong)row_n * words_per_row + (ulong)(k_abs >> 3)]",
+        "const ulong w_base = (ulong)row_n * words_per_row + (ulong)(k_abs >> 2);",
+        "const ulong dx_row = (ulong)row_m * (ulong)K;",
+    ] {
+        require(LINEAR_Q_AFFINE, fragment, label);
+    }
+}
+
 /// The emeans kernel forms its row, partition and histogram offsets in 64 bits
 /// (no narrow form remains), and the host guards each extent against i32 overflow.
 #[test]
@@ -1756,16 +1782,15 @@ fn emeans_offsets_are_widened() {
     for fragment in [
         "const ulong base = (ulong)j * (ulong)d;",
         "const ulong base = (ulong)row * (ulong)d;",
-        "ds_bf16_bits[(ulong)src_r * (ulong)d + (ulong)col]",
-        "ds_f32[(ulong)src_r * (ulong)d + (ulong)col]",
+        "chunk_rows_out[(ulong)r * (ulong)d + (ulong)col]",
+        "ds_rows[(ulong)src_r * (ulong)d + (ulong)col]",
         "device ElemT *C_part = C_eff + (ulong)c_start * (ulong)d;",
         "const ulong p_off = (ulong)part_c * (ulong)M + (ulong)row;",
-        "X_bf16[(ulong)(row0 + r) * (ulong)d + k0 + (ulong)kk]",
-        "C_bf16[(ulong)(c_start + loc_c) * (ulong)d + k0 + (ulong)kk]",
-        "X_f32[(ulong)(row0 + r) * (ulong)d + k0 + (ulong)kk]",
-        "C_f32[(ulong)(c_start + loc_c) * (ulong)d + k0 + (ulong)kk]",
+        "X_assign[(ulong)(row0 + r) * (ulong)d + k0 + (ulong)kk]",
+        "C_eff[(ulong)(c_start + loc_c) * (ulong)d + k0 + (ulong)kk]",
         "const ulong off = (ulong)p * (ulong)M + (ulong)row;",
         "radix_hist[(ulong)tid * (ulong)num_tiles + (ulong)tg]",
+        "X_rows[(ulong)local_r * (ulong)d + (ulong)col]",
         "slice_partials[(ulong)slice_id * (ulong)d + (ulong)col]",
         "const ulong out_idx = (ulong)j * (ulong)d + (ulong)col;",
         "const ulong donor_base = (ulong)donor * (ulong)d;",

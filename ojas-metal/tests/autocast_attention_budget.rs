@@ -19,8 +19,7 @@
 #![cfg(all(target_os = "macos", feature = "metal"))]
 
 use ojas_core::{
-    AttentionOpts, Autocast, AutocastMode, BackendCore, BackendFloat, BackendModule, Budget, DType,
-    OjasError, Tensor,
+    AttentionOpts, Autocast, AutocastMode, BackendCore, BackendFloat, BackendModule, Budget, DType, OjasError, Tensor,
 };
 use ojas_metal::MetalBackend;
 use ojas_test_support::skip::{allow_no_gpu, open_or_skip, skip, Gpu, ALLOW_NO_GPU};
@@ -39,11 +38,7 @@ const SCALAR_FWD: &str = "ojas_attn_gen_fwd";
 /// line) on a machine `OJAS_ALLOW_NO_GPU=1` lets skip: no device, or none
 /// with TensorOps, which the attention backward needs.
 fn open() -> Option<MetalBackend> {
-    let gpu = open_or_skip(
-        Gpu::Metal,
-        "MetalBackend::new",
-        MetalBackend::new(Budget::new(CAP)),
-    )?;
+    let gpu = open_or_skip(Gpu::Metal, "MetalBackend::new", MetalBackend::new(Budget::new(CAP)))?;
     if gpu.has_tensorops() {
         Some(gpu)
     } else if allow_no_gpu() {
@@ -74,11 +69,7 @@ fn bits(t: &Tensor, host: &Budget) -> Vec<u32> {
 /// The gradients (q, k, v, as bit patterns) of one bf16-region attention on
 /// `m`, whose forward ran with the whole budget and whose backward ran with
 /// `headroom` bytes of it left free (all of it when `None`).
-fn grads_with_headroom(
-    m: &MetalBackend,
-    host: &Budget,
-    headroom: Option<u64>,
-) -> Result<[Vec<u32>; 3], OjasError> {
+fn grads_with_headroom(m: &MetalBackend, host: &Budget, headroom: Option<u64>) -> Result<[Vec<u32>; 3], OjasError> {
     let ac = Autocast::new(m.clone());
     let up = |seed: u64, shape: &[usize]| {
         let n: usize = shape.iter().product();
@@ -91,9 +82,7 @@ fn grads_with_headroom(
     let gy = up(73, &[1, 1, TQ, D]);
     let opts = AttentionOpts::default();
     if headroom.is_none() {
-        let planned = m
-            .attention_saving_kernel(&q, &k, &v, opts)
-            .expect("planner");
+        let planned = m.attention_saving_kernel(&q, &k, &v, opts).expect("planner");
         assert_eq!(planned, "splitk", "the shapes must plan the split-K kernel");
     }
     let _region = ac.autocast_region(AutocastMode::Bf16).expect("region");
@@ -104,8 +93,7 @@ fn grads_with_headroom(
     let _held = headroom.map(|h| {
         let live = m.budget().live_bytes().expect("live bytes");
         let words = usize::try_from((CAP - live - h) / 4).expect("words");
-        m.fill(&[words], DType::F32, 0.0)
-            .expect("hold the headroom")
+        m.fill(&[words], DType::F32, 0.0).expect("hold the headroom")
     });
     ac.attention_backward(&q, &k, &v, &out, &lse, &gy, opts, false)
         .map(|g| [g.q, g.k, g.v].map(|t| bits(&t, host)))
@@ -160,12 +148,6 @@ fn an_autocast_bf16_recompute_under_a_tight_budget_refuses_rather_than_change_ke
         "the sweep refused up to {largest_refused} bytes of headroom, below the {scalar_need} the \
          scalar forward needs: it never covered the fallback window"
     );
-    assert!(
-        refused > 0,
-        "no headroom in the sweep refused the recompute"
-    );
-    assert!(
-        finished > 0,
-        "no headroom in the sweep let the recompute finish"
-    );
+    assert!(refused > 0, "no headroom in the sweep refused the recompute");
+    assert!(finished > 0, "no headroom in the sweep let the recompute finish");
 }

@@ -116,14 +116,7 @@ fn gpu_real_2b_tape_forward_backward_matches_transformers() {
     let host_budget = Budget::new(24 * GIB);
     let device = {
         let file = SafeTensors::open(&snap.weights_path).unwrap();
-        let host = match load_hf(
-            &spec,
-            &file,
-            &cfg.tower_prefix,
-            DType::F32,
-            DType::F32,
-            &host_budget,
-        ) {
+        let host = match load_hf(&spec, &file, &cfg.tower_prefix, DType::F32, DType::F32, &host_budget) {
             Ok(h) => h,
             Err(e) => refused(r, "load_hf", e),
         };
@@ -139,10 +132,7 @@ fn gpu_real_2b_tape_forward_backward_matches_transformers() {
     r.num("resident_bytes", resident.allocated);
     r.num("working_set_bytes", resident.recommended_working_set);
     r.phase("weights resident");
-    let tables = Qwen35Tables::new(&spec, n, &host_budget)
-        .unwrap()
-        .upload(&m)
-        .unwrap();
+    let tables = Qwen35Tables::new(&spec, n, &host_budget).unwrap().upload(&m).unwrap();
     let ids_t = Tensor::from_u32(&ids[..n], &[1, n], &host_budget).unwrap();
     let targets = Tensor::from_u32(&ids[1..], &[1, n], &host_budget).unwrap();
     let mut tape = Tape::new(m.clone());
@@ -180,9 +170,7 @@ fn gpu_real_2b_tape_forward_backward_matches_transformers() {
             .to_f32_vec()
             .unwrap()[0],
     );
-    let grads = vars
-        .try_map(&mut |v| tape.take_grad(*v).ok_or("no gradient"))
-        .unwrap();
+    let grads = vars.try_map(&mut |v| tape.take_grad(*v).ok_or("no gradient")).unwrap();
     drop(tape);
 
     // Every reference gradient, under transformers' names; the embedding by
@@ -213,27 +201,19 @@ fn gpu_real_2b_tape_forward_backward_matches_transformers() {
         results.push((g.name.clone(), x));
     }
     let loss_rel = (got_loss - want_loss).abs() / want_loss.abs();
-    let worst =
-        results.iter().cloned().fold(
-            (String::new(), 0.0f64),
-            |w, x| if x.1 > w.1 { x } else { w },
-        );
+    let worst = results
+        .iter()
+        .cloned()
+        .fold((String::new(), 0.0f64), |w, x| if x.1 > w.1 { x } else { w });
     eprintln!("tape loss {got_loss:.8} vs transformers {want_loss:.8} (rel {loss_rel:.2e})");
-    eprintln!(
-        "worst gradient {:.3e} ({}) over {}",
-        worst.1,
-        worst.0,
-        results.len()
-    );
+    eprintln!("worst gradient {:.3e} ({}) over {}", worst.1, worst.0, results.len());
     r.text("loss", &format!("{got_loss:.8}"));
     r.text("reference_loss", &format!("{want_loss:.8}"));
     r.text("loss_rel", &format!("{loss_rel:.3e}"));
     r.num("gradients_compared", results.len() as u64);
     r.text("worst_grad", &worst.0);
     r.text("worst_grad_rel", &format!("{:.3e}", worst.1));
-    let within = got_loss.is_finite()
-        && loss_rel <= LOSS_BOUND
-        && results.iter().all(|(_, x)| *x <= GRAD_BOUND);
+    let within = got_loss.is_finite() && loss_rel <= LOSS_BOUND && results.iter().all(|(_, x)| *x <= GRAD_BOUND);
     r.text("status", if within { "ok" } else { "out of bounds" });
     r.print();
 
@@ -242,10 +222,7 @@ fn gpu_real_2b_tape_forward_backward_matches_transformers() {
         reference_files(&ref_dir),
         "every reference gradient is compared"
     );
-    assert!(
-        loss_rel <= LOSS_BOUND,
-        "loss {got_loss} vs transformers {want_loss}"
-    );
+    assert!(loss_rel <= LOSS_BOUND, "loss {got_loss} vs transformers {want_loss}");
     for (name, x) in &results {
         assert!(*x <= GRAD_BOUND, "{name}: {x:.3e} of its peak");
     }

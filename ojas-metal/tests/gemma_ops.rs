@@ -226,17 +226,8 @@ fn seq_mean_forward_matches_cpu() {
     let dev_zero_lens = up(&m, &zero_lens);
 
     let want_zero = ok("cpu seq_mean zero", c.seq_mean_forward(&x, &zero_lens));
-    let got_zero = ok(
-        "metal seq_mean zero",
-        m.seq_mean_forward(&dev_x, &dev_zero_lens),
-    );
-    same_tensor(
-        "seq_mean_forward zero lens",
-        &got_zero,
-        &want_zero,
-        1e-4,
-        1e-4,
-    );
+    let got_zero = ok("metal seq_mean zero", m.seq_mean_forward(&dev_x, &dev_zero_lens));
+    same_tensor("seq_mean_forward zero lens", &got_zero, &want_zero, 1e-4, 1e-4);
 }
 
 /// Dispatches one call adds, so a parity pass cannot come from a path that
@@ -266,10 +257,7 @@ fn seq_mean_backward_matches_cpu_and_runs_its_own_kernel() {
         let lens = host_u32(&lens_data, &[b]);
         let dev_lens = up(&m, &lens);
         let want = ok("cpu seq_mean_bwd", c.seq_mean_backward(&x, &lens, &grad));
-        let got = ok(
-            "metal seq_mean_bwd",
-            m.seq_mean_backward(&dev_x, &dev_lens, &dev_grad),
-        );
+        let got = ok("metal seq_mean_bwd", m.seq_mean_backward(&dev_x, &dev_lens, &dev_grad));
         same_tensor(
             &format!("seq_mean_backward lens {lens_data:?}"),
             &got,
@@ -294,10 +282,7 @@ fn seq_mean_backward_matches_cpu_and_runs_its_own_kernel() {
     // kernel, which flags its own output.
     let lens = up(&m, &host_u32(&[5u32, 8, 2], &[b]));
     let n = dispatches_of(&m, &|| {
-        drop(ok(
-            "metal seq_mean_bwd",
-            m.seq_mean_backward(&dev_x, &lens, &dev_grad),
-        ))
+        drop(ok("metal seq_mean_bwd", m.seq_mean_backward(&dev_x, &lens, &dev_grad)))
     });
     assert_eq!(n, 2, "seq_mean_backward dispatches");
 
@@ -366,18 +351,9 @@ fn l2_normalize_forward_matches_cpu() {
     let zero_data = vec![0.0f32; dim];
     let zero_x = host(&zero_data, &[1, dim]);
     let dev_zero_x = up(&m, &zero_x);
-    let got_zero = ok(
-        "metal l2_norm zero",
-        m.l2_normalize_forward(&dev_zero_x, eps),
-    );
+    let got_zero = ok("metal l2_norm zero", m.l2_normalize_forward(&dev_zero_x, eps));
     let want_zero = ok("cpu l2_norm zero", c.l2_normalize_forward(&zero_x, eps));
-    same_tensor(
-        "l2_normalize_forward zero row",
-        &got_zero,
-        &want_zero,
-        1e-6,
-        1e-6,
-    );
+    same_tensor("l2_normalize_forward zero row", &got_zero, &want_zero, 1e-6, 1e-6);
 
     // Unsupported epsilon on metal
     let bad_eps_result = m.l2_normalize_forward(&dev_x, 1e-5);
@@ -405,10 +381,7 @@ fn l2_normalize_backward_matches_cpu_and_runs_its_own_kernel() {
 
     let eps = 1e-12f32;
     let want = ok("cpu l2_norm_bwd", c.l2_normalize_backward(&x, &grad, eps));
-    let got = ok(
-        "metal l2_norm_bwd",
-        m.l2_normalize_backward(&dev_x, &dev_grad, eps),
-    );
+    let got = ok("metal l2_norm_bwd", m.l2_normalize_backward(&dev_x, &dev_grad, eps));
     // The clamped rows scale by 1e12, so the tolerance is relative.
     same_tensor("l2_normalize_backward", &got, &want, 1e-4, 1e-5);
 
@@ -428,10 +401,7 @@ fn l2_normalize_backward_matches_cpu_and_runs_its_own_kernel() {
 
     // The op ran on the device: two finite scans and its own kernel.
     let n = dispatches_of(&m, &|| {
-        drop(ok(
-            "metal l2_norm_bwd",
-            m.l2_normalize_backward(&dev_x, &dev_grad, eps),
-        ))
+        drop(ok("metal l2_norm_bwd", m.l2_normalize_backward(&dev_x, &dev_grad, eps)))
     });
     assert_eq!(n, 3, "l2_normalize_backward dispatches");
 
@@ -483,25 +453,7 @@ fn rms_qkv_norm_forward_matches_cpu() {
         c.rms_qkv_norm_forward(&q, &k, &v, None, None, eps),
     );
 
-    same_tensor(
-        "rms_qkv_norm_forward weightless q",
-        &got_qw,
-        &want_qw,
-        1e-5,
-        1e-5,
-    );
-    same_tensor(
-        "rms_qkv_norm_forward weightless k",
-        &got_kw,
-        &want_kw,
-        1e-5,
-        1e-5,
-    );
-    same_tensor(
-        "rms_qkv_norm_forward weightless v",
-        &got_vw,
-        &want_vw,
-        1e-5,
-        1e-5,
-    );
+    same_tensor("rms_qkv_norm_forward weightless q", &got_qw, &want_qw, 1e-5, 1e-5);
+    same_tensor("rms_qkv_norm_forward weightless k", &got_kw, &want_kw, 1e-5, 1e-5);
+    same_tensor("rms_qkv_norm_forward weightless v", &got_vw, &want_vw, 1e-5, 1e-5);
 }

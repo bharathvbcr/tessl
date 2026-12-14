@@ -19,8 +19,8 @@ use std::any::Any;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use ojas_core::{
-    BackendCore, BackendId, BackendModule, Budget, CeChunk, CeGrads, Conv2dParams,
-    ConvTranspose2dParams, DType, DeviceBuffer, MuonNs5Config, OjasError, Tensor,
+    BackendCore, BackendId, BackendModule, Budget, CeChunk, CeGrads, Conv2dParams, ConvTranspose2dParams, DType,
+    DeviceBuffer, MuonNs5Config, OjasError, Tensor,
 };
 use ojas_metal::MetalBackend;
 
@@ -61,21 +61,12 @@ impl DeviceBuffer for Phantom {
 /// own accounting budget, not the backend's.
 fn phantom(shape: &[usize]) -> Tensor {
     let n: usize = shape.iter().product();
-    Tensor::from_device(
-        Arc::new(Phantom(n * 4)),
-        shape,
-        DType::F32,
-        &Budget::new(1 << 40),
-    )
-    .expect("phantom tensor")
+    Tensor::from_device(Arc::new(Phantom(n * 4)), shape, DType::F32, &Budget::new(1 << 40)).expect("phantom tensor")
 }
 
 /// Runs `call` and requires `Unsupported` naming `op` and the i32 limit,
 /// with nothing dispatched, charged or allocated by the backend.
-fn refused_before_any_work(
-    op: &'static str,
-    call: impl FnOnce(&MetalBackend) -> Option<OjasError>,
-) {
+fn refused_before_any_work(op: &'static str, call: impl FnOnce(&MetalBackend) -> Option<OjasError>) {
     let _serial = serial();
     let m = MetalBackend::new(Budget::new(1 << 30)).expect("Metal device");
     m.sync().expect("settle");
@@ -90,11 +81,7 @@ fn refused_before_any_work(
         other => panic!("{op}: expected Unsupported naming the i32 limit, got {other:?}"),
     }
     assert_eq!(m.dispatches(), dispatches, "{op}: nothing dispatched");
-    assert_eq!(
-        m.budget().live_bytes().expect("live"),
-        live,
-        "{op}: nothing charged"
-    );
+    assert_eq!(m.budget().live_bytes().expect("live"), live, "{op}: nothing charged");
     assert_eq!(
         m.memory().expect("memory").allocated,
         allocated,
@@ -108,24 +95,16 @@ fn refused_before_any_work(
 #[test]
 fn linear_backward_input_operand_past_i32_is_unsupported_before_any_work() {
     refused_before_any_work("linear_backward_input", |m| {
-        m.linear_backward_input(
-            &phantom(&[65537, 32768]),
-            &phantom(&[1, 32768]),
-            &phantom(&[65537, 1]),
-        )
-        .err()
+        m.linear_backward_input(&phantom(&[65537, 32768]), &phantom(&[1, 32768]), &phantom(&[65537, 1]))
+            .err()
     });
 }
 
 #[test]
 fn linear_backward_operand_past_i32_is_unsupported_before_any_work() {
     refused_before_any_work("linear_backward", |m| {
-        m.linear_backward(
-            &phantom(&[1, 32768]),
-            &phantom(&[65537, 32768]),
-            &phantom(&[1, 65537]),
-        )
-        .err()
+        m.linear_backward(&phantom(&[1, 32768]), &phantom(&[65537, 32768]), &phantom(&[1, 65537]))
+            .err()
     });
 }
 
@@ -198,16 +177,8 @@ fn linear_forward_output_past_i32_is_unsupported_before_any_work() {
         other => panic!("expected Unsupported naming the i32 limit, got {other:?}"),
     }
     assert_eq!(m.dispatches(), dispatches, "nothing dispatched");
-    assert_eq!(
-        m.budget().live_bytes().expect("live"),
-        live,
-        "nothing charged"
-    );
-    assert_eq!(
-        m.memory().expect("memory").allocated,
-        allocated,
-        "nothing allocated"
-    );
+    assert_eq!(m.budget().live_bytes().expect("live"), live, "nothing charged");
+    assert_eq!(m.memory().expect("memory").allocated, allocated, "nothing allocated");
     m.sync().expect("clean");
 }
 
@@ -231,12 +202,8 @@ fn linear_forward_output_under_i32_is_not_refused_as_unsupported() {
 #[test]
 fn linear_bias_forward_output_past_i32_is_unsupported_before_any_work() {
     refused_before_any_work("linear_bias_forward", |m| {
-        m.linear_bias_forward(
-            &phantom(&[65537, 1]),
-            &phantom(&[32768, 1]),
-            &phantom(&[32768]),
-        )
-        .err()
+        m.linear_bias_forward(&phantom(&[65537, 1]), &phantom(&[32768, 1]), &phantom(&[32768]))
+            .err()
     });
 }
 
@@ -310,13 +277,8 @@ fn stride2() -> ConvTranspose2dParams {
 #[test]
 fn conv_transpose2d_columns_past_i32_is_unsupported_before_any_work() {
     refused_before_any_work("conv_transpose2d_forward", |m| {
-        m.conv_transpose2d_forward(
-            &phantom(&[1, 1, 256, 256]),
-            &phantom(&[1, 8192, 2, 2]),
-            None,
-            stride2(),
-        )
-        .err()
+        m.conv_transpose2d_forward(&phantom(&[1, 1, 256, 256]), &phantom(&[1, 8192, 2, 2]), None, stride2())
+            .err()
     });
 }
 
@@ -352,13 +314,8 @@ fn conv2d_backward_product_past_i32_is_unsupported_before_any_work() {
 #[test]
 fn linear_cross_entropy_model_dim_past_i32_is_unsupported_before_any_work() {
     refused_before_any_work("linear_cross_entropy_mean", |m| {
-        let targets = Tensor::from_device(
-            Arc::new(Phantom(4)),
-            &[1],
-            DType::U32,
-            &Budget::new(1 << 40),
-        )
-        .expect("phantom targets");
+        let targets = Tensor::from_device(Arc::new(Phantom(4)), &[1], DType::U32, &Budget::new(1 << 40))
+            .expect("phantom targets");
         m.linear_cross_entropy_mean(
             &phantom(&[1, 1 << 31]),
             &phantom(&[1, 1 << 31]),

@@ -19,8 +19,8 @@ use std::time::Duration;
 
 use common::*;
 use ojas_core::{
-    BackendCore, BackendFloat, BackendId, BackendModule, Budget, ConvTranspose2dParams, DType,
-    DeviceBuffer, FenceError, MappedBuffer, OjasError, Tensor,
+    BackendCore, BackendFloat, BackendId, BackendModule, Budget, ConvTranspose2dParams, DType, DeviceBuffer,
+    FenceError, MappedBuffer, OjasError, Tensor,
 };
 use tessl::shared_buf::{GpuRole, HostAccessError, SharedAlloc};
 use tessl::{BufferKind, GpuRuntime, OjasBudgetLedger, PoolLedger};
@@ -240,14 +240,8 @@ fn test_shared_buf_subword_lengths_and_outofbounds() {
 
     // MappedBuffer::host_write: as_f32_mut / as_u32_mut must return OjasError::Shape
     let mut mapped_write = buf.host_write().expect("mapped host_write");
-    assert!(matches!(
-        mapped_write.as_f32_mut(),
-        Err(OjasError::Shape { .. })
-    ));
-    assert!(matches!(
-        mapped_write.as_u32_mut(),
-        Err(OjasError::Shape { .. })
-    ));
+    assert!(matches!(mapped_write.as_f32_mut(), Err(OjasError::Shape { .. })));
+    assert!(matches!(mapped_write.as_u32_mut(), Err(OjasError::Shape { .. })));
     drop(mapped_write);
 
     // DeviceBuffer::read_bytes bounds checks
@@ -257,10 +251,7 @@ fn test_shared_buf_subword_lengths_and_outofbounds() {
         Err(OjasError::OutOfRange { .. })
     ));
     // Range out of bounds
-    assert!(matches!(
-        buf.read_bytes(4, 5),
-        Err(OjasError::OutOfRange { .. })
-    ));
+    assert!(matches!(buf.read_bytes(4, 5), Err(OjasError::OutOfRange { .. })));
     // Valid read
     let bytes = buf.read_bytes(0, 7).expect("read 7 bytes");
     assert_eq!(bytes.len(), 7);
@@ -293,8 +284,7 @@ fn test_uma_zero_copy_tensor_placement_and_budget_lifecycle() {
 
     // Wrap into Tensor::from_mapped
     let shared_arc: Arc<dyn MappedBuffer> = Arc::new(buf);
-    let tensor =
-        Tensor::from_mapped(shared_arc, &[8, 8], DType::F32, &budget).expect("Tensor::from_mapped");
+    let tensor = Tensor::from_mapped(shared_arc, &[8, 8], DType::F32, &budget).expect("Tensor::from_mapped");
 
     // Invariants check
     assert_eq!(tensor.device(), Some(BackendId::Metal));
@@ -358,23 +348,18 @@ fn test_uma_tensor_reservation_mismatch_and_mutation_ownership() {
 
     // Reservation size mismatch: reserving 256 bytes for a 512-byte buffer
     let mismatched_res = budget.try_reserve(256).expect("reserve 256");
-    let err =
-        Tensor::from_mapped_reserved(Arc::clone(&shared_arc), &[64], DType::F32, mismatched_res);
+    let err = Tensor::from_mapped_reserved(Arc::clone(&shared_arc), &[64], DType::F32, mismatched_res);
     assert!(matches!(err, Err(OjasError::OutOfRange { .. })));
 
     // Correct reservation
     let correct_res = budget.try_reserve(512).expect("reserve 512");
-    let mut tensor =
-        Tensor::from_mapped_reserved(Arc::clone(&shared_arc), &[128], DType::F32, correct_res)
-            .expect("from_mapped_reserved");
+    let mut tensor = Tensor::from_mapped_reserved(Arc::clone(&shared_arc), &[128], DType::F32, correct_res)
+        .expect("from_mapped_reserved");
 
     // Mutation ownership: uniquely owned tensor can acquire device_buffer_mut
     drop(shared_arc); // Drop outside handle so tensor is sole Arc owner
     let dev_mut = tensor.device_buffer_mut();
-    assert!(
-        dev_mut.is_ok(),
-        "uniquely owned mapped tensor device_buffer_mut"
-    );
+    assert!(dev_mut.is_ok(), "uniquely owned mapped tensor device_buffer_mut");
 
     // Cloned tensor shares storage -> device_buffer_mut must refuse!
     let tensor_clone = tensor.clone();
@@ -418,14 +403,8 @@ fn test_timeline_uncommitted_stamp_and_poison_propagation() {
 
     rt_poisoned.poison_as_shared_event_timeout_for_test();
 
-    assert!(matches!(
-        poison_timeline.submitted(),
-        Err(FenceError::Poisoned)
-    ));
-    assert!(matches!(
-        poison_timeline.completed(),
-        Err(FenceError::Poisoned)
-    ));
+    assert!(matches!(poison_timeline.submitted(), Err(FenceError::Poisoned)));
+    assert!(matches!(poison_timeline.completed(), Err(FenceError::Poisoned)));
     assert!(matches!(poison_timeline.wait(0), Err(FenceError::Poisoned)));
 
     // SharedAlloc creation on poisoned runtime must fail
@@ -564,12 +543,8 @@ fn test_freelist_cache_trim_ladder_under_memory_pressure() {
         .expect("set_pool_ledger");
 
     // Allocate two cold buffers that each take 64 KiB
-    let b1 = rt
-        .alloc_buffer_kind(64 * 1024, BufferKind::Cold)
-        .expect("b1");
-    let b2 = rt
-        .alloc_buffer_kind(64 * 1024, BufferKind::Cold)
-        .expect("b2");
+    let b1 = rt.alloc_buffer_kind(64 * 1024, BufferKind::Cold).expect("b1");
+    let b2 = rt.alloc_buffer_kind(64 * 1024, BufferKind::Cold).expect("b2");
     assert_eq!(ledger.live_bytes(), 128 * 1024);
     assert_eq!(ledger.cached_bytes(), 0);
 
@@ -644,8 +619,8 @@ fn test_multithreaded_shared_buffer_contention_and_stress() {
 
                     // 3. Tensor wrapping and host_view
                     let shared_arc: Arc<dyn MappedBuffer> = Arc::new(buf.clone());
-                    let tensor = Tensor::from_mapped(shared_arc, &[128], DType::F32, &budget)
-                        .expect("Tensor::from_mapped");
+                    let tensor =
+                        Tensor::from_mapped(shared_arc, &[128], DType::F32, &budget).expect("Tensor::from_mapped");
 
                     let view = tensor.host_view().expect("host_view");
                     let f32s = view.as_f32().expect("view as f32");
@@ -662,11 +637,7 @@ fn test_multithreaded_shared_buffer_contention_and_stress() {
         }
 
         drop(allocs);
-        assert_eq!(
-            budget.live_bytes().unwrap(),
-            0,
-            "all reservations must be freed"
-        );
+        assert_eq!(budget.live_bytes().unwrap(), 0, "all reservations must be freed");
     });
 }
 
@@ -770,8 +741,7 @@ fn test_uma_strided_mapped_tensor_view() {
     }
 
     let shared_arc: Arc<dyn MappedBuffer> = Arc::new(buf);
-    let tensor =
-        Tensor::from_mapped(shared_arc, &[4, 4], DType::F32, &budget).expect("Tensor::from_mapped");
+    let tensor = Tensor::from_mapped(shared_arc, &[4, 4], DType::F32, &budget).expect("Tensor::from_mapped");
 
     // Take a strided/transposed view [4, 4] with strides [1, 4]
     let strided_view = tensor.view(&[4, 4], &[1, 4], 0).expect("strided view");

@@ -23,11 +23,7 @@ fn bucket(n: usize, kind: BufferKind) -> u64 {
 /// `OjasError` has no `PartialEq`, so the numbers are compared, not the error.
 fn refusal(error: &str) -> Option<(u64, u64, u64)> {
     match OjasBudgetLedger::capacity_error(error) {
-        Some(OjasError::CapacityExceeded {
-            requested,
-            cap,
-            live,
-        }) => Some((requested, cap, live)),
+        Some(OjasError::CapacityExceeded { requested, cap, live }) => Some((requested, cap, live)),
         _ => None,
     }
 }
@@ -76,10 +72,7 @@ fn what_is_charged_is_the_allocated_bucket() {
         .sum();
     assert_eq!(ledger.live_bytes(), bucket(1, BufferKind::Cold));
     assert_eq!(ledger.cached_bytes(), cold);
-    assert_eq!(
-        root.live_bytes().unwrap(),
-        cold + bucket(1, BufferKind::Cold)
-    );
+    assert_eq!(root.live_bytes().unwrap(), cold + bucket(1, BufferKind::Cold));
     assert_eq!(
         rt.pool_resident(),
         PoolResident {
@@ -101,20 +94,9 @@ fn refusal_is_exactly_at_the_bucket_total() {
     let root = Budget::new(total - 1);
     let (rt, ledger) = runtime_on(&root);
     let _a = rt.alloc_buffer_kind(a, BufferKind::Cold).unwrap();
-    let err = rt
-        .alloc_buffer_kind(b, BufferKind::Hot)
-        .map(|_| ())
-        .unwrap_err();
-    assert_eq!(
-        refusal(&err),
-        Some((bucket_b, total - 1, bucket_a)),
-        "{err}"
-    );
-    assert_eq!(
-        root.live_bytes().unwrap(),
-        bucket_a,
-        "a refusal charges nothing"
-    );
+    let err = rt.alloc_buffer_kind(b, BufferKind::Hot).map(|_| ()).unwrap_err();
+    assert_eq!(refusal(&err), Some((bucket_b, total - 1, bucket_a)), "{err}");
+    assert_eq!(root.live_bytes().unwrap(), bucket_a, "a refusal charges nothing");
     assert_eq!(ledger.live_bytes(), bucket_a);
 
     // Exactly the total: both fit, and the smallest bucket does not.
@@ -123,10 +105,7 @@ fn refusal_is_exactly_at_the_bucket_total() {
     let first = rt.alloc_buffer_kind(a, BufferKind::Cold).unwrap();
     let _second = rt.alloc_buffer_kind(b, BufferKind::Hot).unwrap();
     assert_eq!(root.live_bytes().unwrap(), total);
-    let err = rt
-        .alloc_buffer_kind(1, BufferKind::Cold)
-        .map(|_| ())
-        .unwrap_err();
+    let err = rt.alloc_buffer_kind(1, BufferKind::Cold).map(|_| ()).unwrap_err();
     assert_eq!(
         refusal(&err),
         Some((bucket(1, BufferKind::Cold), total, total)),
@@ -141,10 +120,7 @@ fn refusal_is_exactly_at_the_bucket_total() {
     drop(first);
     let small = rt.alloc_buffer_kind(1, BufferKind::Cold).unwrap();
     assert_eq!(ledger.cached_bytes(), 0, "the ladder trimmed the free list");
-    assert_eq!(
-        root.live_bytes().unwrap(),
-        bucket_b + bucket(1, BufferKind::Cold)
-    );
+    assert_eq!(root.live_bytes().unwrap(), bucket_b + bucket(1, BufferKind::Cold));
     assert_eq!(ledger.unmatched_releases(), 0);
     drop(small);
 }
@@ -160,10 +136,7 @@ fn dropping_the_runtime_returns_every_charge_to_the_budget() {
 
     drop(rt);
     // Only the buffer that is still held outlives its runtime.
-    assert_eq!(
-        root.live_bytes().unwrap(),
-        bucket(2 * MIB, BufferKind::Cold)
-    );
+    assert_eq!(root.live_bytes().unwrap(), bucket(2 * MIB, BufferKind::Cold));
     drop(outlives);
     assert_eq!(root.live_bytes().unwrap(), 0);
     assert_eq!(ledger.live_bytes() + ledger.cached_bytes(), 0);

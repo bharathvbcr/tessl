@@ -56,11 +56,7 @@ fn check(m: &MetalBackend, c: &impl Backend, x: &Tensor, dx: &Tensor, dims: &[us
     let got = ok("permute", m.permute(dx, dims));
     let generic = ok("generic", m.permute_generic(dx, dims));
     ok("sync", m.sync());
-    assert_eq!(
-        bits(&down(&got)),
-        want,
-        "{what}: {pattern} differs from the CPU"
-    );
+    assert_eq!(bits(&down(&got)), want, "{what}: {pattern} differs from the CPU");
     assert_eq!(
         bits(&down(&generic)),
         want,
@@ -135,10 +131,7 @@ fn every_permutation_of_shapes_that_reach_each_kernel_matches() {
         }
     }
     // The set is only a test of the kernels if each ran.
-    assert_eq!(
-        seen.into_iter().collect::<Vec<_>>(),
-        ["generic", "runs", "transpose"]
-    );
+    assert_eq!(seen.into_iter().collect::<Vec<_>>(), ["generic", "runs", "transpose"]);
 }
 
 #[test]
@@ -179,13 +172,7 @@ fn offset_views_read_their_own_window_on_either_kernel() {
     let shape = [3usize, 8, 4, 16];
     let n: usize = shape.iter().product();
     let x = host(&data(n, 400), &shape);
-    for (lead, want) in [
-        (0, "runs"),
-        (4, "runs"),
-        (8, "runs"),
-        (2, "generic"),
-        (6, "generic"),
-    ] {
+    for (lead, want) in [(0, "runs"), (4, "runs"), (8, "runs"), (2, "generic"), (6, "generic")] {
         let mut padded = values(lead, 401, 1.0);
         padded.extend_from_slice(&ok("host", x.to_f32_vec()));
         padded.extend(values(5, 402, 1.0));
@@ -228,11 +215,7 @@ fn a_pattern_call_is_one_dispatch_and_the_generic_call_is_a_scan_and_a_kernel() 
     for (i, (shape, dims, want)) in CALL_SITES.iter().enumerate().step_by(3) {
         let (_, dx) = input(&m, shape, 500 + i as u64);
         assert_eq!(ok("pattern", m.permute_pattern(&dx, dims)), *want);
-        assert_eq!(
-            count(&dx, dims, true),
-            2,
-            "{shape:?}: scan and ojas_permute"
-        );
+        assert_eq!(count(&dx, dims, true), 2, "{shape:?}: scan and ojas_permute");
         assert_eq!(count(&dx, dims, false), 1, "{shape:?} by {dims:?}: {want}");
     }
     // A shape on the generic kernel keeps its scan.
@@ -253,11 +236,7 @@ fn a_non_finite_word_at_any_position_is_seen_by_every_kernel() {
     ] {
         let n: usize = shape.iter().product();
         for at in 0..n {
-            let bad = if at % 2 == 0 {
-                f32::NAN
-            } else {
-                f32::NEG_INFINITY
-            };
+            let bad = if at % 2 == 0 { f32::NAN } else { f32::NEG_INFINITY };
             let mut v = values(n, 700, 1.0);
             v[at] = bad;
             let dx = up(&m, &host(&v, shape));
@@ -280,23 +259,13 @@ fn a_non_finite_input_is_refused_as_before_on_every_kernel() {
         (&[2, 40, 36][..], &[0, 2, 1][..]),                // transpose
         (&[5, 7, 3][..], &[2, 1, 0][..]),                  // generic
     ] {
-        for bad in [
-            f32::NAN,
-            f32::INFINITY,
-            f32::NEG_INFINITY,
-            f32::from_bits(0x7FC0_1234),
-        ] {
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, f32::from_bits(0x7FC0_1234)] {
             let mut v = values(shape.iter().product(), 600, 1.0);
             let last = v.len() - 1;
             v[last / 2] = bad;
             v[last] = bad;
             let dx = up(&m, &host(&v, shape));
-            deferred(
-                &m,
-                &format!("{shape:?} {bad}"),
-                m.permute(&dx, dims),
-                "permute",
-            );
+            deferred(&m, &format!("{shape:?} {bad}"), m.permute(&dx, dims), "permute");
         }
     }
 }

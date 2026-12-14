@@ -37,10 +37,7 @@ fn consecutive_muon_steps_stay_inside_one_steps_scratch() {
     for i in 0..3u64 {
         params.push(up(&m, &rand(&shape, 10 + i, 1.0)));
         grads.push(up(&m, &rand(&shape, 20 + i, 1.0)));
-        let zeros = ok(
-            "zeros",
-            Tensor::zeros(&shape, DType::F32, &Budget::new(2 * bytes)),
-        );
+        let zeros = ok("zeros", Tensor::zeros(&shape, DType::F32, &Budget::new(2 * bytes)));
         moms.push(up(&m, &zeros));
     }
     let cfg = MuonNs5Config::nanolab_default();

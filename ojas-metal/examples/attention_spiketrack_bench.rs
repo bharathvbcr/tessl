@@ -105,9 +105,7 @@ mod bench {
     use ojas_cpu::CpuBackend;
     use ojas_metal::MetalBackend;
     use tessl::dispatch::{dispatch_1d, set_gpu_buf, set_gpu_buf_offset, set_u32, Binder};
-    use tessl::embedgemma2::{
-        encoder_attn, encoder_attn_kernel, EncoderAttnDims, EncoderAttnKernel,
-    };
+    use tessl::embedgemma2::{encoder_attn, encoder_attn_kernel, EncoderAttnDims, EncoderAttnKernel};
     use tessl::infer_trace;
     use tessl::runtime::GpuRuntime;
     use tessl::tensor::GpuBuffer;
@@ -128,9 +126,7 @@ mod bench {
     /// port's published 2.75 s (2.05 s backbone + 0.7 s tracker, SpikeTrack
     /// HANDOFF.md:16).
     const BIAS_THRESHOLD_PROVISIONAL_MS: f64 = 275.0;
-    const ALL_ROWS: [&str; 12] = [
-        "a", "b", "c1", "c2", "c3", "d", "e", "f33", "f20", "g", "g20", "bx",
-    ];
+    const ALL_ROWS: [&str; 12] = ["a", "b", "c1", "c2", "c3", "d", "e", "f33", "f20", "g", "g20", "bx"];
 
     #[derive(Clone, Copy)]
     struct Case {
@@ -363,20 +359,15 @@ mod bench {
 
     impl<'a> Direct<'a> {
         fn new(m: &'a MetalBackend, c: &Case, h: &Host) -> R<Self> {
-            let dev = |data: &[f32], shape: &[usize]| -> R<Tensor> {
-                m.upload(&host(data, shape)?).map_err(e("upload"))
-            };
+            let dev =
+                |data: &[f32], shape: &[usize]| -> R<Tensor> { m.upload(&host(data, shape)?).map_err(e("upload")) };
             Ok(Direct {
                 m,
                 entry: Entry::Forward,
                 q: dev(&h.q, &c.q_dims())?,
                 k: dev(&h.k, &c.kv_dims())?,
                 v: dev(&h.v, &c.kv_dims())?,
-                bias: h
-                    .bias
-                    .as_ref()
-                    .map(|b| dev(b, &c.bias_dims()))
-                    .transpose()?,
+                bias: h.bias.as_ref().map(|b| dev(b, &c.bias_dims())).transpose()?,
                 lens: c
                     .lens
                     .map(|l| m.upload(&host_lens(l, c.b)?).map_err(e("upload lens")))
@@ -472,30 +463,19 @@ mod bench {
         /// `ojas_permute` into `y`.
         fn permute_into(&self, x: &GpuBuffer, shape: [usize; 4], y: &GpuBuffer) -> R<()> {
             let n = shape.iter().product::<usize>();
-            let strides = [
-                shape[1] * shape[2] * shape[3],
-                shape[2] * shape[3],
-                shape[3],
-                1,
-            ];
+            let strides = [shape[1] * shape[2] * shape[3], shape[2] * shape[3], shape[3], 1];
             let oshape = [shape[0], shape[2], shape[1], shape[3]].map(|v| v as u32);
             let istride = [strides[0], strides[2], strides[1], strides[3]].map(|v| v as u32);
-            let bytes =
-                |v: [u32; 4]| -> Vec<u8> { v.iter().flat_map(|w| w.to_ne_bytes()).collect() };
+            let bytes = |v: [u32; 4]| -> Vec<u8> { v.iter().flat_map(|w| w.to_ne_bytes()).collect() };
             let (shape_bytes, stride_bytes) = (bytes(oshape), bytes(istride));
             let n32 = u32::try_from(n).map_err(|_| "element count over u32".to_string())?;
             let check = self.rt.pipeline("ojas_check_finite")?;
-            dispatch_1d(
-                &self.rt,
-                &check,
-                n.div_ceil(CHECK_PER_THREAD),
-                |b: &mut Binder<'_>| {
-                    set_gpu_buf(b, x, 0);
-                    set_gpu_buf(b, &self.status, 1);
-                    set_u32(b, n32, 2);
-                    set_u32(b, 0, 3);
-                },
-            )?;
+            dispatch_1d(&self.rt, &check, n.div_ceil(CHECK_PER_THREAD), |b: &mut Binder<'_>| {
+                set_gpu_buf(b, x, 0);
+                set_gpu_buf(b, &self.status, 1);
+                set_u32(b, n32, 2);
+                set_u32(b, 0, 3);
+            })?;
             let perm = self.rt.pipeline("ojas_permute")?;
             dispatch_1d(&self.rt, &perm, n, |b: &mut Binder<'_>| {
                 set_gpu_buf(b, x, 0);
@@ -515,14 +495,7 @@ mod bench {
 
         /// `dst[dst_off..] = src[src_off..]`, `n` f32 words, by tessl's
         /// bitwise `copy_u32` kernel.
-        fn copy(
-            &self,
-            src: &GpuBuffer,
-            src_off: usize,
-            dst: &GpuBuffer,
-            dst_off: usize,
-            n: usize,
-        ) -> R<()> {
+        fn copy(&self, src: &GpuBuffer, src_off: usize, dst: &GpuBuffer, dst_off: usize, n: usize) -> R<()> {
             let n32 = u32::try_from(n).map_err(|_| "copy over u32".to_string())?;
             let p = self.rt.pipeline("copy_u32")?;
             dispatch_1d(&self.rt, &p, n, |b: &mut Binder<'_>| {
@@ -689,11 +662,7 @@ mod bench {
     }
 
     fn gpu_util() -> String {
-        let text = command_line(
-            "ioreg",
-            &["-r", "-d", "1", "-w", "0", "-c", "IOAccelerator"],
-        )
-        .unwrap_or_default();
+        let text = command_line("ioreg", &["-r", "-d", "1", "-w", "0", "-c", "IOAccelerator"]).unwrap_or_default();
         let tag = "\"Device Utilization %\"=";
         text.find(tag)
             .and_then(|i| {
@@ -745,8 +714,7 @@ mod bench {
                 d.worst,
                 if d.ok() { "pass" } else { "FAIL" }
             );
-            self.rows
-                .push((label.to_string(), d.max_abs, d.rel(), d.worst, d.ok()));
+            self.rows.push((label.to_string(), d.max_abs, d.rel(), d.worst, d.ok()));
         }
         fn pass(&self) -> bool {
             self.rows.iter().all(|r| r.4)
@@ -763,13 +731,7 @@ mod bench {
 
     /// All arms agree with the CPU reference and with each other, and each
     /// ran the intended kernels. Returns the errors and the dispatch counts.
-    fn check(
-        m: &MetalBackend,
-        c: &Case,
-        h: &Host,
-        direct: &Direct,
-        routed: &[Routed],
-    ) -> R<(Errors, String)> {
+    fn check(m: &MetalBackend, c: &Case, h: &Host, direct: &Direct, routed: &[Routed]) -> R<(Errors, String)> {
         let atol = ATOL_SCALE * (c.tk as f32).sqrt();
         let d0 = m.dispatches();
         let ojas = download(&direct.out()?)?;
@@ -786,18 +748,11 @@ mod bench {
             let got = after.dispatches - before.dispatches;
             let words = out.try_contents_f32()?;
             if words.len() < n {
-                return Err(format!(
-                    "tessl output holds {} words, need {n}",
-                    words.len()
-                ));
+                return Err(format!("tessl output holds {} words, need {n}", words.len()));
             }
             outs.push((label(r.pad), words[..n].to_vec()));
             let want = r.expected_dispatches();
-            let _ = write!(
-                dispatch_note,
-                ", {} {got} (infer_trace; expected {want})",
-                label(r.pad)
-            );
+            let _ = write!(dispatch_note, ", {} {got} (infer_trace; expected {want})", label(r.pad));
             if got as usize != want {
                 return Err(format!(
                     "{}: {got} dispatches, the intended path issues {want}",
@@ -806,7 +761,9 @@ mod bench {
             }
         }
         println!("dispatches per call: {dispatch_note}");
-        println!("\n| comparison | max abs diff | max abs ref | max abs diff / max abs ref | worst suite ratio | verdict |");
+        println!(
+            "\n| comparison | max abs diff | max abs ref | max abs diff / max abs ref | worst suite ratio | verdict |"
+        );
         println!("|---|---:|---:|---:|---:|---|");
         let mut errs = Errors::default();
         for (name, got) in &outs {
@@ -905,13 +862,7 @@ mod bench {
         )
     }
 
-    fn run_row(
-        m: &MetalBackend,
-        rt: &Arc<GpuRuntime>,
-        sink: &mut Sink,
-        reps: usize,
-        row: &Row,
-    ) -> R<Measured> {
+    fn run_row(m: &MetalBackend, rt: &Arc<GpuRuntime>, sink: &mut Sink, reps: usize, row: &Row) -> R<Measured> {
         let Row {
             id,
             title,
@@ -929,21 +880,15 @@ mod bench {
             case.tk,
             case.d,
             if case.bias { ", bias" } else { "" },
-            case.lens
-                .map_or(String::new(), |l| format!(", key_lens [{l}]"))
+            case.lens.map_or(String::new(), |l| format!(", key_lens [{l}]"))
         );
         let start = format!("GPU {}, load {}", gpu_util(), load());
         let h = Host::new(&case);
         let direct = Direct::new(m, &case, &h)?;
-        let routed: Vec<Routed> = tessl
-            .iter()
-            .map(|&p| Routed::new(rt, case, p, &h))
-            .collect::<R<_>>()?;
+        let routed: Vec<Routed> = tessl.iter().map(|&p| Routed::new(rt, case, p, &h)).collect::<R<_>>()?;
         let (errs, dispatch_note) = check(m, &case, &h, &direct, &routed)?;
         if !errs.pass() {
-            return Err(format!(
-                "{id}: an arm disagrees beyond the bound; no timings"
-            ));
+            return Err(format!("{id}: an arm disagrees beyond the bound; no timings"));
         }
         let mut arms: Vec<(String, &dyn Arm)> = vec![("ojas scalar".to_string(), &direct)];
         for r in &routed {
@@ -1085,12 +1030,7 @@ mod bench {
 
     /// The extra `[B, 8, 200, 32]` detector shape at the largest batch the
     /// Budget lets through.
-    fn run_bias_batch(
-        m: &MetalBackend,
-        rt: &Arc<GpuRuntime>,
-        sink: &mut Sink,
-        reps: usize,
-    ) -> R<()> {
+    fn run_bias_batch(m: &MetalBackend, rt: &Arc<GpuRuntime>, sink: &mut Sink, reps: usize) -> R<()> {
         for b in [16usize, 8, 4, 2] {
             let case = Case {
                 b,
@@ -1126,22 +1066,14 @@ mod bench {
                     );
                     return Ok(());
                 }
-                Err(err) => println!(
-                    "\nbias batch {b} ({} bytes): refused: {err}",
-                    4 * case.bias_elems()
-                ),
+                Err(err) => println!("\nbias batch {b} ({} bytes): refused: {err}", 4 * case.bias_elems()),
             }
         }
         Err("no bias batch from 16 down to 2 fit".into())
     }
 
     /// The crossover rows' ids and key lengths; q is `XOVER_TQ` rows.
-    const XOVER_ROWS: [(&str, usize); 4] = [
-        ("x5200", 5200),
-        ("x10400", 10400),
-        ("x10624", 10624),
-        ("x15616", 15616),
-    ];
+    const XOVER_ROWS: [(&str, usize); 4] = [("x5200", 5200), ("x10400", 10400), ("x10624", 10624), ("x15616", 15616)];
     const XOVER_TQ: usize = 5184;
     /// The two arms must agree within this max abs error over the whole
     /// output before anything is timed.
@@ -1262,7 +1194,9 @@ mod bench {
                 d.max_abs, d.nonfinite
             ));
         }
-        println!("\n| comparison | max abs diff | max abs ref | max abs diff / max abs ref | worst suite ratio | verdict |");
+        println!(
+            "\n| comparison | max abs diff | max abs ref | max abs diff / max abs ref | worst suite ratio | verdict |"
+        );
         println!("|---|---:|---:|---:|---:|---|");
         let mut errs = Errors::default();
         compare_cpu(&case, &h, &[("tiled", &a), ("pad-q", &b)], &mut errs)?;
@@ -1299,13 +1233,7 @@ mod bench {
     /// `margin` is pad-q's median minus tiled's, so a positive margin favours
     /// tiled. A winner needs a margin over `bar` and to be faster in at least
     /// 9 in 10 of the `total` paired samples.
-    fn judge(
-        margin: f64,
-        bar: f64,
-        tiled_faster: usize,
-        padq_faster: usize,
-        total: usize,
-    ) -> Winner {
+    fn judge(margin: f64, bar: f64, tiled_faster: usize, padq_faster: usize, total: usize) -> Winner {
         let steady = |n: usize| n * 10 >= total * XOVER_SIGN_TENTHS;
         if margin > bar && steady(tiled_faster) {
             Winner::Tiled
@@ -1340,13 +1268,7 @@ mod bench {
         }
     }
 
-    fn run_crossover_row(
-        m: &MetalBackend,
-        sink: &mut Sink,
-        reps: usize,
-        tk: usize,
-        gate: Gate,
-    ) -> R<Crossover> {
+    fn run_crossover_row(m: &MetalBackend, sink: &mut Sink, reps: usize, tk: usize, gate: Gate) -> R<Crossover> {
         let id = format!("x{tk}");
         let case = xover_case(XOVER_TQ, tk);
         println!(
@@ -1517,9 +1439,7 @@ mod bench {
             name(hi),
             rows.iter()
                 .enumerate()
-                .filter(|(i, r)| r.primary == Winner::Tie
-                    && lo.is_none_or(|l| *i > l)
-                    && hi.is_none_or(|h| *i < h))
+                .filter(|(i, r)| r.primary == Winner::Tie && lo.is_none_or(|l| *i > l) && hi.is_none_or(|h| *i < h))
                 .map(|(_, r)| r.tk.to_string())
                 .collect::<Vec<_>>()
                 .join(", ")
@@ -1575,10 +1495,7 @@ mod bench {
             println!("R3: not triggered");
         }
         if rows[0].primary == Winner::Tiled {
-            println!(
-                "R4: tiled beats pad-q at m = {} beyond noise: DELETE PAD-Q",
-                rows[0].tk
-            );
+            println!("R4: tiled beats pad-q at m = {} beyond noise: DELETE PAD-Q", rows[0].tk);
         } else {
             println!(
                 "R4: not triggered at m = {} (winner {}, raw margin {:+.3} ms)",
@@ -1626,10 +1543,7 @@ mod bench {
         if rows.len() == XOVER_ROWS.len() {
             outcome(&rows, sink)
         } else {
-            println!(
-                "\nR1 to R4 need all four m; this run had {}: no outcome",
-                rows.len()
-            );
+            println!("\nR1 to R4 need all four m; this run had {}: no outcome", rows.len());
             Ok(())
         }
     }
@@ -1640,15 +1554,10 @@ mod bench {
         if reps < 15 {
             return Err(format!("reps {reps} is under the 15 the method requires"));
         }
-        let mut sink = Sink {
-            csv: None,
-            jsonl: None,
-        };
+        let mut sink = Sink { csv: None, jsonl: None };
         if let Some(dir) = args.get(2) {
             std::fs::create_dir_all(dir).map_err(e("create out_dir"))?;
-            let open = |name: &str| {
-                std::fs::File::create(std::path::Path::new(dir).join(name)).map_err(e("create"))
-            };
+            let open = |name: &str| std::fs::File::create(std::path::Path::new(dir).join(name)).map_err(e("create"));
             sink.csv = Some(open("rounds.csv")?);
             sink.jsonl = Some(open("rows.jsonl")?);
             Sink::write(&mut sink.csv, "row,arm,pass,round,ms\n")?;
@@ -1684,22 +1593,14 @@ mod bench {
         let rt = GpuRuntime::new()?;
         rt.set_pool_cache_cap_bytes(GIB as usize);
         rt.set_async_encode(true)?;
-        rt.add_metallib_bytes(include_bytes!(concat!(
-            env!("OUT_DIR"),
-            "/ojas_per_head_gate.metallib"
-        )))?;
+        rt.add_metallib_bytes(include_bytes!(concat!(env!("OUT_DIR"), "/ojas_per_head_gate.metallib")))?;
         println!("tessl runtime: tensorops {}", rt.has_tensorops());
-        println!(
-            "tessl kernel picked at D=32: {:?}",
-            encoder_attn_kernel(&rt, 32)
-        );
+        println!("tessl kernel picked at D=32: {:?}", encoder_attn_kernel(&rt, 32));
         if encoder_attn_kernel(&rt, 32) != EncoderAttnKernel::Tiled {
             return Err("tessl would not run the tiled kernel here; the verdict would be about another kernel".into());
         }
         println!("start: GPU {}, load {}", gpu_util(), load());
-        println!(
-            "{reps} reps of two passes over the arms after {WARMUPS} warm-ups of each; rows {wanted:?}"
-        );
+        println!("{reps} reps of two passes over the arms after {WARMUPS} warm-ups of each; rows {wanted:?}");
         let mut done = vec![];
         for row in rows() {
             if wanted.contains(&row.id) {
@@ -1744,9 +1645,7 @@ mod bench {
                     _ => r.scalar,
                 } * n;
             }
-            println!(
-                "| {mem} | {scalar:.1} | {routed:.1} | a x10, b x6, {mem} x4, e x6, f33 x6, g x6 |"
-            );
+            println!("| {mem} | {scalar:.1} | {routed:.1} | a x10, b x6, {mem} x4, e x6, f33 x6, g x6 |");
         }
     }
 }

@@ -23,8 +23,8 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use common::*;
 use ojas_core::{
-    upload_by_staging, upload_from, BackendCore, BackendFloat, Budget, DType, HostSink, HostSlice,
-    HostSource, OjasError, SourceRoute, Tensor,
+    upload_by_staging, upload_from, BackendCore, BackendFloat, Budget, DType, HostSink, HostSlice, HostSource,
+    OjasError, SourceRoute, Tensor,
 };
 use ojas_metal::MetalBackend;
 
@@ -68,12 +68,7 @@ fn edge_f32(n: usize) -> Vec<f32> {
 fn edge_halves(n: usize) -> Vec<u16> {
     let edges = [0x7fc1u16, 0x7f80, 0xff80, 0x8000, 0x0001, 0x7f7f];
     (0..n)
-        .map(|i| {
-            edges
-                .get(i)
-                .copied()
-                .unwrap_or((i as u16).wrapping_mul(2654))
-        })
+        .map(|i| edges.get(i).copied().unwrap_or((i as u16).wrapping_mul(2654)))
         .collect()
 }
 
@@ -177,11 +172,7 @@ fn a_short_or_long_write_keeps_nothing() {
                 other => panic!("{says}: {other:?}"),
             }
         }
-        assert_eq!(
-            m.budget().live_bytes().unwrap(),
-            live,
-            "{says}: charge kept"
-        );
+        assert_eq!(m.budget().live_bytes().unwrap(), live, "{says}: charge kept");
         assert_eq!(
             m.upload_counts().since(&before).sourced,
             (0, 0),
@@ -218,9 +209,7 @@ impl HostSource for PanicsOnDrop {
     fn write(&mut self, sink: &mut HostSink<'_>) -> Result<(), OjasError> {
         match sink {
             HostSink::F32(s) => s.extend(std::iter::repeat_n(2.5f32, s.capacity())),
-            HostSink::Bf16(s) | HostSink::F16(s) => {
-                s.extend(std::iter::repeat_n(0x4020u16, s.capacity()))
-            }
+            HostSink::Bf16(s) | HostSink::F16(s) => s.extend(std::iter::repeat_n(0x4020u16, s.capacity())),
         }
         Ok(())
     }
@@ -268,8 +257,7 @@ fn a_source_that_panics_on_drop_after_filling_leaves_no_buffer_behind() {
 fn a_source_that_panics_on_drop_cannot_end_a_poisoned_backends_device_thread() {
     let m = metal();
     assert!(
-        m.with_runtime(|_| panic!("poisoned on purpose by the test"))
-            .is_err(),
+        m.with_runtime(|_| panic!("poisoned on purpose by the test")).is_err(),
         "a panicking closure is refused"
     );
     assert!(matches!(m.sync(), Err(OjasError::Poisoned)));
@@ -278,11 +266,7 @@ fn a_source_that_panics_on_drop_cannot_end_a_poisoned_backends_device_thread() {
         Err(OjasError::Poisoned) => {}
         other => panic!("expected the poisoned refusal, got {other:?}"),
     }
-    assert_eq!(
-        m.budget().live_bytes().unwrap(),
-        live,
-        "the charge came back"
-    );
+    assert_eq!(m.budget().live_bytes().unwrap(), live, "the charge came back");
     ok("the device thread still answers", m.memory());
     assert!(matches!(m.sync(), Err(OjasError::Poisoned)));
 }
@@ -306,9 +290,7 @@ fn the_sources_error_panic_and_reentry_keep_nothing_and_do_not_poison() {
     assert_eq!(m.budget().live_bytes().unwrap(), live);
     still_works(&m);
 
-    let caught = catch_unwind(AssertUnwindSafe(|| {
-        upload_from(&m, &[4], DType::F32, Panics)
-    }));
+    let caught = catch_unwind(AssertUnwindSafe(|| upload_from(&m, &[4], DType::F32, Panics)));
     let payload = caught.expect_err("the panic resumes on the caller");
     assert_eq!(
         payload.downcast_ref::<&str>().copied(),
@@ -344,8 +326,5 @@ fn behind_recorded_work_it_waits_once_and_the_work_is_unharmed() {
         down(&ok("download", m.download(&t))),
         vec![0.5, 1.5, 0.5, 1.5, 0.5, 1.5]
     );
-    assert_eq!(
-        down(&ok("download", m.download(&y))),
-        vec![3.0, 6.0, 9.0, 12.0]
-    );
+    assert_eq!(down(&ok("download", m.download(&y))), vec![3.0, 6.0, 9.0, 12.0]);
 }

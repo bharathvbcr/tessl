@@ -12,9 +12,7 @@ mod common;
 
 use common::*;
 use ojas_core::Budget;
-use ojas_device::{
-    Device, HostMemory, MemoryProbe, MemoryReport, ResourcePlan, ResourcePolicy, SystemProfile,
-};
+use ojas_device::{Device, HostMemory, MemoryProbe, MemoryReport, ResourcePlan, ResourcePolicy, SystemProfile};
 use ojas_metal::{MetalBackend, MetalMemory};
 
 const MIB: u64 = 1 << 20;
@@ -82,11 +80,7 @@ fn the_probe_sets_aside_the_pool_cache_and_two_memory_caps_in_force() {
 fn assert_unknown_room(mem: MetalMemory, cap: u64) {
     assert_eq!(mem.recommended_working_set, 0, "{mem:?}");
     let plan = plan_for(mem);
-    assert_eq!(
-        plan.device_room[0],
-        MemoryReport::Unknown,
-        "cap {cap}: {plan:?}"
-    );
+    assert_eq!(plan.device_room[0], MemoryReport::Unknown, "cap {cap}: {plan:?}");
     assert_eq!(
         plan.device_pool_cache[0],
         MemoryReport::Known(mem.pool_cache_cap + 2 * cap),
@@ -113,11 +107,7 @@ fn a_device_with_no_working_set_has_an_unknown_room() {
 #[test]
 fn the_plans_device_room_subtracts_the_memory_caps_and_moves_with_the_setter() {
     let m = open();
-    for (set, cap) in [
-        (None, 16 * MIB),
-        (Some(MIB), MIB),
-        (Some(64 * MIB), 64 * MIB),
-    ] {
+    for (set, cap) in [(None, 16 * MIB), (Some(MIB), MIB), (Some(64 * MIB), 64 * MIB)] {
         if let Some(bytes) = set {
             ok("set_mem_cap", m.set_mem_cap(bytes));
         }

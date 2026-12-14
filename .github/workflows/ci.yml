@@ -31,20 +31,27 @@ on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
+  schedule:
+    # Nightly GPU validation run (06:00 UTC).
+    - cron: '0 6 * * *'
   workflow_dispatch:
     inputs:
       ojas_ref:
         description: ojas ref
         default: main
 
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
   OJAS_REF: ${{ inputs.ojas_ref || 'main' }}
 
-# A newer push to the same branch supersedes an in-flight run.
+# A push to main or nightly schedule always finishes; superseded PR runs cancel.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   # ---------------------------------------------------------------------------
@@ -443,10 +450,83 @@ jobs:
   # tests/ci_workflow_gates.rs holds every job that is not provably GitHub-hosted
   # to this guard, so the accidental case stays closed.
   # ---------------------------------------------------------------------------
+  # ---------------------------------------------------------------------------
+  # Ephemeral bare-metal Apple Silicon Metal 4 suite (`gpu`).
+  #
+  # Provisioned via GitHub OIDC on single-use bare-metal Apple Silicon cloud
+  # hosts (e.g. MacStadium Orka or dedicated cloud Mac hosts with Metal 4
+  # command queues and M5-class TensorOps), triggered on main pushes, nightly
+  # schedules, workflow_dispatch, and pull requests carrying the maintainer-
+  # applied `run-gpu` label. `teardown-metal-gpu` runs with `if: always()` so
+  # every ephemeral host terminates immediately on completion or timeout.
+  #
+  # `bench` below remains on dedicated bare-metal (`HAS_METAL_RUNNER`) because
+  # cloud throughput measurements are out of scope for ephemeral hosts.
+  # tests/ci_workflow_gates.rs holds every non-hosted job to an explicit guard.
+  # ---------------------------------------------------------------------------
+  provision-metal-gpu:
+    name: provision ephemeral Apple Silicon Metal 4 runner
+    if: ${{ vars.EPHEMERAL_METAL_RUNNER_ENABLED == 'true' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'run-gpu'))) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      runner_label: ${{ steps.provision.outputs.runner_label }}
+      instance_id: ${{ steps.provision.outputs.instance_id }}
+    steps:
+      - name: Provision ephemeral Apple Silicon Metal 4 runner via OIDC
+        id: provision
+        env:
+          METAL_GPU_RUNNER: ${{ vars.METAL_GPU_RUNNER }}
+          PROVISION_URL: ${{ vars.METAL_CLOUD_PROVISION_URL }}
+          OIDC_AUDIENCE: ${{ vars.CLOUD_OIDC_AUDIENCE || 'ojas-ci-gpu-runners' }}
+          SPEND_CAP_USD: ${{ vars.GPU_MONTHLY_SPEND_CAP_USD || '300' }}
+        run: |
+          set -euo pipefail
+          if [ -n "$PROVISION_URL" ]; then
+            oidc_token=$(curl -fsSL \
+              -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+              "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=${OIDC_AUDIENCE}" | jq -r '.value')
+            [ -n "$oidc_token" ] && [ "$oidc_token" != "null" ] || {
+              echo "::error::failed to mint GitHub OIDC token for Apple Silicon provisioning" >&2
+              exit 1
+            }
+            payload=$(jq -n \
+              --arg backend "metal4-m5" \
+              --arg repo "$GITHUB_REPOSITORY" \
+              --arg run_id "$GITHUB_RUN_ID" \
+              --arg run_attempt "$GITHUB_RUN_ATTEMPT" \
+              --argjson max_lifetime_minutes 105 \
+              --argjson spend_cap_usd "$SPEND_CAP_USD" \
+              '{backend: $backend, repository: $repo, run_id: $run_id, run_attempt: $run_attempt, ephemeral: true, require_metal4_tensorops: true, max_lifetime_minutes: $max_lifetime_minutes, monthly_spend_cap_usd: $spend_cap_usd}')
+            resp=$(curl -fsSL -X POST "$PROVISION_URL" \
+              -H "Authorization: Bearer $oidc_token" \
+              -H "Content-Type: application/json" \
+              -d "$payload")
+            runner_label=$(jq -er '.runner_label' <<<"$resp")
+            instance_id=$(jq -er '.instance_id' <<<"$resp")
+            printf 'runner_label=%s\n' "$runner_label" >> "$GITHUB_OUTPUT"
+            printf 'instance_id=%s\n' "$instance_id" >> "$GITHUB_OUTPUT"
+            echo "Provisioned ephemeral Apple Silicon runner $instance_id (label: $runner_label)"
+          elif [ -n "$METAL_GPU_RUNNER" ]; then
+            printf 'runner_label=%s\n' "$METAL_GPU_RUNNER" >> "$GITHUB_OUTPUT"
+            printf 'instance_id=\n' >> "$GITHUB_OUTPUT"
+            echo "Using ephemeral Apple Silicon runner pool label: $METAL_GPU_RUNNER"
+          else
+            echo "::error::configure either vars.METAL_CLOUD_PROVISION_URL (OIDC) or vars.METAL_GPU_RUNNER" >&2
+            exit 1
+          fi
+
   gpu:
-    name: GPU suite on bare metal
-    if: ${{ vars.HAS_METAL_RUNNER == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
-    runs-on: [self-hosted, macOS, ARM64]
+    name: GPU suite on ephemeral bare-metal Apple Silicon
+    needs: provision-metal-gpu
+    if: ${{ vars.EPHEMERAL_METAL_RUNNER_ENABLED == 'true' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'run-gpu'))) }}
+    runs-on: ${{ needs.provision-metal-gpu.outputs.runner_label }}
+    timeout-minutes: 90
+    permissions:
+      contents: read
     defaults:
       run:
         working-directory: code/research/tessl
@@ -542,6 +622,34 @@ jobs:
         # fixtures, and TESSL_GO_REQUIRE_DEVICE makes a missing one a failure,
         # not a skip). Needs the device, so it runs here and not in `go`.
         run: make -C go device
+
+  teardown-metal-gpu:
+    name: teardown ephemeral Apple Silicon Metal 4 runner
+    needs: [provision-metal-gpu, gpu]
+    if: ${{ always() && needs.provision-metal-gpu.outputs.instance_id != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Terminate ephemeral Apple Silicon runner via OIDC
+        env:
+          PROVISION_URL: ${{ vars.METAL_CLOUD_PROVISION_URL }}
+          INSTANCE_ID: ${{ needs.provision-metal-gpu.outputs.instance_id }}
+          OIDC_AUDIENCE: ${{ vars.CLOUD_OIDC_AUDIENCE || 'ojas-ci-gpu-runners' }}
+        run: |
+          set -euo pipefail
+          oidc_token=$(curl -fsSL \
+            -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=${OIDC_AUDIENCE}" | jq -r '.value')
+          [ -n "$oidc_token" ] && [ "$oidc_token" != "null" ] || {
+            echo "::error::failed to mint GitHub OIDC token for Apple Silicon teardown" >&2
+            exit 1
+          }
+          curl -fsSL -X DELETE "${PROVISION_URL%/}/${INSTANCE_ID}" \
+            -H "Authorization: Bearer $oidc_token"
+          echo "Terminated ephemeral Apple Silicon runner instance $INSTANCE_ID"
 
   # ---------------------------------------------------------------------------
   # Unverified, `rust-version` is just a string in a manifest, so this builds

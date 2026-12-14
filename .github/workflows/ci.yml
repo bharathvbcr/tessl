@@ -102,6 +102,9 @@ jobs:
       # reason (ojas/scripts/fmt_check.sh).
       - run: ./scripts/fmt_check.sh
 
+      - name: Go and Cargo gusset versions match
+        run: ./scripts/check_gusset_parity.sh
+
   # ---------------------------------------------------------------------------
   # The Qwen3.5 kernels on a CPU emulator, against transformers' own code.
   #
@@ -399,6 +402,9 @@ jobs:
             xcodebuild -downloadComponent MetalToolchain
           fi
           xcrun metal --version
+
+      - name: Go and Cargo gusset versions match
+        run: ./scripts/check_gusset_parity.sh
 
       - name: Engine, gofmt, go vet and the Go unit tests
         run: make -C go unit

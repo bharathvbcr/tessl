@@ -14,8 +14,8 @@ Dependency direction is a strict one-way DAG (`gusset <- ojas <- tessl`):
 - For local co-development against an unreleased sibling `../ojas` checkout, copy `.cargo/config.local.toml.example` to `.cargo/config.local.toml` (gitignored) and pass `--config .cargo/config.local.toml`.
 
 gusset (github.com/bharathvbcr/gusset) is not a path dependency of tessl. The Go
-binding's engine crate takes it as a git dependency pinned to a commit
-(`go/engine/Cargo.toml:25`, `rev = "984209b…"`), and `go/go.mod` requires
+binding's engine crate takes it as a git dependency pinned to a release tag
+(`go/engine/Cargo.toml:24`, `tag = "v0.0.3"`), and `go/go.mod` requires
 `github.com/bharathvbcr/gusset v0.0.3` from the Go module proxy (no `replace`), so
 neither needs a local checkout.
 

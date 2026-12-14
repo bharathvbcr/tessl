@@ -399,8 +399,11 @@ pub const METAL_SUPPORTED_OPS: &[&str] = &[
     "autocast_region",
 ];
 
-/// Ops on [`MetalBackend`] that dispatch fixed-order GEMMs under
-/// [`Numerics::Exact`] when [`Conv2dTensorOps::Off`] is active.
+/// Ops on [`MetalBackend`] that dispatch fixed-order kernels under
+/// [`Numerics::Exact`] (fixed-order GEMMs for `linear_*` and grouped/dense
+/// `conv2d_forward`, and the serial fixed-order `ojas_dwconv` kernel for
+/// depthwise `conv2d_forward`; TensorOps conv2d is always disabled under
+/// `Numerics::Exact`).
 pub const METAL_EXACT_OPS: &[&str] = &[
     "linear_forward",
     "linear_backward",
@@ -410,28 +413,18 @@ pub const METAL_EXACT_OPS: &[&str] = &[
     "conv2d_forward",
 ];
 
-/// Ops on [`MetalBackend`] that dispatch fixed-order GEMMs under
-/// [`Numerics::Exact`] when `conv2d_forward` TensorOps routing is enabled.
-const METAL_EXACT_OPS_TENSOROPS_CONV: &[&str] = &[
-    "linear_forward",
-    "linear_backward",
-    "linear_backward_input",
-    "linear_backward_weight",
-    "linear_bias_forward",
-];
-
 impl MetalBackend {
     /// Capability descriptor for a [`MetalBackend`] configured with `numerics`
     /// and `conv2d_tensorops`.
     ///
-    /// Under [`Numerics::Exact`], only `linear_*` and non-TensorOps
-    /// `conv2d_forward` run fixed-order kernels; every other op runs its fast
-    /// kernel. Under [`Numerics::Fast`], `exact_ops` is empty.
-    pub const fn capabilities_for(numerics: Numerics, conv2d_tensorops: Conv2dTensorOps) -> BackendCapabilities {
-        let exact_ops = match (numerics, conv2d_tensorops) {
-            (Numerics::Exact, Conv2dTensorOps::Off) => METAL_EXACT_OPS,
-            (Numerics::Exact, Conv2dTensorOps::F32 | Conv2dTensorOps::F16) => METAL_EXACT_OPS_TENSOROPS_CONV,
-            (Numerics::Fast, _) => &[],
+    /// Under [`Numerics::Exact`], `linear_*` and `conv2d_forward` always run
+    /// fixed-order kernels (regardless of `conv2d_tensorops`, since exact
+    /// routing forces TensorOps off); every other op runs its fast kernel.
+    /// Under [`Numerics::Fast`], `exact_ops` is empty.
+    pub const fn capabilities_for(numerics: Numerics, _conv2d_tensorops: Conv2dTensorOps) -> BackendCapabilities {
+        let exact_ops = match numerics {
+            Numerics::Exact => METAL_EXACT_OPS,
+            Numerics::Fast => &[],
         };
         BackendCapabilities {
             supported_ops: METAL_SUPPORTED_OPS,
@@ -3305,7 +3298,7 @@ impl BackendFloat for MetalBackend {
         // allocates by), and the six result words.
         let pieces = args.iter().map(|a| norm_chunks(a.n)).sum::<usize>();
         let _stats = self.reserve(OP, 10 * args.len() + 2 * pieces + SQ_OUT_WORDS)?;
-        let norm = match self.link.call(Cmd::ClipNorm { grads: args.clone() })? {
+        let norm = match self.call(Cmd::ClipNorm { grads: args.clone() })? {
             Reply::Norm(n) => n,
             other => return Err(metal_err(format!("{OP}: device returned {other:?}"))),
         };
@@ -3317,7 +3310,7 @@ impl BackendFloat for MetalBackend {
             for g in grads.iter_mut() {
                 self.unique(OP, g)?;
             }
-            match self.link.call(Cmd::Scale {
+            match self.call(Cmd::Scale {
                 op: OP,
                 grads: args,
                 scale,
@@ -3376,7 +3369,7 @@ impl BackendFloat for MetalBackend {
         }
         let g = self.f32(OP, grad)?;
         if self.unique(OP, grad).is_ok() {
-            return match self.link.call(Cmd::Scale {
+            return match self.call(Cmd::Scale {
                 op: OP,
                 grads: vec![g],
                 scale,

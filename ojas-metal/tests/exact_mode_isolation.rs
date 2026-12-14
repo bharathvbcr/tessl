@@ -9,7 +9,7 @@
 //!    `OjasError::CapacityExceeded` instead of falling back from
 //!    `encoder_attn_forward` or split-K tiled attention to the scalar kernel.
 
-#![cfg(target_os = "macos")]
+#![cfg(all(target_os = "macos", feature = "metal"))]
 
 mod common;
 
@@ -56,6 +56,10 @@ fn exact_handle_is_isolated_from_sibling_bf16_and_conv2d_tensorops() {
     assert!(handle_b_bf16.bf16_accumulation());
     assert!(!handle_a.bf16_accumulation());
     assert!(!handle_b.bf16_accumulation());
+    assert!(
+        handle_a.capabilities().exact_ops.contains(&"conv2d_forward"),
+        "Exact handle capabilities must still report conv2d_forward as exact when sibling enables TensorOps"
+    );
 
     // Even if a sibling flips the link-level bf16 flag, Exact stays false.
     handle_b.set_bf16_accumulation(true);

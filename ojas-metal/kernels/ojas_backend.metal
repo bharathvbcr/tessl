@@ -4075,7 +4075,28 @@ kernel void ojas_ln_fwd(
     }
     const float eps_u = precise::divide(precise::divide(eps, m), m);
     const float denom_u = var_u + eps_u;
-    const float inv_u = (denom_u > 0.0f) ? precise::divide(1.0f, precise::sqrt(denom_u)) : 0.0f;
+    if (!(denom_u > 0.0f)) {
+        const float first = x[base];
+        bool constant_row = true;
+        for (uint c = 1u; c < dim; ++c) {
+            if (x[base + c] != first) {
+                constant_row = false;
+                break;
+            }
+        }
+        if (constant_row) {
+            for (uint c = 0u; c < dim; ++c) {
+                y[base + c] = b[c];
+            }
+        } else {
+            device uint *yb = (device uint *)y;
+            for (uint c = 0u; c < dim; ++c) {
+                yb[base + c] = 0x7fc00000u;
+            }
+        }
+        return;
+    }
+    const float inv_u = precise::divide(1.0f, precise::sqrt(denom_u));
     for (uint c = 0u; c < dim; ++c) {
         y[base + c] = (precise::divide(x[base + c], m) - mean_u) * inv_u * w[c] + b[c];
     }

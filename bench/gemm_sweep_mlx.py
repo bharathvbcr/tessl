@@ -46,12 +46,36 @@ def shapes_from_env():
     return out
 
 
-def _probe_cmd(argv, cwd=None):
+def _probe_git_sha(repo_dir):
     try:
-        out = subprocess.check_output(argv, cwd=cwd, stderr=subprocess.DEVNULL, text=True, timeout=10).strip()
-        return out or None
+        out = subprocess.check_output(
+            ["/usr/bin/git", "rev-parse", "HEAD"],
+            cwd=repo_dir,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=10,
+        ).strip()
+        return out or "unknown"
     except (OSError, subprocess.SubprocessError):
-        return None
+        return "unknown"
+
+
+def _probe_macos_version():
+    mac_ver = platform.mac_ver()[0].strip()
+    if mac_ver:
+        return mac_ver
+    try:
+        out = subprocess.check_output(
+            ["/usr/bin/sw_vers", "-productVersion"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=10,
+        ).strip()
+        if out:
+            return out
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return platform.platform().strip() or "unknown"
 
 
 def _probe_package_version(name):
@@ -63,7 +87,15 @@ def _probe_package_version(name):
 
 
 def _probe_device_name():
-    raw = _probe_cmd(["system_profiler", "SPDisplaysDataType", "-json"])
+    try:
+        raw = subprocess.check_output(
+            ["/usr/sbin/system_profiler", "SPDisplaysDataType", "-json"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=10,
+        ).strip()
+    except (OSError, subprocess.SubprocessError):
+        raw = ""
     if raw:
         try:
             doc = json.loads(raw)
@@ -74,23 +106,39 @@ def _probe_device_name():
                         return model.strip()
         except ValueError:
             pass
-    for argv in (["sysctl", "-n", "machdep.cpu.brand_string"], ["sysctl", "-n", "hw.model"]):
-        val = _probe_cmd(argv)
+    try:
+        val = subprocess.check_output(
+            ["/usr/sbin/sysctl", "-n", "machdep.cpu.brand_string"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=10,
+        ).strip()
         if val:
             return val
+    except (OSError, subprocess.SubprocessError):
+        pass
+    try:
+        val = subprocess.check_output(
+            ["/usr/sbin/sysctl", "-n", "hw.model"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=10,
+        ).strip()
+        if val:
+            return val
+    except (OSError, subprocess.SubprocessError):
+        pass
     return platform.machine().strip() or "unknown"
 
 
 def collect_metadata():
     """Return pinned git, runtime, OS, and device metadata as non-empty strings."""
     repo_dir = os.path.dirname(os.path.abspath(__file__))
-    git_sha = _probe_cmd(["git", "rev-parse", "HEAD"], cwd=repo_dir) or "unknown"
-    macos_version = _probe_cmd(["sw_vers", "-productVersion"]) or platform.platform().strip() or "unknown"
     return dict(
-        git_sha=git_sha,
+        git_sha=_probe_git_sha(repo_dir),
         torch_version=_probe_package_version("torch"),
         mlx_version=_probe_package_version("mlx"),
-        macos_version=macos_version,
+        macos_version=_probe_macos_version(),
         device_name=_probe_device_name(),
     )
 

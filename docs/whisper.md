@@ -1,6 +1,6 @@
 # Whisper (Metal 4 GPU & Word-Level Timestamps)
 
-`tessl::whisper` runs OpenAI Whisper (`tiny`, `base`, `small`, `medium`, `large-v2`, `large-v3`, `large-v3-turbo`, and `distil-whisper` checkpoints with `head_dim = 64`) natively on Apple Silicon GPUs through Metal 4 and MPP TensorOps — replacing CPU-only `ctranslate2` (`--device cpu --compute_type int8`) on macOS, with zero Python or `ffmpeg` on the path.
+`tessl::whisper` runs OpenAI Whisper (`tiny`, `base`, `small`, `medium`, `large-v2`, `large-v3`, `large-v3-turbo`, and `distil-whisper` checkpoints with `head_dim = 64`) natively on Apple Silicon GPUs through Metal 4 and MPP TensorOps with zero Python or `ffmpeg` on the path, with paired benchmark harnesses against CPU-only `ctranslate2` (`--device cpu --compute_type int8`), `mlx-whisper`, and `whisper.cpp`.
 
 It is structured across five modules and two binaries:
 
@@ -66,23 +66,28 @@ Supported flags (see `src/bin/tessl_whisper.rs`):
 - **Strict Metal 4 `-Werror` + clippy:** `TESSL_METAL_WERROR=1 CARGO_BUILD_JOBS=2 cargo clippy --all-targets -- -D warnings` — 0 warnings.
 - **Kernel & frontend parity:** `tests/whisper_kernels.rs` (10/10 against `f64` references with sentinel-filled outputs and zero-dispatch adversarial checks), `tests/whisper_frontend.rs` (15/15 device-free, including inside `sandbox-exec` IOKit-deny), and `tests/whisper_e2e.rs` (5/5 seeded synthetic Whisper `f64` parity across `F32`, `Bf16`, `F16`, and `Int8` plus GPU cross-attention DTW word-timestamp recovery).
 - **Repo audit & hosted CI gates:** `audit_gemm_tiles` (18/18), `f16` (6/6), `kernel_fast_math` (15/15), `shader_index_arithmetic` (38/38), `host_access_ban` (6/6), `kernel_coverage` (64/64), `promoted_kernels` (5/5), `docs_name_real_tools` (7/7), `scripts/hosted_tests.sh` (`132 invocations, 1871 tests ran`), and `scripts/hosted_tests.sh --outside` (`hosted_completeness` passed).
-- **Real checkpoint gap:** No HuggingFace Whisper safetensors checkpoint was cached locally at the time of verification, so end-to-end transcription against a downloaded real checkpoint has not been run yet; all model parity checks ran against seeded synthetic Whisper weights and an independent `f64` reference.
+- **Real checkpoint & paired benchmark status (retraction of synthetic RTFx claims):** The earlier synthetic-weights table (which reported up to 376.1x RTFx on `tiny`, 110.8x on `small`, and 91.7x on `large-v3-turbo`, alongside 4.29× `large-v3-turbo` `i8` encoder spread) has been **retracted**. Those measurements used `WhisperHostWeights::synthetic`, sine-wave PCM, 32 hardcoded dummy decode tokens, an ungated single-process loop, no external comparator baselines, and no real-checkpoint logit or WER parity verification; they do not validate replacing CPU-only `ctranslate2` on macOS.
 
-### M5 Pro latency (`bench_whisper`, synthetic weights)
+### Paired Real-Checkpoint Benchmark & Parity Gate (`bench_whisper` + `bench_paired`)
 
-Measured on Apple M5 Pro (`CARGO_BUILD_JOBS=2 cargo run --release --bin bench_whisper`, `BENCH_WARMUP=2`, `BENCH_ITERS=5`, 30 s chunk + 32 decode tokens, 2026-11-26):
+Credible Whisper latency and quality comparisons must run on identical real HuggingFace `.safetensors` checkpoints, identical 30 s speech audio clips, and identical greedy decoding settings (`beam_size=1`, `temperature=0.0`, `without_timestamps=True`, capped by `--max-tokens`) across all runtimes, gated by:
 
-| Model | Precision | Weights | Mel (30s) | Encoder median `[min..max]` | Dec/tok median `[min..max]` | 30s (32t) median `[min..max]` | RTFx |
-|---|---|---:|---:|---:|---:|---:|---:|
-| `tiny` | `f32` | 220.1 MiB | 3.78 ms | 9.63 ms `[9.52..9.99]` | 2.93 ms `[2.74..3.13]` | 104.84 ms `[102.44..109.43]` | 286.2x |
-| `tiny` | `bf16` | 149.6 MiB | 1.81 ms | 5.38 ms `[3.89..5.56]` | 2.18 ms `[2.17..2.25]` | 79.77 ms `[79.30..80.87]` | **376.1x** |
-| `tiny` | `f16` | 149.6 MiB | 2.06 ms | 6.94 ms `[5.39..7.12]` | 2.13 ms `[2.11..2.21]` | 81.11 ms `[80.16..93.77]` | 369.9x |
-| `tiny` | `i8` | 114.7 MiB | 1.95 ms | 17.18 ms `[15.72..17.40]` | 25.23 ms `[22.75..26.86]` | 615.12 ms `[524.31..754.21]` | 48.8x |
-| `small` | `f32` | 1074.2 MiB | 1.79 ms | 74.86 ms `[74.22..75.31]` | 10.65 ms `[10.39..11.55]` | 510.86 ms `[448.31..552.87]` | 58.7x |
-| `small` | `bf16` | 616.5 MiB | 1.83 ms | 29.74 ms `[26.30..31.56]` | 7.48 ms `[7.24..11.94]` | 272.98 ms `[270.19..276.74]` | 109.9x |
-| `small` | `f16` | 616.5 MiB | 1.88 ms | 42.20 ms `[41.29..42.55]` | 7.26 ms `[7.15..7.36]` | 270.88 ms `[258.56..284.45]` | **110.8x** |
-| `small` | `i8` | 388.6 MiB | 1.83 ms | 68.01 ms `[64.46..70.59]` | 70.81 ms `[65.57..71.64]` | 2333.43 ms `[2132.78..2768.84]` | 12.9x |
-| `large-v3-turbo` | `f32` | 3339.0 MiB | 2.73 ms | 578.92 ms `[536.19..597.69]` | 7.35 ms `[7.29..7.82]` | 782.36 ms `[750.74..839.54]` | 38.3x |
-| `large-v3-turbo` | `bf16` | 1802.0 MiB | 1.90 ms | 162.05 ms `[153.51..184.76]` | 4.70 ms `[4.46..4.83]` | 327.31 ms `[325.03..337.02]` | **91.7x** |
-| `large-v3-turbo` | `f16` | 1802.0 MiB | 1.78 ms | 199.29 ms `[191.06..205.10]` | 4.43 ms `[4.34..4.62]` | 358.43 ms `[347.58..367.52]` | 83.7x |
-| `large-v3-turbo` | `i8` | 1035.4 MiB | 1.91 ms | 278.47 ms `[252.07..1080.94]` | 29.68 ms `[27.70..30.78]` | 920.50 ms `[897.70..985.21]` | 32.6x |
+1. **Encoder hidden-state & decoder logit parity + WER gate (pre-timing):** `bench/whisper_ref_parity.py` generates `f32` HuggingFace `transformers` reference outputs (`ref_encoder_hidden.npy`, `ref_decoder_logits_step0.npy`, `ref_parity.json`). `bench_whisper --model <hf-dir> --audio <speech_30s.wav> --check-parity <ref-dir>` and every comparator lane verify parity/WER before accepting timing output and exit non-zero on mismatch.
+2. **Paired interleaved timing with 1.25× spread gate:** `bench/whisper_paired.sh` drives `bench_paired --format workloads --max-spread 1.25 --evidence` across `bench_whisper`, `bench/whisper_ctranslate2.py` (`--device cpu --compute-type int8`), `bench/whisper_mlx.py`, and `bench/whisper_cpp.py`, refusing any ratio series whose `max / min` spread exceeds `1.25x` (exit code 3).
+
+```sh
+WHISPER_HF_MODEL=/path/to/openai-whisper-large-v3-turbo \
+WHISPER_CT2_MODEL=/path/to/ct2-whisper-large-v3-turbo \
+WHISPER_GGML_MODEL=/path/to/ggml-large-v3-turbo.bin \
+WHISPER_AUDIO=/path/to/open_license_speech_30s.wav \
+WHISPER_OUT=/tmp/whisper_paired_m5pro.json \
+  ./bench/whisper_paired.sh
+```
+
+| Model checkpoint | Precision | Audio clip (30 s) | `tessl::whisper` median (spread) | vs `ctranslate2` (CPU `int8`) | vs `mlx-whisper` | vs `whisper.cpp` | Logit parity / WER | Runtime versions |
+|---|---|---|---|---|---|---|---|---|
+| `openai/whisper-tiny` | `f16` / `bf16` | *pending Apple Silicon run* | *pending* | *pending* | *pending* | *pending* | *pending* | *pending* |
+| `openai/whisper-small` | `f16` / `bf16` | *pending Apple Silicon run* | *pending* | *pending* | *pending* | *pending* | *pending* | *pending* |
+| `openai/whisper-large-v3-turbo` | `f16` / `bf16` | *pending Apple Silicon run* | *pending* | *pending* | *pending* | *pending* | *pending* | *pending* |
+
+*No Apple Silicon paired real-checkpoint run is published yet; do not cite `tessl::whisper` as faster than `ctranslate2`, `mlx-whisper`, or `whisper.cpp` until the rows above are populated from a passing `bench_paired --max-spread 1.25 --evidence` run with verified logit parity and WER.*

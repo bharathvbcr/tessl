@@ -782,5 +782,11 @@ class Embedgemma2TorchMemory(unittest.TestCase):
         self.assertNotIn("sentence_transformers", sys.modules.get("embedgemma2_torch").__dict__)
 
 
+from test_whisper_lanes import (  # noqa: E402, F401
+    WhisperSpreadAndLaneCliTests,
+    WhisperWerAndParityTests,
+)
+
+
 if __name__ == "__main__":
     unittest.main()

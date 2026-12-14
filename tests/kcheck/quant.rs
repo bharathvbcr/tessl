@@ -5,7 +5,10 @@ use std::sync::Arc;
 use crate::common::{
     buf, buf_bf16, buf_u32, close_rel, dense_gemv, gelu_pytorch_tanh, pack_nibbles, random_f32, round_trip_bf16, silu,
 };
-use tessl::dequant::{dequant_affine_bf16, AffineBits, DequantAffineBank};
+use tessl::dequant::{
+    dequant_affine_bf16, linear_q_backward_input_affine_at_offset, linear_q_forward_affine_at_offset, AffineBits,
+    DequantAffineBank, LinearQInputDType, LINEAR_Q_AFFINE_GROUP_SIZE,
+};
 use tessl::nn::{
     self, GateUpDispatch, I8AScale, I8BLayout, I8BScale, I8Gemm, I8Out, Q4Bank, Q4MlxBank, Q4MlxLayout,
     Q4MlxRowVariant, QkvOutputs, QuantShape, W4Arm, W4Gemm,
@@ -1129,6 +1132,133 @@ fn dequant_affine(rt: &Arc<GpuRuntime>, ledger: &mut Ledger) {
     }
 }
 
+/// Fused MLX-affine linear forward (`Y = X @ W^T`) and backward-input
+/// (`dX = dY @ W`) versus an f64 product of the same operands: `W` is the
+/// host dequant `bf16(fma(s, q, b))`, bf16 inputs are the stored bf16 values.
+/// Each output is held to its own `sum |x * w|` scaled by f32 accumulation
+/// error over K, and the fault word must stay clear.
+fn linear_q(rt: &Arc<GpuRuntime>, ledger: &mut Ledger) {
+    let (m, n, k) = (5usize, 6usize, 128usize);
+    let group = LINEAR_Q_AFFINE_GROUP_SIZE as usize;
+    for bits in [AffineBits::Q8, AffineBits::Q4] {
+        let width = bits.bits() as usize;
+        let mask = (1u32 << width) - 1;
+        let codes: Vec<u32> = (0..n * k).map(|i| (i as u32 * 29 + 7) & mask).collect();
+        let packed: Vec<u32> = codes
+            .chunks(32 / width)
+            .map(|word| word.iter().enumerate().fold(0u32, |w, (j, &q)| w | (q << (width * j))))
+            .collect();
+        let groups = n * (k / group);
+        let scales: Vec<u16> = (0..groups)
+            .map(|i| f32_to_bf16_bits(0.0125 * (1.0 + (i % 5) as f32)))
+            .collect();
+        let biases: Vec<u16> = (0..groups)
+            .map(|i| f32_to_bf16_bits(-1.5 + 0.375 * (i % 7) as f32))
+            .collect();
+        let w: Vec<f64> = (0..n * k)
+            .map(|i| {
+                let g = (i / k) * (k / group) + (i % k) / group;
+                let s = bf16_bits_to_f32(scales[g]);
+                f64::from(bf16_bits_to_f32(f32_to_bf16_bits_gpu(
+                    s.mul_add(codes[i] as f32, bf16_bits_to_f32(biases[g])),
+                )))
+            })
+            .collect();
+        let pb = buf_u32(rt, &packed);
+        let sb = rt.alloc_buffer(groups * 2).unwrap();
+        sb.write_bf16_bits(&scales);
+        let bb = rt.alloc_buffer(groups * 2).unwrap();
+        bb.write_bf16_bits(&biases);
+        let bank = DequantAffineBank {
+            packed: &pb,
+            scales: &sb,
+            biases: &bb,
+        };
+        let qshape = shape(n, k, group);
+        for dtype in [LinearQInputDType::F32, LinearQInputDType::Bf16] {
+            // Upload `len` values in `dtype` and return the values as stored.
+            let input = |len: usize, seed: u64| -> (GpuBuffer, Vec<f64>) {
+                let raw = random_f32(len, seed);
+                match dtype {
+                    LinearQInputDType::F32 => (buf(rt, &raw), raw.iter().map(|&v| f64::from(v)).collect()),
+                    LinearQInputDType::Bf16 => {
+                        let bits16: Vec<u16> = raw.iter().map(|&v| f32_to_bf16_bits(v)).collect();
+                        let b = rt.alloc_buffer(len * 2).unwrap();
+                        b.write_bf16_bits(&bits16);
+                        (b, bits16.iter().map(|&v| f64::from(bf16_bits_to_f32(v))).collect())
+                    }
+                }
+            };
+            let check = |name: &str, got: &[f32], want: &[(f64, f64)], depth: usize| {
+                for (i, (&g, &(c, mag))) in got.iter().zip(want).enumerate() {
+                    let tol = 2.0 * depth as f64 * f64::from(f32::EPSILON) * mag + 1e-30;
+                    assert!(
+                        g.is_finite() && (f64::from(g) - c).abs() <= tol,
+                        "{name}[{i}]: got {g}, reference {c} (tol {tol:e})"
+                    );
+                }
+            };
+
+            let fwd = match (bits, dtype) {
+                (AffineBits::Q4, LinearQInputDType::F32) => "linear_q_fwd_q4_f32_g64",
+                (AffineBits::Q4, LinearQInputDType::Bf16) => "linear_q_fwd_q4_bf16_g64",
+                (AffineBits::Q8, LinearQInputDType::F32) => "linear_q_fwd_q8_f32_g64",
+                (AffineBits::Q8, LinearQInputDType::Bf16) => "linear_q_fwd_q8_bf16_g64",
+            };
+            let (xb, x) = input(m * k, 0x51 ^ width as u64);
+            let want: Vec<(f64, f64)> = (0..m * n)
+                .map(|o| {
+                    let (r, c) = (o / n, o % n);
+                    (0..k).fold((0.0, 0.0), |(s, a), p| {
+                        let t = x[r * k + p] * w[c * k + p];
+                        (s + t, a + t.abs())
+                    })
+                })
+                .collect();
+            let yb = rt.alloc_buffer(m * n * 4).unwrap();
+            yb.write_f32(&vec![f32::NAN; m * n]);
+            let fault = rt.alloc_buffer(4).unwrap();
+            fault.write_u32(&[0]);
+            ledger.credit(rt, fwd, &[fwd], || {
+                linear_q_forward_affine_at_offset(rt, bits, dtype, &xb, 0, bank, &yb, &fault, 0, m as u32, qshape)
+                    .unwrap_or_else(|e| panic!("{fwd}: {e}"));
+                rt.synchronize().unwrap();
+                check(fwd, &yb.read_f32()[..m * n], &want, k);
+                assert_eq!(fault.read_u32()[0], 0, "{fwd}: fault word raised on finite output");
+            });
+
+            let bwd = match (bits, dtype) {
+                (AffineBits::Q4, LinearQInputDType::F32) => "linear_q_bwd_in_q4_f32_g64",
+                (AffineBits::Q4, LinearQInputDType::Bf16) => "linear_q_bwd_in_q4_bf16_g64",
+                (AffineBits::Q8, LinearQInputDType::F32) => "linear_q_bwd_in_q8_f32_g64",
+                (AffineBits::Q8, LinearQInputDType::Bf16) => "linear_q_bwd_in_q8_bf16_g64",
+            };
+            let (dyb, dy) = input(m * n, 0x52 ^ width as u64);
+            let want: Vec<(f64, f64)> = (0..m * k)
+                .map(|o| {
+                    let (r, c) = (o / k, o % k);
+                    (0..n).fold((0.0, 0.0), |(s, a), p| {
+                        let t = dy[r * n + p] * w[p * k + c];
+                        (s + t, a + t.abs())
+                    })
+                })
+                .collect();
+            let dxb = rt.alloc_buffer(m * k * 4).unwrap();
+            dxb.write_f32(&vec![f32::NAN; m * k]);
+            fault.write_u32(&[0]);
+            ledger.credit(rt, bwd, &[bwd], || {
+                linear_q_backward_input_affine_at_offset(
+                    rt, bits, dtype, &dyb, 0, bank, &dxb, &fault, 0, m as u32, qshape,
+                )
+                .unwrap_or_else(|e| panic!("{bwd}: {e}"));
+                rt.synchronize().unwrap();
+                check(bwd, &dxb.read_f32()[..m * k], &want, n);
+                assert_eq!(fault.read_u32()[0], 0, "{bwd}: fault word raised on finite output");
+            });
+        }
+    }
+}
+
 pub fn run(rt: &Arc<GpuRuntime>, ledger: &mut Ledger) {
     assert!(rt.has_tensorops(), "quant sweep needs TensorOps");
     classic(rt, ledger);
@@ -1143,4 +1273,5 @@ pub fn run(rt: &Arc<GpuRuntime>, ledger: &mut Ledger) {
     i8_dequant(rt, ledger);
     w4(rt, ledger);
     dequant_affine(rt, ledger);
+    linear_q(rt, ledger);
 }

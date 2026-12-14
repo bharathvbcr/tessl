@@ -49,10 +49,7 @@ mod bench {
             .output()
             .expect("sysctl vm.loadavg");
         let text = String::from_utf8_lossy(&out.stdout).into_owned();
-        let v: Vec<f64> = text
-            .split_whitespace()
-            .filter_map(|t| t.parse().ok())
-            .collect();
+        let v: Vec<f64> = text.split_whitespace().filter_map(|t| t.parse().ok()).collect();
         assert!(v.len() >= 3, "unparsable vm.loadavg: {text:?}");
         [v[0], v[1], v[2]]
     }
@@ -251,24 +248,13 @@ mod bench {
 
     /// Every round: each arm once, then each arm again as its repeat. Odd
     /// rounds walk the arms in reverse. Returns the number of noisy pairs.
-    fn run_arms(
-        metal: &MetalBackend,
-        label: &str,
-        flops: f64,
-        arms: &[Arm<'_>],
-        warmups: usize,
-        runs: usize,
-    ) -> usize {
+    fn run_arms(metal: &MetalBackend, label: &str, flops: f64, arms: &[Arm<'_>], warmups: usize, runs: usize) -> usize {
         let count = arms.len();
         let mut samples: Vec<Vec<f64>> = vec![Vec::with_capacity(runs); 2 * count];
         for round in 0..warmups + runs {
             for pass in 0..2 {
                 for step in 0..count {
-                    let i = if round % 2 == 0 {
-                        step
-                    } else {
-                        count - 1 - step
-                    };
+                    let i = if round % 2 == 0 { step } else { count - 1 - step };
                     metal.sync().expect("sync");
                     let start = Instant::now();
                     (arms[i].2)();
@@ -322,17 +308,14 @@ mod bench {
             metal.has_tensorops(),
             "the bf16 lane needs TensorOps: this device has none"
         );
-        let host =
-            |data: &[f32], shape: &[usize]| Tensor::from_f32(data, shape, &budget).expect("host");
+        let host = |data: &[f32], shape: &[usize]| Tensor::from_f32(data, shape, &budget).expect("host");
         let up = |t: &Tensor| metal.upload(t).expect("upload");
         let start_load = load();
         println!(
             "# load_start {:.2} {:.2} {:.2}",
             start_load[0], start_load[1], start_load[2]
         );
-        println!(
-            "shape\tarm\tbytes\tmin_ms\tp10_ms\tmedian_ms\tp90_ms\tgb_per_s\ttflops\tgap_ms\tspread_ms\tpair"
-        );
+        println!("shape\tarm\tbytes\tmin_ms\tp10_ms\tmedian_ms\tp90_ms\tgb_per_s\ttflops\tgap_ms\tspread_ms\tpair");
         let mut noisy = 0;
 
         for l in LINEARS.iter().filter(|l| l.name.contains(&only)) {
@@ -342,10 +325,7 @@ mod bench {
                 up(&host(&values(l.n, 3, 1.0), &[l.n])),
             );
             let ac = Autocast::new(&metal);
-            let (xt, wt) = (
-                ac.cast_bf16(&x).expect("round x"),
-                ac.cast_bf16(&w).expect("round w"),
-            );
+            let (xt, wt) = (ac.cast_bf16(&x).expect("round x"), ac.cast_bf16(&w).expect("round w"));
             assert!(xt.bf16_exact() && wt.bf16_exact(), "operands are tagged");
             let y = metal.linear_forward(&x, &w).expect("product");
             let elems = (l.m * l.n) as u64;
@@ -414,20 +394,10 @@ mod bench {
         }
 
         let end_load = load();
-        println!(
-            "# load_end {:.2} {:.2} {:.2}",
-            end_load[0], end_load[1], end_load[2]
-        );
+        println!("# load_end {:.2} {:.2} {:.2}", end_load[0], end_load[1], end_load[2]);
         let loads_ok = start_load[0] <= MAX_LOAD && end_load[0] <= MAX_LOAD;
         println!("# noisy_pairs {noisy}");
-        println!(
-            "# verdict {}",
-            if loads_ok && noisy == 0 {
-                "clean"
-            } else {
-                "repeat"
-            }
-        );
+        println!("# verdict {}", if loads_ok && noisy == 0 { "clean" } else { "repeat" });
     }
 }
 

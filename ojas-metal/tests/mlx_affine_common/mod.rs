@@ -8,13 +8,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-pub const CASES: [&str; 5] = [
-    "kinds_w64",
-    "mixed_w2048",
-    "mixed_w6144",
-    "randn_w2048",
-    "randn_w6144",
-];
+pub const CASES: [&str; 5] = ["kinds_w64", "mixed_w2048", "mixed_w6144", "randn_w2048", "randn_w6144"];
 
 pub struct Entry {
     pub shape: Vec<usize>,
@@ -94,36 +88,17 @@ pub fn load_from(dir: &std::path::Path, case: &str) -> Golden {
         let (words, halves) = match dtype.as_str() {
             "U32" => {
                 let (words, rest) = raw.as_chunks::<4>();
-                assert!(
-                    rest.is_empty(),
-                    "{name}: U32 data is not a whole number of words"
-                );
-                (
-                    words.iter().map(|c| u32::from_le_bytes(*c)).collect(),
-                    Vec::new(),
-                )
+                assert!(rest.is_empty(), "{name}: U32 data is not a whole number of words");
+                (words.iter().map(|c| u32::from_le_bytes(*c)).collect(), Vec::new())
             }
             "BF16" => {
                 let (halves, rest) = raw.as_chunks::<2>();
-                assert!(
-                    rest.is_empty(),
-                    "{name}: BF16 data is not a whole number of halves"
-                );
-                (
-                    Vec::new(),
-                    halves.iter().map(|c| u16::from_le_bytes(*c)).collect(),
-                )
+                assert!(rest.is_empty(), "{name}: BF16 data is not a whole number of halves");
+                (Vec::new(), halves.iter().map(|c| u16::from_le_bytes(*c)).collect())
             }
             other => panic!("{name}: unexpected dtype {other}"),
         };
-        out.insert(
-            name,
-            Entry {
-                shape,
-                words,
-                halves,
-            },
-        );
+        out.insert(name, Entry { shape, words, halves });
     }
     Golden(out)
 }
@@ -143,10 +118,7 @@ struct Parser<'a> {
 
 impl<'a> Parser<'a> {
     fn new(s: &'a str) -> Self {
-        Self {
-            s: s.as_bytes(),
-            i: 0,
-        }
+        Self { s: s.as_bytes(), i: 0 }
     }
 
     fn ws(&mut self) {
@@ -214,12 +186,7 @@ impl<'a> Parser<'a> {
                 while self.s[self.i].is_ascii_digit() {
                     self.i += 1;
                 }
-                Json::Num(
-                    std::str::from_utf8(&self.s[start..self.i])
-                        .unwrap()
-                        .parse()
-                        .unwrap(),
-                )
+                Json::Num(std::str::from_utf8(&self.s[start..self.i]).unwrap().parse().unwrap())
             }
             c => panic!("JSON: unexpected {}", c as char),
         }

@@ -38,9 +38,8 @@
 //!   sum on the fixed tree, every element written by one thread.
 
 use ojas_core::{
-    avg_pool2d_backward_dims, avg_pool2d_forward_dims, batch_norm_backward_dims,
-    batch_norm_forward_dims, AffineGrad, AvgPool2dDims, BatchNormDims, BatchNormOut, OjasError,
-    RunningStats, Tensor,
+    avg_pool2d_backward_dims, avg_pool2d_forward_dims, batch_norm_backward_dims, batch_norm_forward_dims, AffineGrad,
+    AvgPool2dDims, BatchNormDims, BatchNormOut, OjasError, RunningStats, Tensor,
 };
 
 use super::pool::geometry;
@@ -79,12 +78,7 @@ fn bn_geometry(op: &'static str, dims: &BatchNormDims) -> Res<BatchNormGeom> {
 
 impl MetalBackend {
     /// `avg_pool2d_forward` on `ojas_avg_pool2d_fwd`, one thread an output.
-    pub(super) fn cnn_avg_pool_forward(
-        &self,
-        input: &Tensor,
-        kernel: [usize; 2],
-        stride: [usize; 2],
-    ) -> Res<Tensor> {
+    pub(super) fn cnn_avg_pool_forward(&self, input: &Tensor, kernel: [usize; 2], stride: [usize; 2]) -> Res<Tensor> {
         const OP: &str = "avg_pool2d_forward";
         let dims = avg_pool2d_forward_dims(input, kernel, stride)?;
         window_area_fits(OP, &dims)?;
@@ -131,16 +125,7 @@ impl MetalBackend {
         eps: f32,
     ) -> Res<BatchNormOut> {
         const OP: &str = "batch_norm_forward";
-        let dims = batch_norm_forward_dims(
-            input,
-            weight,
-            bias,
-            running_mean,
-            running_var,
-            training,
-            momentum,
-            eps,
-        )?;
+        let dims = batch_norm_forward_dims(input, weight, bias, running_mean, running_var, training, momentum, eps)?;
         if training {
             count_fits(OP, "N * H * W of", dims.count())?;
         }
@@ -165,10 +150,7 @@ impl MetalBackend {
             eps,
         };
         let mut out = self.outputs(OP, &shapes, 0, cmd)?.into_iter();
-        let mut next = || {
-            out.next()
-                .ok_or_else(|| metal_err(format!("{OP}: missing outputs")))
-        };
+        let mut next = || out.next().ok_or_else(|| metal_err(format!("{OP}: missing outputs")));
         let (output, saved_mean, saved_invstd) = (next()?, next()?, next()?);
         let running = if training {
             Some(RunningStats {
@@ -198,14 +180,7 @@ impl MetalBackend {
         training: bool,
     ) -> Res<AffineGrad> {
         const OP: &str = "batch_norm_backward";
-        let dims = batch_norm_backward_dims(
-            input,
-            weight,
-            saved_mean,
-            saved_invstd,
-            grad_output,
-            training,
-        )?;
+        let dims = batch_norm_backward_dims(input, weight, saved_mean, saved_invstd, grad_output, training)?;
         if training {
             count_fits(OP, "N * H * W of", dims.count())?;
         }
@@ -219,18 +194,10 @@ impl MetalBackend {
         let geom = bn_geometry(OP, &dims)?;
         let per_channel = [dims.channels];
         let shapes: [&[usize]; 3] = [input.shape(), &per_channel[..], &per_channel[..]];
-        let cmd = Cmd::BatchNormBwd {
-            args,
-            geom,
-            training,
-        };
+        let cmd = Cmd::BatchNormBwd { args, geom, training };
         let mut out = self.outputs(OP, &shapes, 0, cmd)?.into_iter();
         match (out.next(), out.next(), out.next()) {
-            (Some(input), Some(weight), Some(bias)) => Ok(AffineGrad {
-                input,
-                weight,
-                bias,
-            }),
+            (Some(input), Some(weight), Some(bias)) => Ok(AffineGrad { input, weight, bias }),
             _ => Err(metal_err(format!("{OP}: missing outputs"))),
         }
     }

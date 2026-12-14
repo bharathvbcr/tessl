@@ -37,13 +37,7 @@ fn oracle(row: &[f32], target: usize, denom: f64) -> (f64, Vec<f64>, f64) {
     let e: Vec<f64> = row
         .iter()
         .enumerate()
-        .map(|(j, &v)| {
-            if j == target {
-                0.0
-            } else {
-                (f64::from(v) - zt).exp()
-            }
-        })
+        .map(|(j, &v)| if j == target { 0.0 } else { (f64::from(v) - zt).exp() })
         .collect();
     let s: f64 = e.iter().sum();
     let grad = e
@@ -119,10 +113,7 @@ fn lce(
             &up(m, &host(&w, &[vocab, rows])),
             &up(m, &host_u32(targets, &[rows])),
             ignore,
-            CeChunk {
-                rows: row_tile,
-                cols,
-            },
+            CeChunk { rows: row_tile, cols },
             CeGrads {
                 input: false,
                 weight: true,
@@ -164,14 +155,7 @@ fn a_row_past_the_fp32_cliff_keeps_a_nonzero_target_gradient() {
     let row = [9.0f32, -9.0, -9.0];
     let (_, want, s) = oracle(&row, 0, 1.0);
     for cols in [2usize, 3] {
-        let (loss, grad) = lce(
-            &m,
-            &[9.0, -9.0, -9.0, 1.0, 2.0, 3.0],
-            3,
-            &[0, 99],
-            Some(99),
-            (2, cols),
-        );
+        let (loss, grad) = lce(&m, &[9.0, -9.0, -9.0, 1.0, 2.0, 3.0], 3, &[0, 99], Some(99), (2, cols));
         assert!(
             grad[0] < 0.0,
             "cols {cols}: target gradient collapsed to {} (S {s:e})",
@@ -216,17 +200,8 @@ fn the_margin_sweep_across_the_cliff_keeps_the_target_gradient() {
             if s < 2.0f64.powi(-25) {
                 certain += 1;
                 let g = &grad[r * VOCAB..(r + 1) * VOCAB];
-                assert!(
-                    g[*t] < 0.0,
-                    "cols {cols} target {t} margin {margin}: {}",
-                    g[*t]
-                );
-                assert_row(
-                    &format!("cols {cols} target {t} margin {margin}"),
-                    g,
-                    &want,
-                    16.0,
-                );
+                assert!(g[*t] < 0.0, "cols {cols} target {t} margin {margin}: {}", g[*t]);
+                assert_row(&format!("cols {cols} target {t} margin {margin}"), g, &want, 16.0);
             }
         }
         assert!(certain >= 24, "only {certain} rows were certain to switch");
@@ -295,10 +270,7 @@ fn two_class_rows_straddling_the_cliff_agree_with_the_cpu_where_the_sums_agree()
             );
         }
     }
-    assert!(
-        agreed >= rows / 2,
-        "the exps agreed on only {agreed} of {rows} rows"
-    );
+    assert!(agreed >= rows / 2, "the exps agreed on only {agreed} of {rows} rows");
 }
 
 /// A one-class row has no other class: loss and gradient are +0.0.
@@ -338,10 +310,7 @@ fn ordinary_batches() -> Vec<Batch> {
         for &margin in &[-3.0f32, 0.0, 6.0, 10.0, 12.0, 13.0] {
             let row = margin_row(VOCAB, target, margin);
             let (_, _, s) = oracle(&row, target, 1.0);
-            assert!(
-                s > VOCAB as f64 * 2.0f64.powi(-23),
-                "margin {margin} is near the cliff"
-            );
+            assert!(s > VOCAB as f64 * 2.0f64.powi(-23), "margin {margin} is near the cliff");
             flat.extend(row);
             targets.push(target as u32);
         }
@@ -374,14 +343,7 @@ fn ordinary_rows_are_bit_identical_to_the_commit_before() {
     let mut seen = Vec::new();
     for (b, (vocab, flat, targets, ignore)) in ordinary_batches().into_iter().enumerate() {
         let rows = targets.len();
-        let (loss, grad) = lce(
-            &m,
-            &flat,
-            vocab,
-            &targets,
-            ignore,
-            (rows.min(8), vocab.clamp(1, 7)),
-        );
+        let (loss, grad) = lce(&m, &flat, vocab, &targets, ignore, (rows.min(8), vocab.clamp(1, 7)));
         // A device-independent fact, asserted on every adapter before the digests (which only
         // bind the recorded one): the fused op against CPU Exact on the same logits.
         assert_ce_matches_cpu(

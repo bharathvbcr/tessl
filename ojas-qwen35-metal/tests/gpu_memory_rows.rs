@@ -112,13 +112,11 @@ mod common;
 
 use std::time::Instant;
 
-use ojas_core::{
-    dequantize_affine_bf16, quantize_affine, AdamWConfig, AffineSpec, OjasError, PlacedAffine,
-};
+use ojas_core::{dequantize_affine_bf16, quantize_affine, AdamWConfig, AffineSpec, OjasError, PlacedAffine};
 use ojas_model::lora::{Entropy, LoraConfig, LoraSite};
 use ojas_model::qwen35::{
-    bind_frozen, bind_frozen_base, forward_loss_lora_base, lora_targets, FrozenWeight, LoraForward,
-    MixerLora, MixerParams, Qwen35Lora, Qwen35Params, Qwen35Spec, LORA_KINDS,
+    bind_frozen, bind_frozen_base, forward_loss_lora_base, lora_targets, FrozenWeight, LoraForward, MixerLora,
+    MixerParams, Qwen35Lora, Qwen35Params, Qwen35Spec, LORA_KINDS,
 };
 
 use ojas_autograd::{Tape, Var};
@@ -241,14 +239,7 @@ fn tape(snap: &Snapshot, ids: &[u32], linears: DType, table: DType, mut r: Row) 
     let host_budget = Budget::new(24 * GIB);
     let device = {
         let file = SafeTensors::open(&single_weights_file(&snap.weights_path)).unwrap();
-        let host = match load_hf(
-            &spec,
-            &file,
-            &cfg.tower_prefix,
-            linears,
-            table,
-            &host_budget,
-        ) {
+        let host = match load_hf(&spec, &file, &cfg.tower_prefix, linears, table, &host_budget) {
             Ok(h) => h,
             Err(e) => refused(r, "load_hf", e),
         };
@@ -261,10 +252,7 @@ fn tape(snap: &Snapshot, ids: &[u32], linears: DType, table: DType, mut r: Row) 
         };
         r.num("bf16_param_bytes", bytes(DType::Bf16));
         r.num("f32_param_bytes", bytes(DType::F32));
-        r.num(
-            "tied_embed_f32_bytes",
-            (host.embed.num_elements().unwrap() * 4) as u64,
-        );
+        r.num("tied_embed_f32_bytes", (host.embed.num_elements().unwrap() * 4) as u64);
         r.num(
             "tied_embed_bytes",
             (host.embed.num_elements().unwrap() * host.embed.dtype().size()) as u64,
@@ -280,10 +268,7 @@ fn tape(snap: &Snapshot, ids: &[u32], linears: DType, table: DType, mut r: Row) 
     let resident = m.memory_and_reset_peak().unwrap();
     r.num("resident_bytes", resident.allocated);
     r.num("budget_resident_bytes", m.budget().live_bytes().unwrap());
-    let tables = Qwen35Tables::new(&spec, n, &host_budget)
-        .unwrap()
-        .upload(&m)
-        .unwrap();
+    let tables = Qwen35Tables::new(&spec, n, &host_budget).unwrap().upload(&m).unwrap();
     let ids_t = Tensor::from_u32(&ids[..n], &[1, n], &host_budget).unwrap();
     let targets = Tensor::from_u32(&ids[1..], &[1, n], &host_budget).unwrap();
     let mut tape = Tape::new(m.clone());
@@ -376,11 +361,7 @@ fn adapter_tensors(lora: &mut Qwen35Lora<LoraSite<Tensor>>) -> Vec<&mut Tensor> 
             MixerLora::GatedDeltaNet { qkv, z, out } => vec![qkv, z, out],
             MixerLora::Attention { q, k, v, o } => vec![q, k, v, o],
         };
-        for site in mixer
-            .into_iter()
-            .chain([&mut l.gate, &mut l.up, &mut l.down])
-            .flatten()
-        {
+        for site in mixer.into_iter().chain([&mut l.gate, &mut l.up, &mut l.down]).flatten() {
             out.push(&mut site.a);
             out.extend(site.b.iter_mut());
         }
@@ -479,11 +460,7 @@ type CrossingMark = (UploadCounts, (u64, u64), (u64, u64));
 
 fn crossing_mark(m: &MetalBackend) -> CrossingMark {
     let budget = m.budget();
-    (
-        m.upload_counts(),
-        budget.device_readbacks(),
-        budget.host_lends(),
-    )
+    (m.upload_counts(), budget.device_readbacks(), budget.host_lends())
 }
 
 /// The bytes that crossed on `m` since `mark`, under `keys` in this order: uploads copied into
@@ -526,10 +503,7 @@ struct StepVariant {
 
 /// `bind_frozen`, except that each layer's linear weights are trainable
 /// leaves (`StepVariant::full_dw`).
-fn bind_linear_dw(
-    tape: &mut Tape<MetalBackend>,
-    base: &Qwen35Params<Tensor>,
-) -> Result<Qwen35Params<Var>, OjasError> {
+fn bind_linear_dw(tape: &mut Tape<MetalBackend>, base: &Qwen35Params<Tensor>) -> Result<Qwen35Params<Var>, OjasError> {
     let mut bound = bind_frozen(tape, base)?;
     for (layer, src) in bound.layers.iter_mut().zip(&base.layers) {
         let mut leaf = |t: &Tensor| tape.leaf(t.clone());
@@ -619,8 +593,7 @@ impl LoraTrainer {
     ) -> Result<Self, StepFault> {
         let zeros = |t: &Tensor| -> Result<Tensor, StepFault> {
             let n = t.num_elements().map_err(at("moments"))?;
-            let host =
-                Tensor::from_f32(&vec![0.0; n], t.shape(), host_budget).map_err(at("moments"))?;
+            let host = Tensor::from_f32(&vec![0.0; n], t.shape(), host_budget).map_err(at("moments"))?;
             backend.upload(&host).map_err(at("moments"))
         };
         let moments = adapter_tensors(&mut adapters)
@@ -655,12 +628,7 @@ impl LoraTrainer {
     /// `ids` against `targets`; the loss of the step, read after the update
     /// has finished on the device. A frozen base parameter that holds a
     /// gradient is a fault, not a slow step.
-    fn step(
-        &mut self,
-        ids: &Tensor,
-        targets: &Tensor,
-        host_budget: &Budget,
-    ) -> Result<f32, StepFault> {
+    fn step(&mut self, ids: &Tensor, targets: &Tensor, host_budget: &Budget) -> Result<f32, StepFault> {
         let grads: Vec<Tensor>;
         let loss;
         {
@@ -668,9 +636,7 @@ impl LoraTrainer {
             let mut tape = Tape::new(self.backend.clone());
             let bound_base = match &self.base {
                 Base::Packed(base) => bind_frozen_base(&mut tape, base),
-                Base::Dense(base) if self.variant.full_dw => {
-                    bind_linear_dw(&mut tape, base).map(|p| p.frozen_view())
-                }
+                Base::Dense(base) if self.variant.full_dw => bind_linear_dw(&mut tape, base).map(|p| p.frozen_view()),
                 Base::Dense(base) => bind_frozen(&mut tape, base).map(|p| p.frozen_view()),
             };
             let params = bound_base.map_err(at("bind"))?;
@@ -693,16 +659,8 @@ impl LoraTrainer {
                 .try_map(&mut |site| site.try_map(&mut |t| tape.leaf(t.clone())))
                 .map_err(at("bind adapters"))?;
             let [b, t] = [ids.shape()[0], ids.shape()[1]];
-            let fwd = LoraForward::new(
-                &mut tape,
-                bound,
-                &self.config,
-                b,
-                t,
-                &mut NoDropout,
-                host_budget,
-            )
-            .map_err(at("lora forward"))?;
+            let fwd = LoraForward::new(&mut tape, bound, &self.config, b, t, &mut NoDropout, host_budget)
+                .map_err(at("lora forward"))?;
             let l = forward_loss_lora_base(
                 &mut tape,
                 &self.spec,
@@ -813,22 +771,8 @@ fn tape_lora(snap: &Snapshot, ids: &[u32], mut r: Row, variant: StepVariant) -> 
         Ok("off") | Err(std::env::VarError::NotPresent) => false,
         other => panic!("QWEN35_MEM_PHASES is on or off, got {other:?}"),
     };
-    r.text(
-        "base_scan",
-        if variant.freeze_checked {
-            "once"
-        } else {
-            "per_use"
-        },
-    );
-    r.text(
-        "linear_dw",
-        if variant.full_dw {
-            "computed"
-        } else {
-            "skipped"
-        },
-    );
+    r.text("base_scan", if variant.freeze_checked { "once" } else { "per_use" });
+    r.text("linear_dw", if variant.full_dw { "computed" } else { "skipped" });
     r.text("phases", if phases { "on" } else { "off" });
     r.text("base_form", variant.form.name());
     if variant.form != BaseForm::Bf16 {
@@ -868,14 +812,7 @@ fn tape_lora(snap: &Snapshot, ids: &[u32], mut r: Row, variant: StepVariant) -> 
     let config = LoraConfig::new(LORA_RANK, LORA_ALPHA, 0.0).unwrap();
     let (base, adapters) = {
         let file = SafeTensors::open(&single_weights_file(&snap.weights_path)).unwrap();
-        let host = match load_hf(
-            &spec,
-            &file,
-            &cfg.tower_prefix,
-            DType::Bf16,
-            DType::Bf16,
-            &host_budget,
-        ) {
+        let host = match load_hf(&spec, &file, &cfg.tower_prefix, DType::Bf16, DType::Bf16, &host_budget) {
             Ok(h) => h,
             Err(e) => refused(r, "load_hf", e),
         };
@@ -883,11 +820,10 @@ fn tape_lora(snap: &Snapshot, ids: &[u32], mut r: Row, variant: StepVariant) -> 
             Ok(t) => t,
             Err(e) => refused(r, "lora_targets", e),
         };
-        let host_adapters =
-            match Qwen35Lora::init(&spec, &targets, &config, LORA_SEED, &host_budget) {
-                Ok(a) => a,
-                Err(e) => refused(r, "lora init", e),
-            };
+        let host_adapters = match Qwen35Lora::init(&spec, &targets, &config, LORA_SEED, &host_budget) {
+            Ok(a) => a,
+            Err(e) => refused(r, "lora init", e),
+        };
         r.num("adapter_sites", targets.len() as u64);
         let base = match variant.form {
             BaseForm::Bf16 => match host.try_map(&mut |t| m.upload(t)) {
@@ -957,10 +893,7 @@ fn tape_lora(snap: &Snapshot, ids: &[u32], mut r: Row, variant: StepVariant) -> 
         // What the same weights hold dense in bf16 (the quantity the packed form saves from).
         r.num(
             "wrapped_bf16_bytes",
-            parts
-                .iter()
-                .map(|q| q.dequantised_bytes().unwrap() as u64)
-                .sum(),
+            parts.iter().map(|q| q.dequantised_bytes().unwrap() as u64).sum(),
         );
         r.num(
             "largest_dequantised_bytes",
@@ -984,10 +917,7 @@ fn tape_lora(snap: &Snapshot, ids: &[u32], mut r: Row, variant: StepVariant) -> 
             },
         );
     }
-    let tables = Qwen35Tables::new(&spec, n, &host_budget)
-        .unwrap()
-        .upload(&m)
-        .unwrap();
+    let tables = Qwen35Tables::new(&spec, n, &host_budget).unwrap().upload(&m).unwrap();
     let ids_t = Tensor::from_u32(&ids[..n], &[1, n], &host_budget).unwrap();
     let targets = Tensor::from_u32(&ids[1..], &[1, n], &host_budget).unwrap();
     let mut trainer = match LoraTrainer::new(
@@ -1028,10 +958,7 @@ fn tape_lora(snap: &Snapshot, ids: &[u32], mut r: Row, variant: StepVariant) -> 
     r.real("first_step_ms", first_ms);
     r.num("first_step_peak_bytes", first.peak_allocated);
     r.text("first_step_loss", &format!("{first_loss:.6}"));
-    r.text(
-        "first_step_loss_bits",
-        &format!("{:08x}", first_loss.to_bits()),
-    );
+    r.text("first_step_loss_bits", &format!("{:08x}", first_loss.to_bits()));
     let fp = footprint_or_refuse(&r);
     r.num("first_step_footprint_max_bytes", fp.lifetime_max);
     r.phase("first step");
@@ -1044,10 +971,7 @@ fn tape_lora(snap: &Snapshot, ids: &[u32], mut r: Row, variant: StepVariant) -> 
         let (loss, wall) = step(&mut trainer, &r);
         let (waits, ring) = wait_delta(before, m.wait_counts());
         r.text(["waits_step1", "waits_step2", "waits_step3"][i], &waits);
-        r.num(
-            ["fault_ring_step1", "fault_ring_step2", "fault_ring_step3"][i],
-            ring,
-        );
+        r.num(["fault_ring_step1", "fault_ring_step2", "fault_ring_step3"][i], ring);
         r.num(
             ["dispatches_step1", "dispatches_step2", "dispatches_step3"][i],
             m.dispatches() - dispatches,
@@ -1063,10 +987,7 @@ fn tape_lora(snap: &Snapshot, ids: &[u32], mut r: Row, variant: StepVariant) -> 
         r.real(k, *w);
     }
     r.real("mean_step_ms", mean_ms);
-    r.real(
-        "min_step_ms",
-        walls.iter().copied().fold(f64::INFINITY, f64::min),
-    );
+    r.real("min_step_ms", walls.iter().copied().fold(f64::INFINITY, f64::min));
     if phases {
         let min = |v: &[f64]| v.iter().copied().fold(f64::INFINITY, f64::min);
         r.real("min_forward_ms", min(&forwards));
@@ -1083,11 +1004,7 @@ fn tape_lora(snap: &Snapshot, ids: &[u32], mut r: Row, variant: StepVariant) -> 
         // The share rule's secondary measure: one step's dequantisations (every packed part,
         // `uses` times) run back to back with one sync, five repetitions.
         if variant.form != BaseForm::Q8Resident {
-            refused(
-                r.clone(),
-                "dequant loop",
-                "only the tape-lora-q8 arm has packed parts",
-            );
+            refused(r.clone(), "dequant loop", "only the tape-lora-q8 arm has packed parts");
         }
         let uses = if checkpoint == ActivationCheckpoint::Blocks {
             3
@@ -1102,9 +1019,7 @@ fn tape_lora(snap: &Snapshot, ids: &[u32], mut r: Row, variant: StepVariant) -> 
             let t0 = Instant::now();
             for _ in 0..uses {
                 for q in &parts {
-                    if let Err(e) =
-                        m.dequant_affine_bf16(q.packed(), q.scales(), q.biases(), q.spec())
-                    {
+                    if let Err(e) = m.dequant_affine_bf16(q.packed(), q.scales(), q.biases(), q.spec()) {
                         refused(r.clone(), "dequant loop", e);
                     }
                 }
@@ -1184,8 +1099,7 @@ fn provider_step(
     let sum = p
         .accumulate(&job, lstep::BankMode::Overwrite, None)
         .map_err(|e| ("accumulate", format!("{e:?}")))?;
-    m.sync()
-        .map_err(|e| ("sync accumulate", format!("{e:?}")))?;
+    m.sync().map_err(|e| ("sync accumulate", format!("{e:?}")))?;
     let accumulate_ms = ms(started.elapsed());
     let hyper = lstep::AdamWHyper {
         lr: LORA_LR,
@@ -1198,8 +1112,7 @@ fn provider_step(
     let optimizer = Instant::now();
     p.adamw_step(&hyper, next, &vec![1.0; entries], &vec![0.0; entries])
         .map_err(|e| ("adamw_step", format!("{e:?}")))?;
-    m.sync()
-        .map_err(|e| ("sync adamw_step", format!("{e:?}")))?;
+    m.sync().map_err(|e| ("sync adamw_step", format!("{e:?}")))?;
     Ok(ProviderStep {
         loss: sum / n as f64,
         accumulate_ms,
@@ -1238,11 +1151,7 @@ fn tape_provider(snap: &Snapshot, ids: &[u32], mut r: Row, clip: bool) -> Row {
     r.num("lora_rank", LORA_RANK as u64);
     r.num("device_budget_bytes", LORA_DEVICE_BUDGET);
     if n < 2 {
-        refused(
-            r,
-            "tokens",
-            format!("{n} positions: the calibration needs two widths"),
-        );
+        refused(r, "tokens", format!("{n} positions: the calibration needs two widths"));
     }
     let m = match MetalBackend::new(Budget::new(LORA_DEVICE_BUDGET)) {
         Ok(m) => m,
@@ -1277,9 +1186,7 @@ fn tape_provider(snap: &Snapshot, ids: &[u32], mut r: Row, clip: bool) -> Row {
     };
     let hooks = DeviceHooks {
         freeze: Some(Box::new(|b: &MetalBackend, t: &Tensor| b.freeze_checked(t))),
-        rebind: Some(Box::new(|b: &MetalBackend, budget: Budget| {
-            b.with_budget(budget)
-        })),
+        rebind: Some(Box::new(|b: &MetalBackend, budget: Budget| b.with_budget(budget))),
     };
     let open_mark = crossing_mark(&m);
     let opened = Instant::now();
@@ -1412,10 +1319,7 @@ fn tape_provider(snap: &Snapshot, ids: &[u32], mut r: Row, clip: bool) -> Row {
         r.real(k, *w);
     }
     r.real("mean_step_ms", mean_ms);
-    r.real(
-        "min_step_ms",
-        walls.iter().copied().fold(f64::INFINITY, f64::min),
-    );
+    r.real("min_step_ms", walls.iter().copied().fold(f64::INFINITY, f64::min));
     r.real("tokens_per_s", n as f64 / (mean_ms / 1e3));
     r.num("step_peak_bytes", end.peak_allocated);
     r.num("end_allocated_bytes", end.allocated);
@@ -1484,8 +1388,7 @@ fn provider_clip_rounds(
 #[test]
 #[ignore = "opens a Metal runtime; run in the GPU window with --release -- --ignored --test-threads=1"]
 fn gpu_lora_step_trains_only_the_adapters() {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../ojas-model/tests/fixtures/qwen35_tiny");
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ojas-model/tests/fixtures/qwen35_tiny");
     let snap = Snapshot::from_dir(&dir).unwrap();
     let cfg = snap.config.clone();
     let spec = cfg.tape_spec();
@@ -1494,28 +1397,14 @@ fn gpu_lora_step_trains_only_the_adapters() {
     let m = MetalBackend::new(Budget::new(2 * GIB)).unwrap();
     let host_budget = Budget::new(GIB);
     let file = SafeTensors::open(&single_weights_file(&snap.weights_path)).unwrap();
-    let host = load_hf(
-        &spec,
-        &file,
-        &cfg.tower_prefix,
-        DType::Bf16,
-        DType::Bf16,
-        &host_budget,
-    )
-    .unwrap();
+    let host = load_hf(&spec, &file, &cfg.tower_prefix, DType::Bf16, DType::Bf16, &host_budget).unwrap();
     let targets = lora_targets(&spec, &file, &cfg.tower_prefix, &LORA_KINDS).unwrap();
     assert_eq!(targets.len(), 3 + 4 + 2 * 3, "ten kinds over two layers");
     let config = LoraConfig::new(LORA_RANK.min(4), LORA_ALPHA.min(4.0), 0.0).unwrap();
-    let host_adapters =
-        Qwen35Lora::init(&spec, &targets, &config, LORA_SEED, &host_budget).unwrap();
+    let host_adapters = Qwen35Lora::init(&spec, &targets, &config, LORA_SEED, &host_budget).unwrap();
     let base = Base::Dense(host.try_map(&mut |t| m.upload(t)).unwrap());
-    let adapters = host_adapters
-        .try_map(&mut |s| s.try_map(&mut |t| m.upload(t)))
-        .unwrap();
-    let tables = Qwen35Tables::new(&spec, n, &host_budget)
-        .unwrap()
-        .upload(&m)
-        .unwrap();
+    let adapters = host_adapters.try_map(&mut |s| s.try_map(&mut |t| m.upload(t))).unwrap();
+    let tables = Qwen35Tables::new(&spec, n, &host_budget).unwrap().upload(&m).unwrap();
     let ids_t = Tensor::from_u32(&ids[..n], &[1, n], &host_budget).unwrap();
     let targets_t = Tensor::from_u32(&ids[1..], &[1, n], &host_budget).unwrap();
     let mut trainer = LoraTrainer::new(
@@ -1538,14 +1427,8 @@ fn gpu_lora_step_trains_only_the_adapters() {
         };
         m.download(&wide).unwrap().to_f32_vec().unwrap()
     };
-    let snapshot_base = |trainer: &LoraTrainer| -> Vec<Vec<f32>> {
-        trainer
-            .base
-            .dense_tensors()
-            .into_iter()
-            .map(&read)
-            .collect()
-    };
+    let snapshot_base =
+        |trainer: &LoraTrainer| -> Vec<Vec<f32>> { trainer.base.dense_tensors().into_iter().map(&read).collect() };
     let snapshot_adapters = |trainer: &mut LoraTrainer| -> Vec<Vec<f32>> {
         adapter_tensors(&mut trainer.adapters)
             .into_iter()
@@ -1559,11 +1442,7 @@ fn gpu_lora_step_trains_only_the_adapters() {
     let l2 = trainer.step(&ids_t, &targets_t, &host_budget).unwrap();
     let a2 = snapshot_adapters(&mut trainer);
     assert!(l1.is_finite() && l2.is_finite(), "losses {l1} {l2}");
-    assert_ne!(
-        l1.to_bits(),
-        l2.to_bits(),
-        "the first update left the loss as it was"
-    );
+    assert_ne!(l1.to_bits(), l2.to_bits(), "the first update left the loss as it was");
     // Adapter tensors come as (A, B part, ...) per site; B starts at zero.
     for (i, (before, after)) in a0.iter().zip(&a1).enumerate() {
         let is_b = before.iter().all(|&v| v == 0.0);
@@ -1578,9 +1457,5 @@ fn gpu_lora_step_trains_only_the_adapters() {
         a0.iter().zip(&a2).all(|(x, y)| x != y),
         "an adapter tensor is unchanged after two steps"
     );
-    assert_eq!(
-        base_before,
-        snapshot_base(&trainer),
-        "a frozen base tensor changed"
-    );
+    assert_eq!(base_before, snapshot_base(&trainer), "a frozen base tensor changed");
 }

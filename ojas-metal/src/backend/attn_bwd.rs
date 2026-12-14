@@ -68,8 +68,7 @@ impl MetalBackend {
             });
         }
         // The log-sum-exp stays F32 (the validator refuses a Bf16 one).
-        let [q, k, v, output, grad_output] =
-            [q, k, v, output, grad_output].map(|t| self.widened(t));
+        let [q, k, v, output, grad_output] = [q, k, v, output, grad_output].map(|t| self.widened(t));
         let (q, k, v, output, grad_output) = (q?, k?, v?, output?, grad_output?);
         let bias = opts.bias.map(|b| self.widened(b)).transpose()?;
         let args = [
@@ -81,10 +80,7 @@ impl MetalBackend {
             self.f32(OP, &grad_output)?,
         ];
         let bias_arg = bias.as_ref().map(|b| self.f32(OP, b)).transpose()?;
-        let lens = opts
-            .key_lens
-            .map(|l| self.arg(OP, l, DType::U32))
-            .transpose()?;
+        let lens = opts.key_lens.map(|l| self.arg(OP, l, DType::U32)).transpose()?;
         let geom = bwd_geom(OP, geom, &dims, &opts, bias_grad)?;
         let scratch = product(OP, lse_shape(q.shape()))?;
         let mut shapes: Vec<&[usize]> = vec![q.shape(), k.shape(), v.shape()];
@@ -99,9 +95,7 @@ impl MetalBackend {
             geom,
         };
         // The guard read the flag as off; the command carries that, not a re-read.
-        let mut out = self
-            .outputs_with(OP, &shapes, scratch, cmd, false)?
-            .into_iter();
+        let mut out = self.outputs_with(OP, &shapes, scratch, cmd, false)?.into_iter();
         match (out.next(), out.next(), out.next()) {
             (Some(q), Some(k), Some(v)) => Ok(AttentionGrad {
                 q,

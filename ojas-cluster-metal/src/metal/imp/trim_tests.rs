@@ -22,10 +22,7 @@ fn stuck_worker() -> (Arc<MetalWorkerInner>, mpsc::Receiver<WorkerCmd>) {
 
 /// Run `f` on its own thread and fail the test, instead of hanging it, if it is still running
 /// after `limit`.
-fn within<T: Send + 'static>(
-    limit: Duration,
-    f: impl FnOnce() -> T + Send + 'static,
-) -> (T, Duration) {
+fn within<T: Send + 'static>(limit: Duration, f: impl FnOnce() -> T + Send + 'static) -> (T, Duration) {
     let (done_tx, done_rx) = mpsc::channel();
     std::thread::spawn(move || {
         let t0 = Instant::now();
@@ -63,13 +60,8 @@ fn over_budget_caller_is_refused_while_the_worker_is_busy() {
     let held = Scratch::<u8>::try_alloc(600 << 10, &budget).expect("held");
 
     let b = budget.clone();
-    let (res, took) = within(TRIM_HANDLER_WAIT * 10, move || {
-        b.try_reserve(600 << 10).map(|_| ())
-    });
-    assert!(
-        matches!(res, Err(OjasError::CapacityExceeded { .. })),
-        "got {res:?}"
-    );
+    let (res, took) = within(TRIM_HANDLER_WAIT * 10, move || b.try_reserve(600 << 10).map(|_| ()));
+    assert!(matches!(res, Err(OjasError::CapacityExceeded { .. })), "got {res:?}");
     assert!(
         took < TRIM_HANDLER_WAIT * 5,
         "refusal took {took:?}, bound is {TRIM_HANDLER_WAIT:?}"

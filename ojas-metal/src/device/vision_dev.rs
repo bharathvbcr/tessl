@@ -21,11 +21,7 @@ impl Worker {
     /// forward's output): one element a thread; the kernels check what they
     /// read and write.
     pub(super) fn tanh(&mut self, x: Arg, gy: Option<Arg>) -> Res<Reply> {
-        let op = if gy.is_some() {
-            "tanh_backward"
-        } else {
-            "tanh_forward"
-        };
+        let op = if gy.is_some() { "tanh_backward" } else { "tanh_forward" };
         let xv = self.view(x)?;
         let gv = gy.map(|g| self.view(g)).transpose()?;
         if gv.as_ref().is_some_and(|g| g.n != xv.n) {
@@ -59,12 +55,7 @@ impl Worker {
     /// `[outer, axis_len, inner]`: one threadgroup per output element, a tree
     /// reduction in threadgroup memory. The kernel flags a non-finite input
     /// and a non-finite output itself.
-    pub(super) fn reduce_axis(
-        &mut self,
-        x: Arg,
-        [outer, axis_len, inner]: [u32; 3],
-        mean: bool,
-    ) -> Res<Reply> {
+    pub(super) fn reduce_axis(&mut self, x: Arg, [outer, axis_len, inner]: [u32; 3], mean: bool) -> Res<Reply> {
         let op = if mean { "reduce_mean" } else { "reduce_sum" };
         let xv = self.view(x)?;
         let outputs = (outer as usize).checked_mul(inner as usize);
@@ -93,12 +84,7 @@ impl Worker {
     /// `reduce_sum_backward` or `reduce_mean_backward`: `g` `[outer, inner]`
     /// spread along the axis into `[outer, axis_len, inner]`, one output
     /// element a thread.
-    pub(super) fn reduce_axis_bwd(
-        &mut self,
-        g: Arg,
-        [outer, axis_len, inner]: [u32; 3],
-        mean: bool,
-    ) -> Res<Reply> {
+    pub(super) fn reduce_axis_bwd(&mut self, g: Arg, [outer, axis_len, inner]: [u32; 3], mean: bool) -> Res<Reply> {
         let op = if mean {
             "reduce_mean_backward"
         } else {
@@ -112,8 +98,7 @@ impl Worker {
                 "{op}: the buffer does not hold the gradient [{outer}, {inner}]"
             )));
         }
-        let n = total
-            .ok_or_else(|| metal_err(format!("{op}: [{outer}, {axis_len}, {inner}] overflows")))?;
+        let n = total.ok_or_else(|| metal_err(format!("{op}: [{outer}, {axis_len}, {inner}] overflows")))?;
         let n32 = u32_of(n)?;
         let dx = self.fresh(n)?;
         let st = self.status(op)?;
@@ -170,10 +155,7 @@ mod pins {
     #[test]
     fn the_reduce_threadgroup_size_equals_the_metal_define() {
         let line = format!("#define VISION_REDUCE_THREADS {REDUCE_THREADS}u");
-        assert!(
-            SOURCE.contains(&line),
-            "ojas_vision.metal no longer has `{line}`"
-        );
+        assert!(SOURCE.contains(&line), "ojas_vision.metal no longer has `{line}`");
         assert!(REDUCE_THREADS.is_power_of_two() && REDUCE_THREADS >= 32);
     }
 }

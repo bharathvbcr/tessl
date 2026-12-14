@@ -13,14 +13,13 @@
 //! naming the backward and the configuration, never a host fallback.
 
 use ojas_core::{
-    conv2d_backward_dims, conv_transpose2d_backward_dims, Conv2dParams, ConvGrad,
-    ConvTranspose2dDims, ConvTranspose2dParams, OjasError, Tensor,
+    conv2d_backward_dims, conv_transpose2d_backward_dims, Conv2dParams, ConvGrad, ConvTranspose2dDims,
+    ConvTranspose2dParams, OjasError, Tensor,
 };
 
 use super::{
-    conv2d_fits, conv_geom, conv_transpose2d_fits, copied_elems, metal_err, plus, product,
-    refuse_unsupported_conv2d, refuse_unsupported_conv_transpose2d, u32_dim, Cmd, ConvGemm,
-    ConvGeom, MetalBackend, ReadAs, Res,
+    conv2d_fits, conv_geom, conv_transpose2d_fits, copied_elems, metal_err, plus, product, refuse_unsupported_conv2d,
+    refuse_unsupported_conv_transpose2d, u32_dim, Cmd, ConvGemm, ConvGeom, MetalBackend, ReadAs, Res,
 };
 
 /// The forward's geometry of a transposed convolution (`conv_transpose2d_forward`

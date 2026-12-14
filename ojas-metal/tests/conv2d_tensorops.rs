@@ -22,11 +22,7 @@ fn counted(m: &MetalBackend, op: impl FnOnce() -> Result<Tensor, OjasError>) -> 
     let (i0, l0) = (m.kernel_dispatches(IM2COL), m.kernel_dispatches(LAYOUT));
     let out = ok("counted op", op());
     ok("sync", m.sync());
-    (
-        out,
-        m.kernel_dispatches(IM2COL) - i0,
-        m.kernel_dispatches(LAYOUT) - l0,
-    )
+    (out, m.kernel_dispatches(IM2COL) - i0, m.kernel_dispatches(LAYOUT) - l0)
 }
 
 fn params(pad: usize, stride: usize) -> Conv2dParams {
@@ -68,21 +64,13 @@ fn covered_convolutions_take_the_op_and_match_the_cpu() {
         let w = rand(&[o, shape[1], 3, 3], seed + 1, 0.05);
         let b = rand(&[o], seed + 2, 1.0);
         let bias = with_bias.then_some(&b);
-        let want = down(&ok(
-            "cpu conv",
-            c.conv2d_forward(&x, &w, bias, params(pad, 1)),
-        ));
+        let want = down(&ok("cpu conv", c.conv2d_forward(&x, &w, bias, params(pad, 1))));
         let (xm, wm, bm) = (up(&m, &x), up(&m, &w), up(&m, &b));
         let bias_m = with_bias.then_some(&bm);
         for (mode, tol) in [(Conv2dTensorOps::F32, 1e-5), (Conv2dTensorOps::F16, 2e-3)] {
             m.set_conv2d_tensorops(mode);
-            let (y, im2col, layout) =
-                counted(&m, || m.conv2d_forward(&xm, &wm, bias_m, params(pad, 1)));
-            assert_eq!(
-                (im2col, layout),
-                (0, 0),
-                "{mode:?} {shape:?}: the im2col route ran"
-            );
+            let (y, im2col, layout) = counted(&m, || m.conv2d_forward(&xm, &wm, bias_m, params(pad, 1)));
+            assert_eq!((im2col, layout), (0, 0), "{mode:?} {shape:?}: the im2col route ran");
             let err = rel_l2(&down(&y), &want);
             assert!(
                 err < tol,
@@ -113,10 +101,7 @@ fn uncovered_convolutions_keep_the_im2col_bits() {
         let (want, _, _) = counted(&m, || m.conv2d_forward(&x, &w, None, params(1, stride)));
         m.set_conv2d_tensorops(Conv2dTensorOps::F16);
         let (got, im2col, _) = counted(&m, || m.conv2d_forward(&x, &w, None, params(1, stride)));
-        assert_eq!(
-            im2col, 1,
-            "{shape:?} k{k} s{stride} -> {o}: should keep im2col"
-        );
+        assert_eq!(im2col, 1, "{shape:?} k{k} s{stride} -> {o}: should keep im2col");
         assert!(
             bits(&down(&got)) == bits(&down(&want)),
             "{shape:?} k{k} s{stride} -> {o}: bits differ from Off"
@@ -141,17 +126,12 @@ fn the_op_charges_its_own_scratch() {
     let out = h * o;
     let im2col = h * c * 9 + out + o * c * 9;
     let op = (h + 2) * (32 + 2) * c + 9 * c * o;
-    assert!(
-        op > im2col,
-        "the shape must make the op's scratch the larger"
-    );
+    assert!(op > im2col, "the shape must make the op's scratch the larger");
     let im2col_room = m.with_budget(Budget::new(f32s(out + im2col)));
     let op_room = m.with_budget(Budget::new(f32s(out + op)));
 
     m.set_conv2d_tensorops(Conv2dTensorOps::Off);
-    let (_, ran, _) = counted(&im2col_room, || {
-        im2col_room.conv2d_forward(&x, &w, None, params(1, 1))
-    });
+    let (_, ran, _) = counted(&im2col_room, || im2col_room.conv2d_forward(&x, &w, None, params(1, 1)));
     assert_eq!(ran, 1, "Off fits its own charge on the im2col route");
     for mode in [Conv2dTensorOps::F32, Conv2dTensorOps::F16] {
         m.set_conv2d_tensorops(mode);
@@ -162,9 +142,7 @@ fn the_op_charges_its_own_scratch() {
             ),
             "{mode:?}: charged as im2col"
         );
-        let (_, ran, _) = counted(&op_room, || {
-            op_room.conv2d_forward(&x, &w, None, params(1, 1))
-        });
+        let (_, ran, _) = counted(&op_room, || op_room.conv2d_forward(&x, &w, None, params(1, 1)));
         assert_eq!(ran, 0, "{mode:?}: the op should run within its own charge");
     }
     m.set_conv2d_tensorops(Conv2dTensorOps::Off);

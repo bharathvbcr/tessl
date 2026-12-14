@@ -22,8 +22,7 @@ use std::thread;
 
 use common::*;
 use ojas_core::{
-    round_f32_to_bf16, AttentionOpts, Autocast, AutocastMode, BackendCore, BackendModule, Budget,
-    OjasError, Tensor,
+    round_f32_to_bf16, AttentionOpts, Autocast, AutocastMode, BackendCore, BackendModule, Budget, OjasError, Tensor,
 };
 use ojas_metal::MetalBackend;
 
@@ -113,12 +112,7 @@ fn check(
     let (q, k, v) = (flat(hq), flat(hk), flat(hv));
     let (atol_o, atol_l) = bounds(&q, &k, &v, t, d);
     let (got_l, want_l) = (down(&l), down(&wl));
-    let lse_extra = want_l
-        .iter()
-        .map(|x| f64::from(x.abs()))
-        .fold(0.0, f64::max)
-        * 8.0
-        * U;
+    let lse_extra = want_l.iter().map(|x| f64::from(x.abs())).fold(0.0, f64::max) * 8.0 * U;
     println!(
         "MAXERR {tag} y {:.3e} of bound {:.3e}; lse {:.3e} of bound {:.3e}",
         gap(&down(&y), &down(&wy)),
@@ -139,10 +133,7 @@ fn check(
 
 fn unsupported(what: &str, r: Result<impl std::fmt::Debug, OjasError>, head_dim: u32, limit: u32) {
     match r {
-        Err(OjasError::UnsupportedHeadDim {
-            head_dim: h,
-            limit: l,
-        }) if h == head_dim && l == limit => {}
+        Err(OjasError::UnsupportedHeadDim { head_dim: h, limit: l }) if h == head_dim && l == limit => {}
         other => {
             panic!("{what}: expected UnsupportedHeadDim {{ {head_dim}, {limit} }}, got {other:?}")
         }
@@ -223,14 +214,7 @@ fn head_dim_zero_is_refused_and_dispatches_nothing() {
     check(&m, "usable after", &q, &k, &v, None, Some(WIDE), 0.0);
 }
 
-fn row_range_bits(
-    y: &[f32],
-    lse: &[f32],
-    h: usize,
-    t_all: usize,
-    d: usize,
-    rows: std::ops::Range<usize>,
-) -> Vec<u32> {
+fn row_range_bits(y: &[f32], lse: &[f32], h: usize, t_all: usize, d: usize, rows: std::ops::Range<usize>) -> Vec<u32> {
     let mut out = Vec::new();
     for head in 0..h {
         for t in rows.clone() {
@@ -267,10 +251,7 @@ fn a_future_or_out_of_window_key_never_changes_a_row_bitwise() {
                     pv[i] = 1000.0 + j as f32;
                 }
             }
-            let (ek, ev) = (
-                up(&m, &host(&pk, &[1, hkv, t, d])),
-                up(&m, &host(&pv, &[1, hkv, t, d])),
-            );
+            let (ek, ev) = (up(&m, &host(&pk, &[1, hkv, t, d])), up(&m, &host(&pv, &[1, hkv, t, d])));
             let (y1, l1) = ok("perturbed", m.causal_sdpa_forward(&dq, &ek, &ev, window));
             ok("sync", m.sync());
             let (py, pl) = (down(&y1), down(&l1));
@@ -324,9 +305,7 @@ fn a_window_of_at_least_t_equals_none_bitwise_and_zero_is_refused() {
     assert!(
         matches!(
             r,
-            Err(OjasError::Shape { .. }
-                | OjasError::OutOfRange { .. }
-                | OjasError::Unsupported { .. })
+            Err(OjasError::Shape { .. } | OjasError::OutOfRange { .. } | OjasError::Unsupported { .. })
         ),
         "window 0: {r:?}"
     );
@@ -430,9 +409,7 @@ fn large_logits_do_not_overflow_and_match_cpu() {
             let mut mx = f64::NEG_INFINITY;
             for j in 0..=i {
                 let s: f64 = (0..d)
-                    .map(|x| {
-                        f64::from(q[(head * t + i) * d + x]) * f64::from(k[(head * t + j) * d + x])
-                    })
+                    .map(|x| f64::from(q[(head * t + i) * d + x]) * f64::from(k[(head * t + j) * d + x]))
                     .sum::<f64>()
                     * scale;
                 mx = mx.max(s);
@@ -511,10 +488,7 @@ fn all_equal_keys_give_a_uniform_softmax() {
                         "d{d} window {window:?} lse head {head} row {i}: {got_l} vs {want_l}"
                     );
                     for x in 0..d {
-                        let mean: f64 = (lo..=i)
-                            .map(|j| f64::from(v[(g * t + j) * d + x]))
-                            .sum::<f64>()
-                            / n;
+                        let mean: f64 = (lo..=i).map(|j| f64::from(v[(g * t + j) * d + x])).sum::<f64>() / n;
                         let got = f64::from(y[(head * t + i) * d + x]);
                         worst = worst.max((got - mean).abs());
                         assert!(
@@ -542,19 +516,12 @@ fn a_single_non_finite_value_is_a_deferred_fault() {
         for which in 0..3usize {
             for pos in [0usize, t / 2, t - 1] {
                 for elem in [0usize, d - 1] {
-                    for (name, bad) in [
-                        ("NaN", f32::NAN),
-                        ("+inf", f32::INFINITY),
-                        ("-inf", f32::NEG_INFINITY),
-                    ] {
+                    for (name, bad) in [("NaN", f32::NAN), ("+inf", f32::INFINITY), ("-inf", f32::NEG_INFINITY)] {
                         let mut data = base.clone();
                         // q: last query head; k and v: the one KV head.
                         let head = if which == 0 { h - 1 } else { 0 };
                         data[which][(head * t + pos) * d + elem] = bad;
-                        let tag = format!(
-                            "d{d} {} pos {pos} elem {elem} {name}",
-                            ["q", "k", "v"][which]
-                        );
+                        let tag = format!("d{d} {} pos {pos} elem {elem} {name}", ["q", "k", "v"][which]);
                         let dev = [
                             up(&m, &host(&data[0], &[1, h, t, d])),
                             up(&m, &host(&data[1], &[1, hkv, t, d])),
@@ -592,9 +559,7 @@ fn signed_zero_and_subnormal_operands_are_finite_and_match_cpu() {
     let fill = |x: f32| host(&vec![x; n], &shape);
     let alt = |a: f32, b: f32| {
         host(
-            &(0..n)
-                .map(|i| if i % 2 == 0 { a } else { b })
-                .collect::<Vec<_>>(),
+            &(0..n).map(|i| if i % 2 == 0 { a } else { b }).collect::<Vec<_>>(),
             &shape,
         )
     };
@@ -668,10 +633,7 @@ fn run_bits(
         up(m, &host(&data[1], &shapes[1])),
         up(m, &host(&data[2], &shapes[1])),
     ];
-    let (y, l) = ok(
-        "fwd",
-        m.causal_sdpa_forward(&dev[0], &dev[1], &dev[2], window),
-    );
+    let (y, l) = ok("fwd", m.causal_sdpa_forward(&dev[0], &dev[1], &dev[2], window));
     ok("sync", m.sync());
     (bits(&down(&y)), bits(&down(&l)))
 }
@@ -736,10 +698,7 @@ fn two_threads_on_one_backend_match_the_serial_bits() {
     });
     for (ti, runs) in results.iter().enumerate() {
         for (i, got) in runs.iter().enumerate() {
-            assert!(
-                *got == serial,
-                "thread {ti} call {i} differs from the serial bits"
-            );
+            assert!(*got == serial, "thread {ti} call {i} differs from the serial bits");
         }
     }
 }
@@ -783,11 +742,7 @@ fn the_saving_forward_is_refused_before_any_dispatch() {
     ok("sync", m.sync());
     assert_eq!(kernel_counts(&m), kernels, "a kernel ran");
     assert_eq!(m.dispatches(), total, "something was dispatched");
-    assert_eq!(
-        ok("live", m.budget().live_bytes()),
-        live,
-        "a refusal leaked budget"
-    );
+    assert_eq!(ok("live", m.budget().live_bytes()), live, "a refusal leaked budget");
 }
 
 /// A 512 forward charges its output and log-sum-exp to the budget: one float
@@ -810,10 +765,7 @@ fn a_tiny_budget_refuses_the_512_forward_with_a_capacity_error_and_leaks_nothing
         let small = m.with_budget(Budget::new(cap));
         let kernels = kernel_counts(&m);
         let r = small.causal_sdpa_forward(&dq, &dk, &dv, None);
-        assert!(
-            matches!(r, Err(OjasError::CapacityExceeded { .. })),
-            "{name}: {r:?}"
-        );
+        assert!(matches!(r, Err(OjasError::CapacityExceeded { .. })), "{name}: {r:?}");
         ok("sync", m.sync());
         assert_eq!(kernel_counts(&m), kernels, "{name}: a kernel ran");
         assert_eq!(ok("live", small.budget().live_bytes()), 0, "{name}: leaked");
@@ -829,13 +781,7 @@ fn a_tiny_budget_refuses_the_512_forward_with_a_capacity_error_and_leaks_nothing
     let (wy, wl) = ok("cpu", cpu().causal_sdpa_forward(&q, &k, &v, None));
     let (atol_o, atol_l) = bounds(&down_host(&q), &down_host(&k), &down_host(&v), t, d);
     same_tensor("exact budget y", &y, &wy, atol_o as f32, 0.0);
-    close(
-        "exact budget lse",
-        &down(&l),
-        &down(&wl),
-        (atol_l + 1e-5) as f32,
-        0.0,
-    );
+    close("exact budget lse", &down(&l), &down(&wl), (atol_l + 1e-5) as f32, 0.0);
     drop((y, l));
     assert_eq!(
         ok("live", exact.budget().live_bytes()),
@@ -862,10 +808,7 @@ fn the_autocast_wrapper_runs_the_f32_kernel_and_its_backward_refuses() {
     ok("sync", m.sync());
     let _region = ok("region", ac.autocast_region(AutocastMode::Bf16));
     let before = kernel_counts(&m);
-    let (y, l) = ok(
-        "autocast forward",
-        ac.causal_sdpa_forward(&dq, &dk, &dv, None),
-    );
+    let (y, l) = ok("autocast forward", ac.causal_sdpa_forward(&dq, &dk, &dv, None));
     ok("sync", m.sync());
     let after = kernel_counts(&m);
     assert_eq!(after[0] - before[0], 1, "the 512 kernel did not run once");
@@ -883,18 +826,9 @@ fn the_autocast_wrapper_runs_the_f32_kernel_and_its_backward_refuses() {
     for (i, (g, w)) in got.iter().zip(&want).enumerate() {
         // One bf16 rounding of the output (2^-9 relative) is covered twice.
         let tol = atol_o + f64::from(w.abs()) * 2f64.powi(-8);
-        assert!(
-            f64::from((g - w).abs()) <= tol,
-            "autocast y[{i}]: {g} vs {w}"
-        );
+        assert!(f64::from((g - w).abs()) <= tol, "autocast y[{i}]: {g} vs {w}");
     }
-    close(
-        "autocast lse",
-        &down(&l),
-        &down_host(&wl),
-        (atol_l + 1e-5) as f32,
-        0.0,
-    );
+    close("autocast lse", &down(&l), &down_host(&wl), (atol_l + 1e-5) as f32, 0.0);
     let wide = m.kernel_dispatches(WIDE);
     unsupported(
         "autocast backward (bf16 output)",
@@ -915,9 +849,5 @@ fn the_autocast_wrapper_runs_the_f32_kernel_and_its_backward_refuses() {
         256,
     );
     ok("sync", m.sync());
-    assert_eq!(
-        m.kernel_dispatches(WIDE),
-        wide,
-        "a refused backward ran the forward"
-    );
+    assert_eq!(m.kernel_dispatches(WIDE), wide, "a refused backward ran the forward");
 }

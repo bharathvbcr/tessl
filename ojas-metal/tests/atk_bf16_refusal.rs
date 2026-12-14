@@ -24,10 +24,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use common::{bounded_within, down, host_u32, metal, ok, rand, up};
-use ojas_core::{
-    AttentionOpts, Autocast, AutocastMode, BackendCore, BackendFloat, BackendModule, OjasError,
-    Tensor,
-};
+use ojas_core::{AttentionOpts, Autocast, AutocastMode, BackendCore, BackendFloat, BackendModule, OjasError, Tensor};
 use ojas_metal::MetalBackend;
 
 const SDPA_OP: &str = "causal_sdpa_backward";
@@ -156,12 +153,7 @@ fn opts_of<'a>(
 
 impl Case {
     fn opts(&self) -> AttentionOpts<'_> {
-        opts_of(
-            self.bias.as_ref(),
-            self.lens.as_ref(),
-            self.causal,
-            self.window,
-        )
+        opts_of(self.bias.as_ref(), self.lens.as_ref(), self.causal, self.window)
     }
 
     fn op(&self) -> &'static str {
@@ -219,20 +211,10 @@ fn cases(m: &MetalBackend) -> Vec<Case> {
 /// The backward of `c` on `be`, downloaded: dq, dk, dv and the bias gradient if any.
 fn run<B: BackendModule>(be: &B, c: &Case) -> Result<Vec<Vec<f32>>, OjasError> {
     if c.sdpa {
-        let (gq, gk, gv) =
-            be.causal_sdpa_backward(&c.q, &c.k, &c.v, &c.out, &c.lse, &c.gy, c.window)?;
+        let (gq, gk, gv) = be.causal_sdpa_backward(&c.q, &c.k, &c.v, &c.out, &c.lse, &c.gy, c.window)?;
         Ok(vec![down(&gq), down(&gk), down(&gv)])
     } else {
-        let g = be.attention_backward(
-            &c.q,
-            &c.k,
-            &c.v,
-            &c.out,
-            &c.lse,
-            &c.gy,
-            c.opts(),
-            c.bias_grad,
-        )?;
+        let g = be.attention_backward(&c.q, &c.k, &c.v, &c.out, &c.lse, &c.gy, c.opts(), c.bias_grad)?;
         let mut all = vec![down(&g.q), down(&g.k), down(&g.v)];
         if let Some(b) = &g.bias {
             all.push(down(b));
@@ -248,8 +230,7 @@ fn refused<T>(what: &str, r: Result<T, OjasError>, op: &str) {
         Err(OjasError::Unsupported { op: got, detail }) => {
             assert_eq!(got, op, "{what}: refused under another op name");
             assert!(
-                detail.contains("bf16 accumulation")
-                    && detail.contains("set_bf16_accumulation(false)"),
+                detail.contains("bf16 accumulation") && detail.contains("set_bf16_accumulation(false)"),
                 "{what}: detail does not name the cause and the fix: {detail}"
             );
         }
@@ -260,12 +241,7 @@ fn refused<T>(what: &str, r: Result<T, OjasError>, op: &str) {
 
 /// `f` must refuse as in [`refused`] and must have encoded no dispatch and charged
 /// the budget nothing (live bytes unchanged, peak never raised).
-fn refused_without_work<T>(
-    what: &str,
-    m: &MetalBackend,
-    op: &str,
-    f: impl FnOnce() -> Result<T, OjasError>,
-) {
+fn refused_without_work<T>(what: &str, m: &MetalBackend, op: &str, f: impl FnOnce() -> Result<T, OjasError>) {
     ok("sync before", m.sync());
     let budget = m.budget().clone();
     budget.reset_peak();
@@ -297,11 +273,7 @@ fn close_all(got: &[Vec<f32>], want: &[Vec<f32>]) -> Result<(), String> {
     }
     for (i, (g, w)) in got.iter().zip(want).enumerate() {
         if g.len() != w.len() {
-            return Err(format!(
-                "output {i}: {} elements, want {}",
-                g.len(),
-                w.len()
-            ));
+            return Err(format!("output {i}: {} elements, want {}", g.len(), w.len()));
         }
         for (j, (a, b)) in g.iter().zip(w).enumerate() {
             if !a.is_finite() || (a - b).abs() > 1e-5 + 2e-4 * b.abs() {
@@ -352,37 +324,19 @@ fn causal_sdpa_backward_recompute_refuses_before_any_dispatch() {
 /// The Autocast(Bf16) case `c` as the backward sees it. `tagged` feeds the bf16-tagged
 /// output the Autocast forward emitted (the recompute path); untagged feeds the f32
 /// output. Returns the case and the dispatches the tagged forward cost (0 untagged).
-fn autocast_case(
-    m: &MetalBackend,
-    ac: &Autocast<MetalBackend>,
-    c: &Case,
-    tagged: bool,
-) -> (Case, u64) {
+fn autocast_case(m: &MetalBackend, ac: &Autocast<MetalBackend>, c: &Case, tagged: bool) -> (Case, u64) {
     if !tagged {
         return (c.clone(), 0);
     }
     ok("sync", m.sync());
     let before = m.dispatches();
     let (out, lse) = if c.sdpa {
-        ok(
-            "ac sdpa fwd",
-            ac.causal_sdpa_forward(&c.q, &c.k, &c.v, c.window),
-        )
+        ok("ac sdpa fwd", ac.causal_sdpa_forward(&c.q, &c.k, &c.v, c.window))
     } else {
-        ok(
-            "ac attn fwd",
-            ac.attention_forward_saving(&c.q, &c.k, &c.v, c.opts()),
-        )
+        ok("ac attn fwd", ac.attention_forward_saving(&c.q, &c.k, &c.v, c.opts()))
     };
     ok("sync", m.sync());
-    (
-        Case {
-            out,
-            lse,
-            ..c.clone()
-        },
-        m.dispatches() - before,
-    )
+    (Case { out, lse, ..c.clone() }, m.dispatches() - before)
 }
 
 /// An Autocast(Bf16) region over a bf16-accumulating Metal refuses naming the op.
@@ -394,11 +348,7 @@ fn autocast_refusal(tagged: bool) {
     let _region = ok("region", ac.autocast_region(AutocastMode::Bf16));
     for c in &all {
         let (c, _) = autocast_case(&m, &ac, c, tagged);
-        refused(
-            &format!("autocast tagged={tagged}: {}", c.name),
-            run(&ac, &c),
-            c.op(),
-        );
+        refused(&format!("autocast tagged={tagged}: {}", c.name), run(&ac, &c), c.op());
     }
 }
 
@@ -412,14 +362,7 @@ fn attention_kernels() -> Vec<String> {
         "ojas_attn_gen_fwd".to_string(),
     ];
     for d in [16, 32, 64, 128, 256] {
-        for stem in [
-            "fwd",
-            "bwd_dkv",
-            "bwd_dq",
-            "gen_bwd_dbias",
-            "gen_bwd_dkv",
-            "gen_bwd_dq",
-        ] {
+        for stem in ["fwd", "bwd_dkv", "bwd_dq", "gen_bwd_dbias", "gen_bwd_dkv", "gen_bwd_dq"] {
             names.push(format!("ojas_attn_{stem}_d{d}"));
         }
     }
@@ -530,11 +473,7 @@ fn the_refusal_follows_the_flag_across_on_off_on_off() {
         let want = ok(c.name, run(&m, c));
         for (round, handle) in [&other, &m].into_iter().enumerate() {
             m.set_bf16_accumulation(true);
-            refused(
-                &format!("{} round {round} on", c.name),
-                run(handle, c),
-                c.op(),
-            );
+            refused(&format!("{} round {round} on", c.name), run(handle, c), c.op());
             handle.set_bf16_accumulation(false);
             let got = ok(c.name, run(handle, c));
             if let Err(msg) = close_all(&got, &want) {
@@ -563,10 +502,7 @@ fn a_toggling_thread_never_turns_a_backward_into_a_panic_a_fault_or_a_bf16_resul
         eprintln!("skipped: this device has no TensorOps, so the f32 backward cannot run");
         return;
     }
-    let cs = [
-        Arc::new(build(&m, SPECS[0], 4000)),
-        Arc::new(build(&m, SPECS[5], 4100)),
-    ];
+    let cs = [Arc::new(build(&m, SPECS[0], 4000)), Arc::new(build(&m, SPECS[5], 4100))];
     let wants = [
         ok("reference sdpa", run(&m, &cs[0])),
         ok("reference attn", run(&m, &cs[1])),
@@ -586,38 +522,32 @@ fn a_toggling_thread_never_turns_a_backward_into_a_panic_a_fault_or_a_bf16_resul
     let worker_m = m.clone();
     let worker_cs = cs.clone();
     let worker_wants = wants.clone();
-    let (refusals, runs, bad, iters) = bounded_within(
-        "toggle race",
-        MAX_TIME + Duration::from_secs(40),
-        move || {
-            let start = Instant::now();
-            let (mut refusals, mut runs, mut bad) = ([0usize; 2], [0usize; 2], Vec::new());
-            let mut iters = 0usize;
-            while iters < MAX_ITERS && start.elapsed() < MAX_TIME {
-                let i = iters % 2;
-                match run(&worker_m, &worker_cs[i]) {
-                    Err(OjasError::Unsupported { detail, .. })
-                        if detail.contains("bf16 accumulation") =>
-                    {
-                        refusals[i] += 1;
-                    }
-                    Err(e) => bad.push(format!("{} iteration {iters}: {e:?}", worker_cs[i].name)),
-                    Ok(got) => match close_all(&got, &worker_wants[i]) {
-                        Ok(()) => runs[i] += 1,
-                        Err(msg) => bad.push(format!(
-                            "{} iteration {iters} ran but is not the f32 result: {msg}",
-                            worker_cs[i].name
-                        )),
-                    },
+    let (refusals, runs, bad, iters) = bounded_within("toggle race", MAX_TIME + Duration::from_secs(40), move || {
+        let start = Instant::now();
+        let (mut refusals, mut runs, mut bad) = ([0usize; 2], [0usize; 2], Vec::new());
+        let mut iters = 0usize;
+        while iters < MAX_ITERS && start.elapsed() < MAX_TIME {
+            let i = iters % 2;
+            match run(&worker_m, &worker_cs[i]) {
+                Err(OjasError::Unsupported { detail, .. }) if detail.contains("bf16 accumulation") => {
+                    refusals[i] += 1;
                 }
-                iters += 1;
-                if !bad.is_empty() || (0..2).all(|j| refusals[j] > 0 && runs[j] > 0) {
-                    break;
-                }
+                Err(e) => bad.push(format!("{} iteration {iters}: {e:?}", worker_cs[i].name)),
+                Ok(got) => match close_all(&got, &worker_wants[i]) {
+                    Ok(()) => runs[i] += 1,
+                    Err(msg) => bad.push(format!(
+                        "{} iteration {iters} ran but is not the f32 result: {msg}",
+                        worker_cs[i].name
+                    )),
+                },
             }
-            (refusals, runs, bad, iters)
-        },
-    );
+            iters += 1;
+            if !bad.is_empty() || (0..2).all(|j| refusals[j] > 0 && runs[j] > 0) {
+                break;
+            }
+        }
+        (refusals, runs, bad, iters)
+    });
     stop.store(true, Ordering::Release);
     toggler.join().expect("the toggling thread panicked");
     eprintln!(
@@ -626,16 +556,8 @@ fn a_toggling_thread_never_turns_a_backward_into_a_panic_a_fault_or_a_bf16_resul
     );
     m.set_bf16_accumulation(false);
     ok("no deferred fault after the race", m.sync());
-    assert!(
-        bad.is_empty(),
-        "{} bad results, first: {:?}",
-        bad.len(),
-        bad.first()
-    );
-    for (j, name) in ["causal_sdpa_backward", "attention_backward"]
-        .iter()
-        .enumerate()
-    {
+    assert!(bad.is_empty(), "{} bad results, first: {:?}", bad.len(), bad.first());
+    for (j, name) in ["causal_sdpa_backward", "attention_backward"].iter().enumerate() {
         assert!(
             refusals[j] > 0 && runs[j] > 0,
             "{name}: the race did not interleave within {iters} calls: {} refusals, {} f32 results",
@@ -673,38 +595,21 @@ fn a_bf16_forward_followed_by_an_f32_backward_runs_the_documented_gap() {
         let want = ok(c.name, run(&m, c));
         m.set_bf16_accumulation(true);
         let (out, lse) = if c.sdpa {
-            ok(
-                "bf16 sdpa fwd",
-                m.causal_sdpa_forward(&c.q, &c.k, &c.v, c.window),
-            )
+            ok("bf16 sdpa fwd", m.causal_sdpa_forward(&c.q, &c.k, &c.v, c.window))
         } else {
-            ok(
-                "bf16 attn fwd",
-                m.attention_forward_saving(&c.q, &c.k, &c.v, c.opts()),
-            )
+            ok("bf16 attn fwd", m.attention_forward_saving(&c.q, &c.k, &c.v, c.opts()))
         };
         m.set_bf16_accumulation(false);
-        let gap = Case {
-            out,
-            lse,
-            ..c.clone()
-        };
+        let gap = Case { out, lse, ..c.clone() };
         let got = ok(c.name, run(&m, &gap));
         assert_eq!(got.len(), want.len(), "{}: output count", c.name);
         let mut worst = 0.0f32;
         for (g, w) in got.iter().zip(&want) {
             assert_eq!(g.len(), w.len(), "{}: shape", c.name);
             assert!(g.iter().all(|x| x.is_finite()), "{}: non-finite", c.name);
-            worst = g
-                .iter()
-                .zip(w)
-                .map(|(a, b)| (a - b).abs())
-                .fold(worst, f32::max);
+            worst = g.iter().zip(w).map(|(a, b)| (a - b).abs()).fold(worst, f32::max);
         }
-        eprintln!(
-            "GAP {}: max |bf16-forward f32-backward - all-f32| = {worst:e}",
-            c.name
-        );
+        eprintln!("GAP {}: max |bf16-forward f32-backward - all-f32| = {worst:e}", c.name);
     }
 }
 
@@ -832,10 +737,7 @@ fn non_attention_ops_and_the_attention_forward_still_run_under_the_flag() {
     let x = up(&m, &rand(&[8, 16], 1, 1.0));
     let w = up(&m, &rand(&[4, 16], 2, 0.5));
     let gy = up(&m, &rand(&[8, 4], 3, 1.0));
-    finite(
-        "linear_forward",
-        &ok("linear_forward", m.linear_forward(&x, &w)),
-    );
+    finite("linear_forward", &ok("linear_forward", m.linear_forward(&x, &w)));
     let (gx, gw) = ok("linear_backward", m.linear_backward(&x, &w, &gy));
     finite("linear_backward dx", &gx);
     finite("linear_backward dw", &gw);
@@ -843,10 +745,7 @@ fn non_attention_ops_and_the_attention_forward_still_run_under_the_flag() {
     let y = ok("softmax_forward", m.softmax_forward(&x));
     finite("softmax_forward", &y);
     let g = up(&m, &rand(&[8, 16], 4, 1.0));
-    finite(
-        "softmax_backward",
-        &ok("softmax_backward", m.softmax_backward(&y, &g)),
-    );
+    finite("softmax_backward", &ok("softmax_backward", m.softmax_backward(&y, &g)));
 
     let tgt = up(&m, &host_u32(&[0, 3, 5, 7, 9, 11, 13, 15], &[8]));
     finite(
@@ -859,10 +758,7 @@ fn non_attention_ops_and_the_attention_forward_still_run_under_the_flag() {
     );
 
     let rw = up(&m, &rand(&[16], 5, 1.0));
-    finite(
-        "rms_norm_forward",
-        &ok("rms fwd", m.rms_norm_forward(&x, &rw, 1e-6)),
-    );
+    finite("rms_norm_forward", &ok("rms fwd", m.rms_norm_forward(&x, &rw, 1e-6)));
     let g_rms = up(&m, &rand(&[8, 16], 6, 1.0));
     let (rx, rwg) = ok("rms bwd", m.rms_norm_backward(&x, &rw, &g_rms, 1e-6));
     finite("rms_norm_backward dx", &rx);
@@ -870,11 +766,7 @@ fn non_attention_ops_and_the_attention_forward_still_run_under_the_flag() {
 
     finite(
         "causal_sdpa_forward",
-        &ok(
-            "sdpa fwd",
-            m.causal_sdpa_forward(&sdpa.q, &sdpa.k, &sdpa.v, None),
-        )
-        .0,
+        &ok("sdpa fwd", m.causal_sdpa_forward(&sdpa.q, &sdpa.k, &sdpa.v, None)).0,
     );
     finite(
         "attention_forward",

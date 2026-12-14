@@ -32,9 +32,8 @@
 //!   uses, and any other value is `OjasError::Unsupported`, never ignored.
 
 use ojas_core::{
-    gelu_tanh_backward_dims, gelu_tanh_forward_dims, l2_normalize_backward_dims,
-    l2_normalize_forward_dims, seq_mean_backward_dims, seq_mean_forward_dims, DType, OjasError,
-    Tensor,
+    gelu_tanh_backward_dims, gelu_tanh_forward_dims, l2_normalize_backward_dims, l2_normalize_forward_dims,
+    seq_mean_backward_dims, seq_mean_forward_dims, DType, OjasError, Tensor,
 };
 
 use super::{copied_elems, plus, product, u32_dim, MetalBackend, Res};
@@ -52,11 +51,7 @@ impl MetalBackend {
 
     /// `grad_output * gelu_tanh'(input)`, one element a thread on
     /// `ojas_gelu_tanh_bwd`.
-    pub(super) fn gemma_gelu_tanh_backward(
-        &self,
-        input: &Tensor,
-        grad_output: &Tensor,
-    ) -> Res<Tensor> {
+    pub(super) fn gemma_gelu_tanh_backward(&self, input: &Tensor, grad_output: &Tensor) -> Res<Tensor> {
         const OP: &str = "gelu_tanh_backward";
         gelu_tanh_backward_dims(input, grad_output)?;
         let (x, gy) = (self.f32(OP, input)?, self.f32(OP, grad_output)?);
@@ -85,24 +80,14 @@ impl MetalBackend {
         })?;
         let ranges = product(OP, &[2, dims.batch])?;
         let scratch = plus(OP, ranges, copied_elems(OP, ReadAs::Whole, &[xa, lens])?)?;
-        self.one(
-            OP,
-            &[dims.batch, dims.dim],
-            scratch,
-            Cmd::SeqMean { x: xa, lens, geom },
-        )
+        self.one(OP, &[dims.batch, dims.dim], scratch, Cmd::SeqMean { x: xa, lens, geom })
     }
 
     /// The gradient of the masked mean, `[B, T, D]`, on ojas's own
     /// `ojas_seq_mean_bwd`: one output element a thread, no scratch (the
     /// kernel takes the operands' byte offsets). `x` is read for its shape
     /// only, so it is not sent.
-    pub(super) fn gemma_seq_mean_backward(
-        &self,
-        x: &Tensor,
-        key_lens: &Tensor,
-        grad_output: &Tensor,
-    ) -> Res<Tensor> {
+    pub(super) fn gemma_seq_mean_backward(&self, x: &Tensor, key_lens: &Tensor, grad_output: &Tensor) -> Res<Tensor> {
         const OP: &str = "seq_mean_backward";
         let dims = seq_mean_backward_dims(x, key_lens, grad_output)?;
         let grad = self.f32(OP, grad_output)?;
@@ -148,12 +133,7 @@ impl MetalBackend {
     /// `ojas_l2_normalize_bwd`, one row a thread, for eps `1e-12` only: the
     /// forward of this backend refuses every other eps, so a gradient of a
     /// normalize it could not have computed is refused here too.
-    pub(super) fn gemma_l2_normalize_backward(
-        &self,
-        x: &Tensor,
-        grad_output: &Tensor,
-        eps: f32,
-    ) -> Res<Tensor> {
+    pub(super) fn gemma_l2_normalize_backward(&self, x: &Tensor, grad_output: &Tensor, eps: f32) -> Res<Tensor> {
         const OP: &str = "l2_normalize_backward";
         let dims = l2_normalize_backward_dims(x, grad_output, eps)?;
         if eps.to_bits() != L2_EPS.to_bits() {

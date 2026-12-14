@@ -11,8 +11,7 @@ mod common;
 
 use common::*;
 use ojas_core::{
-    conv_transpose2d_forward_dims, BackendCore, BackendFloat, BackendModule, ConvTranspose2dParams,
-    OjasError, Tensor,
+    conv_transpose2d_forward_dims, BackendCore, BackendFloat, BackendModule, ConvTranspose2dParams, OjasError, Tensor,
 };
 use ojas_metal::MetalBackend;
 
@@ -28,15 +27,7 @@ fn params(k: [usize; 2]) -> ConvTranspose2dParams {
 
 /// CPU and Metal agree on `conv_transpose2d_forward` of `x` `[n, c, h, w]`
 /// by a `[c, o, kh, kw]` weight, with or without a bias.
-fn check(
-    m: &MetalBackend,
-    what: &str,
-    x: &[usize],
-    w: &[usize],
-    with_bias: bool,
-    p: ConvTranspose2dParams,
-    seed: u64,
-) {
+fn check(m: &MetalBackend, what: &str, x: &[usize], w: &[usize], with_bias: bool, p: ConvTranspose2dParams, seed: u64) {
     let c = cpu();
     let x = rand(x, seed, 1.0);
     let w = rand(w, seed + 1, 0.1);
@@ -110,42 +101,10 @@ fn other_kernels_equal_to_the_stride_and_odd_shapes_match_cpu() {
         params([2, 2]),
         10,
     );
-    check(
-        &m,
-        "k3",
-        &[1, 2, 4, 4],
-        &[2, 5, 3, 3],
-        true,
-        params([3, 3]),
-        11,
-    );
-    check(
-        &m,
-        "k2x3",
-        &[2, 3, 3, 5],
-        &[3, 2, 2, 3],
-        true,
-        params([2, 3]),
-        12,
-    );
-    check(
-        &m,
-        "k1",
-        &[1, 3, 4, 4],
-        &[3, 6, 1, 1],
-        true,
-        params([1, 1]),
-        13,
-    );
-    check(
-        &m,
-        "one pixel",
-        &[1, 1, 1, 1],
-        &[1, 1, 2, 2],
-        true,
-        params([2, 2]),
-        14,
-    );
+    check(&m, "k3", &[1, 2, 4, 4], &[2, 5, 3, 3], true, params([3, 3]), 11);
+    check(&m, "k2x3", &[2, 3, 3, 5], &[3, 2, 2, 3], true, params([2, 3]), 12);
+    check(&m, "k1", &[1, 3, 4, 4], &[3, 6, 1, 1], true, params([1, 1]), 13);
+    check(&m, "one pixel", &[1, 1, 1, 1], &[1, 1, 2, 2], true, params([2, 2]), 14);
 }
 
 #[test]
@@ -239,20 +198,8 @@ fn a_malformed_call_is_refused_as_the_validator_refuses_it() {
     let p = params([2, 2]);
     let cases: Vec<(&str, Tensor, Tensor, Option<Tensor>, ConvTranspose2dParams)> = vec![
         ("rank 3 input", rand(&[4, 6, 6], 1, 1.0), w.clone(), None, p),
-        (
-            "weight in-channels",
-            x.clone(),
-            rand(&[5, 3, 2, 2], 2, 1.0),
-            None,
-            p,
-        ),
-        (
-            "bias length",
-            x.clone(),
-            w.clone(),
-            Some(rand(&[4], 3, 1.0)),
-            p,
-        ),
+        ("weight in-channels", x.clone(), rand(&[5, 3, 2, 2], 2, 1.0), None, p),
+        ("bias length", x.clone(), w.clone(), Some(rand(&[4], 3, 1.0)), p),
         ("zero stride", x.clone(), w.clone(), None, params([0, 2])),
         (
             "output_padding at the stride",
@@ -274,14 +221,8 @@ fn a_malformed_call_is_refused_as_the_validator_refuses_it() {
     ];
     for (what, x, w, bias, p) in cases {
         let want = conv_transpose2d_forward_dims(&x, &w, bias.as_ref(), p).expect_err(what);
-        let host_err = m
-            .conv_transpose2d_forward(&x, &w, bias.as_ref(), p)
-            .expect_err(what);
-        assert_eq!(
-            format!("{host_err:?}"),
-            format!("{want:?}"),
-            "{what} (host)"
-        );
+        let host_err = m.conv_transpose2d_forward(&x, &w, bias.as_ref(), p).expect_err(what);
+        assert_eq!(format!("{host_err:?}"), format!("{want:?}"), "{what} (host)");
         if x.dtype() == ojas_core::DType::F32 {
             let dev_bias = bias.as_ref().map(|b| up(&m, b));
             let r = m.conv_transpose2d_forward(&up(&m, &x), &up(&m, &w), dev_bias.as_ref(), p);
@@ -309,12 +250,7 @@ fn a_non_finite_operand_is_a_deferred_fault_under_the_op_name() {
             ops[which] = host(&data, shapes[which]);
             let dev: Vec<Tensor> = ops.iter().map(|t| up(&m, t)).collect();
             let r = m.conv_transpose2d_forward(&dev[0], &dev[1], Some(&dev[2]), p);
-            deferred(
-                &m,
-                &format!("{bad} in {name}"),
-                r,
-                "conv_transpose2d_forward",
-            );
+            deferred(&m, &format!("{bad} in {name}"), r, "conv_transpose2d_forward");
         }
     }
 }

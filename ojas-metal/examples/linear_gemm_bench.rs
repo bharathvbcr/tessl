@@ -45,8 +45,7 @@ mod bench {
     use std::time::Instant;
 
     use ojas_core::{
-        Autocast, AutocastMode, BackendCore, BackendFloat, BackendModule, Budget, Conv2dParams,
-        DType, Tensor,
+        Autocast, AutocastMode, BackendCore, BackendFloat, BackendModule, Budget, Conv2dParams, DType, Tensor,
     };
     use ojas_metal::{Conv2dTensorOps, MetalBackend};
 
@@ -224,14 +223,7 @@ mod bench {
     }
 
     /// Interleaved rounds over `arms`: every round runs each arm once.
-    fn run_arms(
-        metal: &MetalBackend,
-        label: &str,
-        flops: f64,
-        arms: &[Arm<'_>],
-        warmups: usize,
-        runs: usize,
-    ) {
+    fn run_arms(metal: &MetalBackend, label: &str, flops: f64, arms: &[Arm<'_>], warmups: usize, runs: usize) {
         // What each arm dispatches, from one counted call before the timed
         // rounds: every compute dispatch (tessl's GEMMs and casts included)
         // and the Ojas kernels the convolution's passes are named by.
@@ -288,8 +280,7 @@ mod bench {
             metal.has_tensorops(),
             "the bf16 lane needs TensorOps: this device has none"
         );
-        let host =
-            |data: &[f32], shape: &[usize]| Tensor::from_f32(data, shape, &budget).expect("host");
+        let host = |data: &[f32], shape: &[usize]| Tensor::from_f32(data, shape, &budget).expect("host");
         let up = |t: &Tensor| metal.upload(t).expect("upload");
         println!("shape\tarm\tmin_ms\tp10_ms\tmedian_ms\tp90_ms\tmedian_tflops");
 
@@ -300,18 +291,12 @@ mod bench {
                 up(&host(&values(l.n, 3, 1.0), &[l.n])),
             );
             let ac = Autocast::new(&metal);
-            let (xt, wt) = (
-                ac.cast_bf16(&x).expect("round x"),
-                ac.cast_bf16(&w).expect("round w"),
-            );
+            let (xt, wt) = (ac.cast_bf16(&x).expect("round x"), ac.cast_bf16(&w).expect("round w"));
             assert!(xt.bf16_exact() && wt.bf16_exact(), "operands are tagged");
             let _region = ac.autocast_region(AutocastMode::Bf16).expect("region");
             let y = metal.linear_forward(&x, &w).expect("product");
             let arms: Vec<Arm<'_>> = vec![
-                (
-                    "f32",
-                    Box::new(|| drop(metal.linear_forward(&x, &w).expect("f32"))),
-                ),
+                ("f32", Box::new(|| drop(metal.linear_forward(&x, &w).expect("f32")))),
                 (
                     "f32+bias",
                     Box::new(|| drop(metal.linear_bias_forward(&x, &w, &b).expect("f32+bias"))),
@@ -346,10 +331,7 @@ mod bench {
             );
             let (m, k) = (n * oh * ow, ch * c.kernel * c.kernel);
             let x = up(&host(&values(n * ch * h * wd, 4, 1.0), &c.shape));
-            let wt = up(&host(
-                &values(c.out * k, 5, 0.05),
-                &[c.out, ch, c.kernel, c.kernel],
-            ));
+            let wt = up(&host(&values(c.out * k, 5, 0.05), &[c.out, ch, c.kernel, c.kernel]));
             let bias = up(&host(&values(c.out, 6, 1.0), &[c.out]));
             // The GEMM inside the convolution: the im2col matrix [m, k] by the
             // weight [out, k], as a linear.
@@ -370,10 +352,7 @@ mod bench {
             // The same convolution on bf16-exact operands (what `Autocast`
             // hands the backend), and its GEMM alone on the bf16 lane.
             let ac = Autocast::new(&metal);
-            let (xt, wtt) = (
-                ac.cast_bf16(&x).expect("round x"),
-                ac.cast_bf16(&wt).expect("round w"),
-            );
+            let (xt, wtt) = (ac.cast_bf16(&x).expect("round x"), ac.cast_bf16(&wt).expect("round w"));
             let (colst, w2t) = (
                 ac.cast_bf16(&cols).expect("round cols"),
                 ac.cast_bf16(&w2).expect("round w2"),
@@ -402,13 +381,7 @@ mod bench {
                 ),
                 (
                     "conv2d f32 (conv2d_forward's route: 1x1 GEMM per image or im2col)",
-                    Box::new(|| {
-                        drop(
-                            metal
-                                .conv2d_forward(&x, &wt, Some(&bias), params)
-                                .expect("conv"),
-                        )
-                    }),
+                    Box::new(|| drop(metal.conv2d_forward(&x, &wt, Some(&bias), params).expect("conv"))),
                 ),
                 (
                     "GEMM alone f32 (the conv's [m,k]x[n,k])",
@@ -434,13 +407,7 @@ mod bench {
             }
             arms.push((
                 "conv2d bf16-exact (conv2d_forward's route, bf16 lane)",
-                Box::new(|| {
-                    drop(
-                        metal
-                            .conv2d_forward(&xt, &wtt, Some(&bias), params)
-                            .expect("conv bf16"),
-                    )
-                }),
+                Box::new(|| drop(metal.conv2d_forward(&xt, &wtt, Some(&bias), params).expect("conv bf16"))),
             ));
             arms.push((
                 "GEMM alone bf16 lane (the conv's [m,k]x[n,k])",

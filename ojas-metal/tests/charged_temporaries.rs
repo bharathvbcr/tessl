@@ -20,16 +20,12 @@ fn run(m: &MetalBackend, name: &str, a: &[Tensor]) -> Result<Vec<Tensor>, OjasEr
         "conv bwd" => m
             .causal_conv1d_silu_backward(&a[0], &a[1], &a[2])
             .map(|(dx, dw)| vec![dx, dw]),
-        "norm" => m
-            .gated_rms_norm_forward(&a[0], &a[1], &a[2], EPS)
-            .map(|y| vec![y]),
+        "norm" => m.gated_rms_norm_forward(&a[0], &a[1], &a[2], EPS).map(|y| vec![y]),
         "norm bwd" => m
             .gated_rms_norm_backward(&a[0], &a[1], &a[2], &a[3], EPS)
             .map(|g| vec![g.input, g.gate, g.weight]),
         "linear" => m.linear_forward(&a[0], &a[1]).map(|y| vec![y]),
-        "linear bwd" => m
-            .linear_backward(&a[0], &a[1], &a[2])
-            .map(|(gx, gw)| vec![gx, gw]),
+        "linear bwd" => m.linear_backward(&a[0], &a[1], &a[2]).map(|(gx, gw)| vec![gx, gw]),
         "gate" => m
             .per_head_sigmoid_gate_forward(&a[0], &a[1], &a[2], &a[3])
             .map(|y| vec![y]),
@@ -119,10 +115,7 @@ fn offset_operands_charge_the_copies_the_device_makes() {
         let held: u64 = (operands.iter().enumerate())
             .map(|(j, t)| 2 * bytes(t) + 4 * (lead(j) as u64 + 5))
             .sum();
-        let tight = ok(
-            "Metal",
-            MetalBackend::new(Budget::new(held + base + copies - 4)),
-        );
+        let tight = ok("Metal", MetalBackend::new(Budget::new(held + base + copies - 4)));
         let (aligned, shifted) = place(&tight, &operands);
         assert_eq!(ok("live", tight.budget().live_bytes()), held, "{name}");
         drop(ok(name, run(&tight, name, &aligned)));

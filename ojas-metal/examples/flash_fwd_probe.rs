@@ -83,21 +83,14 @@ mod probe {
             self.metal.sync().expect("sync");
             let mut h = 0xcbf2_9ce4_8422_2325u64;
             for t in ts {
-                let v = t
-                    .to_host(&self.budget)
-                    .expect("host")
-                    .to_f32_vec()
-                    .expect("f32");
+                let v = t.to_host(&self.budget).expect("host").to_f32_vec().expect("f32");
                 fnv(&mut h, &v);
             }
             h
         }
 
         fn flash_counts(&self) -> Vec<u64> {
-            FLASH_D32
-                .iter()
-                .map(|n| self.metal.kernel_dispatches(n))
-                .collect()
+            FLASH_D32.iter().map(|n| self.metal.kernel_dispatches(n)).collect()
         }
     }
 
@@ -113,10 +106,7 @@ mod probe {
             ..Default::default()
         };
         let before = c.flash_counts();
-        let (o, lse) = c
-            .metal
-            .attention_forward_saving_flash(&q, &k, &v, opts)
-            .expect("flash");
+        let (o, lse) = c.metal.attention_forward_saving_flash(&q, &k, &v, opts).expect("flash");
         let h = c.hash(&[&o, &lse]);
         println!(
             "hash\t{name}\t{h:016x}\tflash_d32 {:?} -> {:?}",
@@ -129,10 +119,7 @@ mod probe {
         let q = c.up(&s, 21, 1.0);
         let k = c.up(&s, 22, 1.0);
         let v = c.up(&s, 23, 1.0);
-        let (o, lse) = c
-            .metal
-            .causal_sdpa_forward(&q, &k, &v, window)
-            .expect("causal");
+        let (o, lse) = c.metal.causal_sdpa_forward(&q, &k, &v, window).expect("causal");
         let h = c.hash(&[&o, &lse]);
         println!("hash\t{name}\t{h:016x}");
     }
@@ -150,10 +137,7 @@ mod probe {
         let o = c.metal.attention_forward(&q, &k, &v, opts()).expect("fwd");
         let ho = c.hash(&[&o]);
         let after = c.flash_counts();
-        let (o2, lse2) = c
-            .metal
-            .attention_forward_saving(&q, &k, &v, opts())
-            .expect("saving");
+        let (o2, lse2) = c.metal.attention_forward_saving(&q, &k, &v, opts()).expect("saving");
         let hs = c.hash(&[&o2, &lse2]);
         println!("hash\tspiketrack_x36400_fwd\t{ho:016x}\tflash_d32 {before:?} -> {after:?}");
         println!("hash\tspiketrack_x36400_saving\t{hs:016x}");
@@ -208,11 +192,7 @@ mod probe {
         let mut ran: Vec<Vec<u64>> = vec![vec![0; FLASH_D32.len()]; arms.len()];
         for round in 0..warmups + runs {
             for step in 0..arms.len() {
-                let i = if round % 2 == 0 {
-                    step
-                } else {
-                    arms.len() - 1 - step
-                };
+                let i = if round % 2 == 0 { step } else { arms.len() - 1 - step };
                 m.sync().expect("sync");
                 let before = c.flash_counts();
                 let t = Instant::now();
@@ -254,8 +234,7 @@ mod probe {
         match args.first().map(String::as_str) {
             Some("hash") => hashes(&c),
             Some("time") => {
-                let num =
-                    |i: usize, d: usize| args.get(i).and_then(|a| a.parse().ok()).unwrap_or(d);
+                let num = |i: usize, d: usize| args.get(i).and_then(|a| a.parse().ok()).unwrap_or(d);
                 let tag = args.get(3).cloned().unwrap_or_default();
                 time(&c, num(1, 3), num(2, 15), &tag);
             }

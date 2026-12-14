@@ -14,8 +14,8 @@ Dependency direction is a strict one-way DAG (`gusset <- ojas <- tessl`):
 - For local co-development against an unreleased sibling `../ojas` checkout, copy `.cargo/config.local.toml.example` to `.cargo/config.local.toml` (gitignored) and pass `--config .cargo/config.local.toml`.
 
 gusset (github.com/bharathvbcr/gusset) is not a path dependency of tessl. The Go
-binding's engine crate takes it as a git dependency pinned to a commit
-(`go/engine/Cargo.toml:25`, `rev = "984209b…"`), and `go/go.mod` requires
+binding's engine crate takes it as a git dependency pinned to a release tag
+(`go/engine/Cargo.toml:24`, `tag = "v0.0.3"`), and `go/go.mod` requires
 `github.com/bharathvbcr/gusset v0.0.3` from the Go module proxy (no `replace`), so
 neither needs a local checkout.
 
@@ -30,10 +30,24 @@ neither needs a local checkout.
 ## Testing & Verification
 
 ```sh
-./scripts/dev_fast_check.sh          # <15s fast inner loop (check + unit tests; --check-only or --clippy)
-cargo test --release -- --test-threads=1
-cargo check
+./scripts/dev_fast_check.sh          # <15s fast inner loop for tessl (check + unit tests; --check-only or --clippy)
+./scripts/fmt_check.sh               # rustfmt check across tessl, numcheck, ojas-* workspace crates, and ojas-test-support
+./scripts/ci_local.sh                # full local CI mirror (workspace build/clippy/doc/test + ojas-test-support)
+
+# Full workspace (root tessl + ojas-metal + ojas-cluster-metal + ojas-qwen35-metal)
+cargo check --workspace
+cargo test --workspace --release -- --test-threads=1
+
+# Excluded dev-support crate (runs on Linux or macOS)
+cargo clippy --manifest-path ojas-test-support/Cargo.toml --all-targets -- -D warnings
+cargo test --manifest-path ojas-test-support/Cargo.toml
+
+# Targeted per-crate ojas-* checks
+cargo check -p ojas-metal -p ojas-cluster-metal -p ojas-qwen35-metal
+cargo clippy --release --all-targets -p ojas-metal -p ojas-cluster-metal -p ojas-qwen35-metal -- -D warnings
+cargo test --release -p ojas-metal -- --test-threads=1
+cargo check --no-default-features -p ojas-metal -p ojas-cluster-metal   # non-macOS stub check
 ```
 
-- Platform requirement: macOS 26+ with Apple Silicon GPU (M-series) and Xcode 26 Metal Toolchain.
+- Platform requirement: macOS 26+ with Apple Silicon GPU (M-series) and Xcode 26 Metal Toolchain (non-macOS hosts can still run `./scripts/fmt_check.sh`, `ojas-test-support` tests, and `--no-default-features` stub checks).
 - Run GPU tests with `--test-threads=1` to prevent GPU memory and command queue contention.

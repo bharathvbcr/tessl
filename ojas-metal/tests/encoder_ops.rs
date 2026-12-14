@@ -18,15 +18,9 @@ const EPS: f32 = 1e-5;
 #[test]
 fn layer_norm_matches_cpu() {
     let (m, c) = (metal(), cpu());
-    for (i, shape) in [
-        vec![5, 16],
-        vec![2, 3, 24],
-        vec![1, 768],
-        vec![4, 1, 33],
-        vec![9],
-    ]
-    .iter()
-    .enumerate()
+    for (i, shape) in [vec![5, 16], vec![2, 3, 24], vec![1, 768], vec![4, 1, 33], vec![9]]
+        .iter()
+        .enumerate()
     {
         let dim = *shape.last().unwrap();
         let seed = 10 * i as u64;
@@ -119,10 +113,7 @@ fn linear_bias_matches_cpu() {
         let w = rand(&[out, input], seed + 1, 1.0);
         let b = rand(&[out], seed + 2, 1.0);
         let want = ok("cpu", c.linear_bias_forward(&x, &w, &b));
-        let got = ok(
-            "metal",
-            m.linear_bias_forward(&up(&m, &x), &up(&m, &w), &up(&m, &b)),
-        );
+        let got = ok("metal", m.linear_bias_forward(&up(&m, &x), &up(&m, &w), &up(&m, &b)));
         ok("sync", m.sync());
         same_tensor(&format!("{shape:?}"), &got, &want, 1e-4, 1e-4);
     }
@@ -179,15 +170,9 @@ fn scale_matches_cpu_bit_for_bit() {
 #[test]
 fn softmax_matches_cpu() {
     let (m, c) = (metal(), cpu());
-    for (i, shape) in [
-        vec![5, 16],
-        vec![2, 3, 49],
-        vec![9],
-        vec![4, 1],
-        vec![3, 1000],
-    ]
-    .iter()
-    .enumerate()
+    for (i, shape) in [vec![5, 16], vec![2, 3, 49], vec![9], vec![4, 1], vec![3, 1000]]
+        .iter()
+        .enumerate()
     {
         let x = rand(shape, 500 + i as u64, 8.0);
         let want = ok("cpu", c.softmax_forward(&x));
@@ -209,14 +194,8 @@ fn shape_errors_are_the_cpus_and_immediate() {
     assert!(shape(m.layer_norm_forward(&xm, &w3m, &w4m, EPS)));
     assert!(shape(c.layer_norm_forward(&x, &w3, &w4, EPS)));
     assert!(shape(m.channel_layer_norm_forward(&xm, &w4m, &w4m, EPS)));
-    assert!(shape(
-        m.broadcast_add_forward(&xm, &up(&m, &rand(&[2, 2], 5, 1.0)))
-    ));
-    assert!(shape(m.linear_bias_forward(
-        &xm,
-        &up(&m, &rand(&[2, 4], 6, 1.0)),
-        &bm
-    )));
+    assert!(shape(m.broadcast_add_forward(&xm, &up(&m, &rand(&[2, 2], 5, 1.0)))));
+    assert!(shape(m.linear_bias_forward(&xm, &up(&m, &rand(&[2, 4], 6, 1.0)), &bm)));
 }
 
 #[test]

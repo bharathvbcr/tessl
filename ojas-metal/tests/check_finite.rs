@@ -82,11 +82,7 @@ fn one_non_finite_value_is_found_at_every_tested_position() {
             }
         }
         let clean = up(&m, &host(&vec![0.5f32; n], &[n]));
-        assert_eq!(
-            silu_reports(&m, &clean),
-            None,
-            "length {n}, clean, reported a fault"
-        );
+        assert_eq!(silu_reports(&m, &clean), None, "length {n}, clean, reported a fault");
     }
 }
 
@@ -105,11 +101,7 @@ fn a_view_checks_only_its_own_window() {
         }
         let base = up(&m, &host(&v, &[rows * width]));
         let row = ok("row view", base.view(&[width], &[1], r * width * 4));
-        assert_eq!(
-            silu_reports(&m, &row),
-            None,
-            "row {r} saw a NaN outside its window"
-        );
+        assert_eq!(silu_reports(&m, &row), None, "row {r} saw a NaN outside its window");
         for p in [0, width / 2, width - 1] {
             let mut w = v.clone();
             w[r * width + p] = f32::NAN;

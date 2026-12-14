@@ -27,17 +27,7 @@ use ojas_cpu::CpuBackend;
 /// `1 - beta1` rounds to exactly 0.5 for `0.5 +- 2^-30`.
 fn betas() -> Vec<f64> {
     let tie = 2.0f64.powi(-30);
-    vec![
-        0.0,
-        0.001,
-        0.3,
-        0.499,
-        0.5,
-        0.5 + tie,
-        0.5 - tie,
-        0.9,
-        0.999,
-    ]
+    vec![0.0, 0.001, 0.3, 0.499, 0.5, 0.5 + tie, 0.5 - tie, 0.9, 0.999]
 }
 
 #[test]
@@ -60,10 +50,7 @@ fn the_first_moment_is_bit_equal_to_cpu_fast_for_every_beta1() {
         for step in 0..3u64 {
             let g = rand(&shape, 20 + step, 0.5);
             let dg = up(&metal, &g);
-            ok(
-                "cpu adamw",
-                cpu.adamw_step(&mut p, &g, &mut m, &mut v, step, cfg),
-            );
+            ok("cpu adamw", cpu.adamw_step(&mut p, &g, &mut m, &mut v, step, cfg));
             ok(
                 "metal adamw",
                 metal.adamw_step(&mut dp, &dg, &mut dm, &mut dv, step, cfg),

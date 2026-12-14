@@ -47,8 +47,7 @@ use std::time::Instant;
 use ojas_core::{AdamWConfig, Backend, Budget, MuonNs5Config, OjasError, Tensor};
 
 use crate::ojas_rows::{
-    block_backward, block_forward, block_setup, gen, gen_targets, param_shapes, B, D, DM, H, N, T,
-    V,
+    block_backward, block_forward, block_setup, gen, gen_targets, param_shapes, B, D, DM, H, N, T, V,
 };
 
 /// What the backends differ in.
@@ -89,8 +88,7 @@ impl<Bk: Backend + Knobs> Probe<'_, Bk> {
 
     fn dev(&self, shape: &[usize], seed: u64, e: i32) -> R<Tensor> {
         let n = shape.iter().product();
-        self.be
-            .upload(&Tensor::from_f32(&gen(n, seed, e), shape, &self.host)?)
+        self.be.upload(&Tensor::from_f32(&gen(n, seed, e), shape, &self.host)?)
     }
 
     fn zeros(&self, shape: &[usize]) -> R<Tensor> {
@@ -101,12 +99,7 @@ impl<Bk: Backend + Knobs> Probe<'_, Bk> {
     /// Run `variants` (name, one timed iteration) interleaved. An iteration
     /// is timed through its sync. A failing variant is recorded and the
     /// probe stops.
-    fn interleave<S>(
-        &mut self,
-        probe: &str,
-        state: &mut S,
-        variants: &mut [(&str, &mut Step<'_, Bk, S>)],
-    ) {
+    fn interleave<S>(&mut self, probe: &str, state: &mut S, variants: &mut [(&str, &mut Step<'_, Bk, S>)]) {
         if !self.want(probe) {
             return;
         }
@@ -405,8 +398,7 @@ fn parts<Bk: Backend + Knobs>(p: &mut Probe<'_, Bk>) -> R<()> {
         let ls = [N, V];
         let l = p.dev(&ls, 121, 2)?;
         let other = p.dev(&ls, 122, 0)?;
-        let t =
-            p.be.upload(&Tensor::from_u32(&gen_targets(N, 122), &[N], &p.host)?)?;
+        let t = p.be.upload(&Tensor::from_u32(&gen_targets(N, 122), &[N], &p.host)?)?;
         let mut st = (l, other, t);
         p.interleave(
             "parts_ce_bwd",
@@ -523,12 +515,7 @@ pub fn probe_main<Bk: Backend + Knobs>(be: &Bk, runtime: &str) -> Result<(), Str
         iters: num("PROBE_ITERS", 10)?,
         runtime: runtime.to_string(),
         filter: env("OJAS_PROBES")
-            .map(|s| {
-                s.split(',')
-                    .filter(|x| !x.is_empty())
-                    .map(str::to_string)
-                    .collect()
-            })
+            .map(|s| s.split(',').filter(|x| !x.is_empty()).map(str::to_string).collect())
             .unwrap_or_default(),
         out,
     };

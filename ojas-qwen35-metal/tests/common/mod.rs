@@ -28,12 +28,7 @@ pub fn snapshot_dir(env: &str) -> PathBuf {
         .map(|e| e.unwrap().path())
         .filter(|p| p.join("config.json").is_file())
         .collect();
-    assert_eq!(
-        dirs.len(),
-        1,
-        "expected one snapshot under {}",
-        root.display()
-    );
+    assert_eq!(dirs.len(), 1, "expected one snapshot under {}", root.display());
     dirs[0].clone()
 }
 
@@ -59,23 +54,14 @@ pub fn npy(path: &Path) -> Vec<f64> {
 
 /// The token ids of a reference directory (`ids.npy`).
 pub fn ids(dir: &Path) -> Vec<u32> {
-    npy(&dir.join("ids.npy"))
-        .iter()
-        .map(|&x| x as u32)
-        .collect()
+    npy(&dir.join("ids.npy")).iter().map(|&x| x as u32).collect()
 }
 
 /// How many reference gradients (`grad.*.npy`) `dir` holds.
 pub fn reference_files(dir: &Path) -> usize {
     std::fs::read_dir(dir)
         .unwrap()
-        .filter(|e| {
-            e.as_ref()
-                .unwrap()
-                .file_name()
-                .to_string_lossy()
-                .starts_with("grad.")
-        })
+        .filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().starts_with("grad."))
         .count()
 }
 
@@ -135,11 +121,7 @@ impl Row {
     }
 
     pub fn print(&self) {
-        let body: Vec<String> = self
-            .fields
-            .iter()
-            .map(|(k, v)| format!("\"{k}\":{v}"))
-            .collect();
+        let body: Vec<String> = self.fields.iter().map(|(k, v)| format!("\"{k}\":{v}")).collect();
         println!("ROW {{{}}}", body.join(","));
     }
 }
@@ -189,13 +171,7 @@ pub fn footprint() -> Result<Footprint, i32> {
     };
     // SAFETY: `info` is a live, writable `rusage_info_v4`-sized buffer, and
     // flavor 4 is the layout `RusageInfoV4` mirrors.
-    let status = unsafe {
-        proc_pid_rusage(
-            std::process::id() as i32,
-            RUSAGE_INFO_V4,
-            std::ptr::addr_of_mut!(info),
-        )
-    };
+    let status = unsafe { proc_pid_rusage(std::process::id() as i32, RUSAGE_INFO_V4, std::ptr::addr_of_mut!(info)) };
     if status != 0 {
         return Err(status);
     }
@@ -207,13 +183,7 @@ pub fn footprint() -> Result<Footprint, i32> {
 
 /// [`footprint`], or a refusal row from `row` if it cannot be read.
 pub fn footprint_or_refuse(row: &Row) -> Footprint {
-    footprint().unwrap_or_else(|code| {
-        refused(
-            row.clone(),
-            "footprint",
-            format!("proc_pid_rusage status {code}"),
-        )
-    })
+    footprint().unwrap_or_else(|code| refused(row.clone(), "footprint", format!("proc_pid_rusage status {code}")))
 }
 
 /// The one `.safetensors` file of a snapshot whose `weights_path` is an

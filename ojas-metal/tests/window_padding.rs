@@ -75,11 +75,7 @@ fn counted<T>(m: &MetalBackend, f: impl FnOnce() -> T) -> (T, u64, [u64; 3]) {
     (
         out,
         m.dispatches() - all,
-        [
-            after[0] - kernels[0],
-            after[1] - kernels[1],
-            after[2] - kernels[2],
-        ],
+        [after[0] - kernels[0], after[1] - kernels[1], after[2] - kernels[2]],
     )
 }
 
@@ -114,11 +110,7 @@ fn the_divides_path_dispatches_the_permute_alone_and_padding_adds_its_kernels() 
     for (h, w, axes) in [(5usize, 8usize, 1u64), (8, 5, 1), (5, 5, 2)] {
         let x = up(&m, &rand(&[1, h, w, c], 902, 1.0));
         let (windows, n, pad) = counted(&m, || ok("partition", window_partition(&m, &x, 4)));
-        assert_eq!(
-            (n, pad),
-            (base + 3 * axes, [axes, 2 * axes, 0]),
-            "partition {h}x{w}/4"
-        );
+        assert_eq!((n, pad), (base + 3 * axes, [axes, 2 * axes, 0]), "partition {h}x{w}/4");
         let (_, n, pad) = counted(&m, || ok("merge", window_merge(&m, &windows, h, w)));
         assert_eq!((n, pad), (base + 2 * axes, [0, 0, axes]), "merge {h}x{w}/4");
     }

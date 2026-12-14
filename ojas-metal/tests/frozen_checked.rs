@@ -16,10 +16,7 @@
 mod common;
 
 use common::{deferred, down, host, host_u32, ids, metal, ok, rand, up};
-use ojas_core::{
-    AdamWConfig, BackendCore, BackendFloat, BackendModule, CeChunk, CeGrads, DType, OjasError,
-    Tensor,
-};
+use ojas_core::{AdamWConfig, BackendCore, BackendFloat, BackendModule, CeChunk, CeGrads, DType, OjasError, Tensor};
 use ojas_metal::MetalBackend;
 
 fn bits(t: &Tensor) -> Vec<u32> {
@@ -113,11 +110,7 @@ fn a_frozen_bf16_table_skips_its_scan_in_the_gather_and_the_fused_head() {
     let (l_frozen, d_frozen) = counted(&m, || {
         m.linear_cross_entropy_mean(&x, &frozen, &tokens, None, chunk, head_only_input)
     });
-    assert_eq!(
-        d_live,
-        d_frozen + 1,
-        "the fused head skips the table's scan"
-    );
+    assert_eq!(d_live, d_frozen + 1, "the fused head skips the table's scan");
     ok("sync", m.sync());
     assert_eq!(bits(&l_live.loss), bits(&l_frozen.loss));
     assert_eq!(
@@ -144,10 +137,7 @@ fn every_op_that_writes_a_buffer_refuses_a_frozen_one_and_leaves_it_alone() {
     };
 
     let cfg = AdamWConfig::nanolab(1e-3, 0.0);
-    refused(
-        "adamw p",
-        m.adamw_step(&mut p, &g, &mut m1, &mut m2, 0, cfg),
-    );
+    refused("adamw p", m.adamw_step(&mut p, &g, &mut m1, &mut m2, 0, cfg));
     let mut p2 = up(&m, &rand(&shape, 5, 1.0));
     let mut frozen_moment = up(&m, &rand(&shape, 6, 0.1));
     ok("freeze moment", m.freeze_checked(&frozen_moment));
@@ -182,12 +172,7 @@ fn a_frozen_weight_that_is_not_finite_is_reported_and_scanned_again() {
     // The mark is withdrawn: the next op scans the weight and faults itself.
     let x = up(&m, &rand(&[rows, kin], 1, 1.0));
     let r = m.linear_forward(&x, &w);
-    deferred(
-        &m,
-        "forward over a non-finite frozen weight",
-        r,
-        "linear_forward",
-    );
+    deferred(&m, "forward over a non-finite frozen weight", r, "linear_forward");
 }
 
 #[test]
@@ -218,14 +203,7 @@ fn a_widened_copy_of_a_frozen_weight_is_the_callers_to_train_and_is_scanned_agai
     let before = bits(&p);
     ok(
         "a widened copy is not a frozen parameter",
-        m.adamw_step(
-            &mut p,
-            &g,
-            &mut m1,
-            &mut m2,
-            0,
-            AdamWConfig::nanolab(1e-3, 0.0),
-        ),
+        m.adamw_step(&mut p, &g, &mut m1, &mut m2, 0, AdamWConfig::nanolab(1e-3, 0.0)),
     );
     ok("sync", m.sync());
     assert_ne!(bits(&p), before, "the step moved the copy");
@@ -267,31 +245,14 @@ fn a_frozen_window_marks_only_that_window_of_a_shared_buffer() {
     let (full_live, full_frozen) = (up(&m, &host_w), up(&m, &host_w));
     let half = rows / 2;
     let head = |t: &Tensor| ok("head view", t.narrow(0, &[half, kin], &[kin, 1]));
-    let tail = |t: &Tensor| {
-        ok(
-            "tail view",
-            t.narrow(half * kin * 4, &[half, kin], &[kin, 1]),
-        )
-    };
+    let tail = |t: &Tensor| ok("tail view", t.narrow(half * kin * 4, &[half, kin], &[kin, 1]));
     ok("freeze head rows", m.freeze_checked(&head(&full_frozen)));
     ok("sync", m.sync());
     let x = up(&m, &rand(&[3, kin], 32, 1.0));
     let d = |w: &Tensor| counted(&m, || m.linear_forward(&x, w)).1;
-    assert_eq!(
-        d(&head(&full_live)),
-        d(&head(&full_frozen)) + 1,
-        "head skips"
-    );
-    assert_eq!(
-        d(&tail(&full_live)),
-        d(&tail(&full_frozen)),
-        "tail is scanned"
-    );
-    assert_eq!(
-        d(&full_live),
-        d(&full_frozen),
-        "the whole buffer is scanned"
-    );
+    assert_eq!(d(&head(&full_live)), d(&head(&full_frozen)) + 1, "head skips");
+    assert_eq!(d(&tail(&full_live)), d(&tail(&full_frozen)), "tail is scanned");
+    assert_eq!(d(&full_live), d(&full_frozen), "the whole buffer is scanned");
     ok("sync", m.sync());
 }
 
@@ -326,16 +287,9 @@ fn scale_grad_of_a_shared_frozen_grad_replaces_it_and_never_writes_the_buffer() 
     let before = bits(&p);
     let want = halved(&p);
     let keep = p.clone();
-    ok(
-        "a shared grad is replaced, not refused",
-        m.scale_grad(&mut p, 0.5),
-    );
+    ok("a shared grad is replaced, not refused", m.scale_grad(&mut p, 0.5));
     ok("sync", m.sync());
-    assert_eq!(
-        bits(&keep),
-        before,
-        "the shared frozen buffer is not written"
-    );
+    assert_eq!(bits(&keep), before, "the shared frozen buffer is not written");
     assert_eq!(bits(&p), want, "the replacement holds the products");
 }
 
@@ -347,10 +301,7 @@ fn scale_grad_of_a_widened_copy_writes_it_and_withdraws_its_mark() {
     let mut p = ok("to_f32", m.to_f32(&frozen));
     ok("sync", m.sync());
     let want = halved(&p);
-    ok(
-        "a widened copy is the caller's to scale",
-        m.scale_grad(&mut p, 0.5),
-    );
+    ok("a widened copy is the caller's to scale", m.scale_grad(&mut p, 0.5));
     ok("sync", m.sync());
     assert_eq!(bits(&p), want, "the copy was scaled in place");
     let plain = up(&m, &host(&down(&p), &shape));
@@ -383,10 +334,7 @@ fn scale_grad_overflow_is_deferred_to_the_sync_like_other_in_place_ops() {
     let m = metal();
     let mut g = up(&m, &host(&[3.0e38, 1.0], &[2]));
     ok("sync", m.sync());
-    ok(
-        "the product is checked on the device",
-        m.scale_grad(&mut g, 4.0),
-    );
+    ok("the product is checked on the device", m.scale_grad(&mut g, 4.0));
     match m.sync() {
         Err(OjasError::NonFinite { op }) => assert_eq!(op, "scale_grad"),
         other => panic!("the overflow is reported at sync: {other:?}"),

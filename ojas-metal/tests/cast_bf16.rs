@@ -41,28 +41,10 @@ fn cast_bf16_matches_the_host_round_and_a_nan_is_not_a_fault() {
     }
     let host_only = host(&[1.0], &[1]);
     let err = m.cast_bf16(&host_only).unwrap_err();
-    assert!(
-        matches!(
-            err,
-            OjasError::Placement {
-                op: "cast_bf16",
-                ..
-            }
-        ),
-        "{err:?}"
-    );
+    assert!(matches!(err, OjasError::Placement { op: "cast_bf16", .. }), "{err:?}");
     let ids = up(&m, &host_u32(&[1, 2, 3, 4], &[4]));
     let err = m.cast_bf16(&ids).unwrap_err();
-    assert!(
-        matches!(
-            err,
-            OjasError::Dtype {
-                op: "cast_bf16",
-                ..
-            }
-        ),
-        "{err:?}"
-    );
+    assert!(matches!(err, OjasError::Dtype { op: "cast_bf16", .. }), "{err:?}");
     let empty = ok("empty view", dev.view(&[0, 4], &[4, 1], 0));
     let err = m.cast_bf16(&empty).unwrap_err();
     match err {

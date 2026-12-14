@@ -32,10 +32,7 @@ fn bits(v: &[f32]) -> Vec<u32> {
 }
 
 fn fixed(run: &LoraRun) -> Vec<Vec<u32>> {
-    run.grads
-        .iter()
-        .flat_map(|(_, a, b)| [bits(a), bits(b)])
-        .collect()
+    run.grads.iter().flat_map(|(_, a, b)| [bits(a), bits(b)]).collect()
 }
 
 /// Metal's adapter gradients against the CPU tape's, over the fq8 base.
@@ -76,10 +73,7 @@ fn metal_loss_matches_torch_over_the_fq8_base() {
     );
     let want = read(&file, "a.loss")[0];
     let r = rel(run.loss, want);
-    eprintln!(
-        "{}: metal a' loss {} vs torch {want} (rel {r:.2e})",
-        fx.dir, run.loss
-    );
+    eprintln!("{}: metal a' loss {} vs torch {want} (rel {r:.2e})", fx.dir, run.loss);
     assert!(r <= LORA_LOSS_BOUND.max(2e-5), "loss rel {r:.3e}");
 }
 
@@ -91,15 +85,8 @@ fn a_bf16_fq8_base_gives_the_f32_bits_through_dx_only_on_metal() {
     let fx = FQ8;
     let (d, sites) = (fx.data(), fixture_sites(&fx.file(), true));
     let f32_base = fx.host_params();
-    let bf16_base: Qwen35Params<Tensor> = load_hf(
-        &spec(),
-        &fx.base_file(),
-        PREFIX,
-        DType::Bf16,
-        DType::F32,
-        &budget(),
-    )
-    .unwrap();
+    let bf16_base: Qwen35Params<Tensor> =
+        load_hf(&spec(), &fx.base_file(), PREFIX, DType::Bf16, DType::F32, &budget()).unwrap();
     let full = lora_step(m.clone(), &f32_base, &sites, &d, &fx.opts());
     let half = lora_step(m, &bf16_base, &sites, &d, &fx.opts());
     assert_eq!(half.loss.to_bits(), full.loss.to_bits());

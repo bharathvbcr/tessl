@@ -33,9 +33,7 @@ impl Worker {
             || wv.n != dim
             || bv.n != dim
         {
-            return Err(metal_err(format!(
-                "{OP}: buffers do not hold {rows} rows of {dim}"
-            )));
+            return Err(metal_err(format!("{OP}: buffers do not hold {rows} rows of {dim}")));
         }
         let gx = self.fresh(n)?;
         let gw = self.fresh(dim)?;
@@ -87,11 +85,7 @@ impl Worker {
         const OP: &str = "channel_layer_norm_backward";
         let [x, w, b, gy] = args;
         let (xv, wv, bv, gv) = (self.view(x)?, self.view(w)?, self.view(b)?, self.view(gy)?);
-        let (positions, channels, spatial) = (
-            g.positions as usize,
-            g.channels as usize,
-            g.spatial as usize,
-        );
+        let (positions, channels, spatial) = (g.positions as usize, g.channels as usize, g.spatial as usize);
         let n = positions
             .checked_mul(channels)
             .ok_or_else(|| metal_err(format!("{OP}: extent overflows")))?;
@@ -191,9 +185,7 @@ impl Worker {
             .checked_mul(dim as usize)
             .ok_or_else(|| metal_err(format!("{OP}: extent overflows")))?;
         if rows == 0 || dim == 0 || yv.n != n || gv.n != n {
-            return Err(metal_err(format!(
-                "{OP}: buffers do not hold {rows} rows of {dim}"
-            )));
+            return Err(metal_err(format!("{OP}: buffers do not hold {rows} rows of {dim}")));
         }
         let out = self.fresh(n)?;
         let st = self.status(OP)?;

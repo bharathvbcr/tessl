@@ -10,9 +10,7 @@ use std::sync::Arc;
 use std::thread;
 
 use common::*;
-use ojas_core::{
-    AdamWConfig, BackendCore, BackendFloat, BackendId, BackendModule, Budget, OjasError, Tensor,
-};
+use ojas_core::{AdamWConfig, BackendCore, BackendFloat, BackendId, BackendModule, Budget, OjasError, Tensor};
 use ojas_metal::MetalBackend;
 
 fn is_placement(r: Result<Tensor, OjasError>) -> bool {
@@ -38,14 +36,7 @@ fn host_tensors_are_placement_errors_not_silent_uploads() {
     let g = up(&m, &rand(&[3], 4, 1.0));
     let mut mm = up(&m, &host(&[0.0; 3], &[3]));
     let mut vv = up(&m, &host(&[0.0; 3], &[3]));
-    let r = m.adamw_step(
-        &mut hp,
-        &g,
-        &mut mm,
-        &mut vv,
-        0,
-        AdamWConfig::nanolab(1e-3, 0.0),
-    );
+    let r = m.adamw_step(&mut hp, &g, &mut mm, &mut vv, 0, AdamWConfig::nanolab(1e-3, 0.0));
     assert!(matches!(r, Err(OjasError::Placement { .. })), "{r:?}");
 }
 
@@ -92,30 +83,10 @@ fn non_finite_inputs_are_refused_by_every_op_family() {
     let nf = |r: Result<Tensor, OjasError>| matches!(r, Err(OjasError::NonFinite { .. }));
     deferred(&m, "silu", m.silu_forward(&bad), "silu_forward");
     deferred(&m, "mul", m.mul_forward(&good, &inf), "mul_forward");
-    deferred(
-        &m,
-        "add",
-        m.residual_add_forward(&inf, &good),
-        "residual_add_forward",
-    );
-    deferred(
-        &m,
-        "linear x",
-        m.linear_forward(&bad, &good),
-        "linear_forward",
-    );
-    deferred(
-        &m,
-        "linear w",
-        m.linear_forward(&good, &inf),
-        "linear_forward",
-    );
-    deferred(
-        &m,
-        "rms",
-        m.rms_norm_forward(&bad, &w1, 1e-6),
-        "rms_norm_forward",
-    );
+    deferred(&m, "add", m.residual_add_forward(&inf, &good), "residual_add_forward");
+    deferred(&m, "linear x", m.linear_forward(&bad, &good), "linear_forward");
+    deferred(&m, "linear w", m.linear_forward(&good, &inf), "linear_forward");
+    deferred(&m, "rms", m.rms_norm_forward(&bad, &w1, 1e-6), "rms_norm_forward");
     assert!(nf(m.rms_norm_forward(&good, &w1, f32::NAN)));
     assert!(m.sync().is_ok(), "a host refusal records nothing");
     let q = up(&m, &host(&[f32::NAN; 16], &[1, 1, 1, 16]));
@@ -145,14 +116,7 @@ fn non_finite_gradient_leaves_adamw_state_untouched() {
     let mut g = values(201, 6, 1.0);
     g[150] = f32::NAN;
     let dg = up(&m, &host(&g, &[67, 3]));
-    let r = m.adamw_step(
-        &mut p,
-        &dg,
-        &mut m1,
-        &mut m2,
-        0,
-        AdamWConfig::nanolab(1e-3, 0.1),
-    );
+    let r = m.adamw_step(&mut p, &dg, &mut m1, &mut m2, 0, AdamWConfig::nanolab(1e-3, 0.1));
     deferred(&m, "adamw", r, "adamw_step");
     assert_eq!(down(&p), ok("p0", p0.to_f32_vec()));
     assert!(down(&m1).iter().all(|&v| v == 0.25));
@@ -186,16 +150,8 @@ fn adamw_refusal_at_the_last_element_leaves_every_tensor_bit_identical() {
             let r = m.adamw_step(&mut p, &g, &mut m1, &mut m2, 3, cfg);
             deferred(&m, &format!("input {which} = {bad}"), r, "adamw_step");
             assert_eq!(bits(&p), before.0, "input {which} = {bad}: param written");
-            assert_eq!(
-                bits(&m1),
-                before.1,
-                "input {which} = {bad}: moment1 written"
-            );
-            assert_eq!(
-                bits(&m2),
-                before.2,
-                "input {which} = {bad}: moment2 written"
-            );
+            assert_eq!(bits(&m1), before.1, "input {which} = {bad}: moment1 written");
+            assert_eq!(bits(&m2), before.2, "input {which} = {bad}: moment2 written");
         }
     }
     // Finite inputs whose update overflows only at the last element.
@@ -218,14 +174,7 @@ fn adamw_refusal_at_the_last_element_leaves_every_tensor_bit_identical() {
     // was reported, not carried.
     ok(
         "clean step",
-        m.adamw_step(
-            &mut p,
-            &up(&m, &host(&g0, &shape)),
-            &mut m1,
-            &mut m2,
-            0,
-            cfg,
-        ),
+        m.adamw_step(&mut p, &up(&m, &host(&g0, &shape)), &mut m1, &mut m2, 0, cfg),
     );
     ok("sync after the clean step", m.sync());
 }
@@ -272,11 +221,7 @@ fn muon_refusal_at_the_last_element_leaves_both_tensors_bit_identical() {
             let r = m.muon_ns5_step(&mut p, &g, &mut mo, cfg);
             deferred(&m, &format!("input {which} = {bad}"), r, "muon_ns5_step");
             assert_eq!(bits(&p), before.0, "input {which} = {bad}: param written");
-            assert_eq!(
-                bits(&mo),
-                before.1,
-                "input {which} = {bad}: momentum written"
-            );
+            assert_eq!(bits(&mo), before.1, "input {which} = {bad}: momentum written");
         }
     }
 }
@@ -290,12 +235,7 @@ fn non_finite_gradient_leaves_muon_state_untouched() {
     let mut g = values(40, 8, 1.0);
     g[3] = f32::INFINITY;
     let dg = up(&m, &host(&g, &[8, 5]));
-    let r = m.muon_ns5_step(
-        &mut p,
-        &dg,
-        &mut mo,
-        ojas_core::MuonNs5Config::nanolab_default(),
-    );
+    let r = m.muon_ns5_step(&mut p, &dg, &mut mo, ojas_core::MuonNs5Config::nanolab_default());
     deferred(&m, "muon", r, "muon_ns5_step");
     assert_eq!(down(&p), ok("p0", p0.to_f32_vec()));
     assert!(down(&mo).iter().all(|&v| v == 0.125));
@@ -304,10 +244,7 @@ fn non_finite_gradient_leaves_muon_state_untouched() {
 #[test]
 fn non_finite_gradient_is_not_clipped() {
     let m = metal();
-    let mut grads = vec![
-        up(&m, &host(&[3.0, 4.0], &[2])),
-        up(&m, &host(&[f32::NAN, 1.0], &[2])),
-    ];
+    let mut grads = vec![up(&m, &host(&[3.0, 4.0], &[2])), up(&m, &host(&[f32::NAN, 1.0], &[2]))];
     let r = m.clip_grad_norm(&mut grads, 0.1);
     assert!(matches!(r, Err(OjasError::NonFinite { .. })), "{r:?}");
     assert_eq!(down(&grads[0]), vec![3.0, 4.0]);
@@ -322,14 +259,7 @@ fn shared_parameter_storage_is_refused_before_any_in_place_write() {
     let mut m1 = up(&m, &host(&[0.0; 4], &[4]));
     let mut m2 = up(&m, &host(&[0.0; 4], &[4]));
     let before = down(&alias);
-    let r = m.adamw_step(
-        &mut p,
-        &g,
-        &mut m1,
-        &mut m2,
-        0,
-        AdamWConfig::nanolab(1e-2, 0.0),
-    );
+    let r = m.adamw_step(&mut p, &g, &mut m1, &mut m2, 0, AdamWConfig::nanolab(1e-2, 0.0));
     assert!(matches!(r, Err(OjasError::Shape { .. })), "{r:?}");
     assert_eq!(down(&alias), before);
 }
@@ -373,10 +303,7 @@ fn head_dim_above_64_is_refused_not_truncated() {
         "{r:?}"
     );
     let r = m.causal_sdpa_backward_recompute(&q, &q, &q, &q, None);
-    assert!(
-        matches!(r, Err(OjasError::UnsupportedHeadDim { .. })),
-        "{r:?}"
-    );
+    assert!(matches!(r, Err(OjasError::UnsupportedHeadDim { .. })), "{r:?}");
 }
 
 #[test]
@@ -385,11 +312,7 @@ fn shape_errors_match_the_cpu_classification() {
     let x = rand(&[3, 4], 1, 1.0);
     let w = rand(&[5, 6], 2, 1.0);
     let odd = rand(&[3, 5], 3, 1.0);
-    type Case<'a> = (
-        &'a str,
-        Result<Tensor, OjasError>,
-        Result<Tensor, OjasError>,
-    );
+    type Case<'a> = (&'a str, Result<Tensor, OjasError>, Result<Tensor, OjasError>);
     let cases: [Case; 3] = [
         (
             "linear in-features",
@@ -509,20 +432,14 @@ fn over_budget_outputs_are_capacity_exceeded_before_device_allocation() {
         "{r:?}"
     );
     let r = small.linear_backward(&xs, &xs, &xs);
-    assert!(
-        matches!(r, Err(OjasError::CapacityExceeded { .. })),
-        "{r:?}"
-    );
+    assert!(matches!(r, Err(OjasError::CapacityExceeded { .. })), "{r:?}");
     // The refusals did not leak budget, and a buffer's drop returns it.
     assert_eq!(ok("live", small.budget().live_bytes()), 64 * 64 * 4);
     drop(xs);
     assert_eq!(ok("live", small.budget().live_bytes()), 0);
     // An upload larger than the cap is refused before the device sees it.
     let r = small.upload(&rand(&[1, 1 << 13], 3, 1.0));
-    assert!(
-        matches!(r, Err(OjasError::CapacityExceeded { .. })),
-        "{r:?}"
-    );
+    assert!(matches!(r, Err(OjasError::CapacityExceeded { .. })), "{r:?}");
     // Optimizer scratch counts too: Muon's p, momentum and g fit (12 KiB) but
     // its Newton-Schulz scratch does not, so nothing moves.
     let mut p = up(&small, &rand(&[32, 32], 4, 1.0));
@@ -541,10 +458,7 @@ fn over_budget_outputs_are_capacity_exceeded_before_device_allocation() {
             ns5: ojas_core::Ns5Precision::F32,
         },
     );
-    assert!(
-        matches!(r, Err(OjasError::CapacityExceeded { .. })),
-        "{r:?}"
-    );
+    assert!(matches!(r, Err(OjasError::CapacityExceeded { .. })), "{r:?}");
     assert_eq!(down(&p), before);
     // AdamW updates in place with no scratch, so the same tensors step
     // inside the budget and charge nothing beyond them.
@@ -552,14 +466,7 @@ fn over_budget_outputs_are_capacity_exceeded_before_device_allocation() {
     let live = ok("live", small.budget().live_bytes());
     ok(
         "adamw in budget",
-        small.adamw_step(
-            &mut p,
-            &g,
-            &mut mo,
-            &mut m2,
-            0,
-            AdamWConfig::nanolab(1e-3, 0.0),
-        ),
+        small.adamw_step(&mut p, &g, &mut mo, &mut m2, 0, AdamWConfig::nanolab(1e-3, 0.0)),
     );
     assert_eq!(ok("live", small.budget().live_bytes()), live);
     assert_ne!(down(&p), before);

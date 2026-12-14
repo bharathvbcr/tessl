@@ -20,6 +20,7 @@ const CONTROLLED: &[&str] = &[
     "BENCH_ITERS",
     "BENCH_WARMUP",
     "BENCH_SHAPES",
+    "BENCH_BACKEND_SUFFIX",
     "BENCH_PARITY_SEEDS",
     "BENCH_PARITY_SHAPE",
     "BENCH_PARITY_DIST",
@@ -188,4 +189,20 @@ fn a_refused_dump_leaves_no_manifest() {
     assert!(!out.status.success());
     let left: Vec<_> = std::fs::read_dir(&tmp).unwrap().collect();
     assert!(left.is_empty(), "a refused dump wrote {left:?}");
+}
+
+#[test]
+fn malformed_backend_suffix_is_refused_before_the_gpu() {
+    refused(
+        "BENCH_BACKEND_SUFFIX with colon",
+        &[],
+        &[("BENCH_BACKEND_SUFFIX", "bad:suffix")],
+        "BENCH_BACKEND_SUFFIX",
+    );
+    refused(
+        "BENCH_BACKEND_SUFFIX with whitespace",
+        &[],
+        &[("BENCH_BACKEND_SUFFIX", "bad suffix")],
+        "BENCH_BACKEND_SUFFIX",
+    );
 }

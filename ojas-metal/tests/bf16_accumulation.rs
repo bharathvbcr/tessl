@@ -7,9 +7,8 @@ mod common;
 
 use common::{down, host, host_u32, metal, ok, rand, up, values};
 use ojas_core::{
-    bf16_to_f32, f32_to_bf16, AttentionOpts, Autocast, AutocastMode, BackendCore, BackendFloat,
-    BackendModule, Budget, CeChunk, CeGrads, Conv2dParams, ConvTranspose2dParams, MuonNs5Config,
-    Ns5Precision, OjasError, Tensor,
+    bf16_to_f32, f32_to_bf16, AttentionOpts, Autocast, AutocastMode, BackendCore, BackendFloat, BackendModule, Budget,
+    CeChunk, CeGrads, Conv2dParams, ConvTranspose2dParams, MuonNs5Config, Ns5Precision, OjasError, Tensor,
 };
 
 fn r(x: f32) -> f32 {
@@ -35,8 +34,7 @@ fn refused<T>(what: &str, r: Result<T, OjasError>, op: &str) {
         Err(OjasError::Unsupported { op: got, detail }) => {
             assert_eq!(got, op, "{what}: refused under another op name");
             assert!(
-                detail.contains("bf16 accumulation")
-                    && detail.contains("set_bf16_accumulation(false)"),
+                detail.contains("bf16 accumulation") && detail.contains("set_bf16_accumulation(false)"),
                 "{what}: detail does not name the cause and the fix: {detail}"
             );
         }
@@ -221,10 +219,7 @@ fn linear_forward_and_backward_accumulate_in_bf16() {
     let wt = up(&m, &host(&wd, &[3, 8]));
     let got_u = ok("linear unaligned", m.linear_forward(&x_unaligned, &wt));
     ok("sync u", m.sync());
-    assert_eq!(
-        bits(&got_u),
-        f32_bits(&host_gemm_nt_bf16(&xd, &wd, 4, 8, 3))
-    );
+    assert_eq!(bits(&got_u), f32_bits(&host_gemm_nt_bf16(&xd, &wd, 4, 8, 3)));
 
     m.set_bf16_accumulation(false);
 }
@@ -241,27 +236,18 @@ fn conv2d_im2col_pointwise_depthwise_and_transpose_accumulate_in_bf16() {
     let w_pw = up(&m, &host(&ones, &[1, c, 1, 1]));
     let b_pw = up(&m, &host(&[r(0.002)], &[1]));
     let p_pw = Conv2dParams::new();
-    let y_pw_f32 = down(&ok(
-        "pw f32",
-        m.conv2d_forward(&x_pw, &w_pw, Some(&b_pw), p_pw),
-    ))[0];
+    let y_pw_f32 = down(&ok("pw f32", m.conv2d_forward(&x_pw, &w_pw, Some(&b_pw), p_pw)))[0];
     assert!(y_pw_f32 > 1.05);
 
     m.set_bf16_accumulation(true);
-    let y_pw_bf16 = down(&ok(
-        "pw bf16",
-        m.conv2d_forward(&x_pw, &w_pw, Some(&b_pw), p_pw),
-    ))[0];
+    let y_pw_bf16 = down(&ok("pw bf16", m.conv2d_forward(&x_pw, &w_pw, Some(&b_pw), p_pw)))[0];
     assert_eq!(y_pw_bf16.to_bits(), 1.0f32.to_bits());
 
     // 3x3 im2col conv2d: [1, 4, 3, 3] * [1, 4, 3, 3] (k = 36)
     let k36 = 36usize;
     let x_im = up(&m, &host(&absorbing_row(k36), &[1, 4, 3, 3]));
     let w_im = up(&m, &host(&vec![1.0f32; k36], &[1, 4, 3, 3]));
-    let y_im_bf16 = down(&ok(
-        "im2col bf16",
-        m.conv2d_forward(&x_im, &w_im, Some(&b_pw), p_pw),
-    ))[0];
+    let y_im_bf16 = down(&ok("im2col bf16", m.conv2d_forward(&x_im, &w_im, Some(&b_pw), p_pw)))[0];
     assert_eq!(y_im_bf16.to_bits(), 1.0f32.to_bits());
 
     // Depthwise conv2d: [1, 2, 4, 4] * [2, 1, 4, 4] (kh*kw = 16, groups = 2)
@@ -274,10 +260,7 @@ fn conv2d_im2col_pointwise_depthwise_and_transpose_accumulate_in_bf16() {
         groups: 2,
         ..Conv2dParams::new()
     };
-    let y_dw = down(&ok(
-        "dw bf16",
-        m.conv2d_forward(&x_dw, &w_dw, Some(&b_dw), p_dw),
-    ));
+    let y_dw = down(&ok("dw bf16", m.conv2d_forward(&x_dw, &w_dw, Some(&b_dw), p_dw)));
     assert_eq!(y_dw, vec![1.0f32, 1.0f32]);
 
     // Depthwise conv2d backward: sum over spatial positions in bf16.
@@ -298,30 +281,15 @@ fn conv2d_im2col_pointwise_depthwise_and_transpose_accumulate_in_bf16() {
     let w_split = up(&m, &host(&[1.0f32], &[1, 1, 1, 1]));
     let g_s = ok(
         "conv2d bwd split bf16",
-        m.conv2d_backward(
-            &x_split,
-            &w_split,
-            Some(&b_pw),
-            &gy_split,
-            Conv2dParams::new(),
-        ),
+        m.conv2d_backward(&x_split, &w_split, Some(&b_pw), &gy_split, Conv2dParams::new()),
     );
     m.set_bf16_accumulation(false);
     let g_sf = ok(
         "conv2d bwd split f32",
-        m.conv2d_backward(
-            &x_split,
-            &w_split,
-            Some(&b_pw),
-            &gy_split,
-            Conv2dParams::new(),
-        ),
+        m.conv2d_backward(&x_split, &w_split, Some(&b_pw), &gy_split, Conv2dParams::new()),
     );
     assert_ne!(bits(&g_s.weight), bits(&g_sf.weight));
-    assert_ne!(
-        bits(g_s.bias.as_ref().unwrap()),
-        bits(g_sf.bias.as_ref().unwrap())
-    );
+    assert_ne!(bits(g_s.bias.as_ref().unwrap()), bits(g_sf.bias.as_ref().unwrap()));
 
     // ConvTranspose2d forward & backward in bf16 accumulation.
     m.set_bf16_accumulation(true);
@@ -404,10 +372,7 @@ fn causal_sdpa_and_general_attention_accumulate_in_bf16() {
 
             m.set_bf16_accumulation(true);
             let ay_only = ok("attn fwd only bf16", m.attention_forward(&q, &k, &v, opts));
-            let (ay_bf16, alse_bf16) = ok(
-                "attn fwd bf16",
-                m.attention_forward_saving(&q, &k, &v, opts),
-            );
+            let (ay_bf16, alse_bf16) = ok("attn fwd bf16", m.attention_forward_saving(&q, &k, &v, opts));
             refused(
                 "attn bwd bf16",
                 m.attention_backward(&q, &k, &v, &ay_bf16, &alse_bf16, &gy, opts, false),
@@ -415,11 +380,7 @@ fn causal_sdpa_and_general_attention_accumulate_in_bf16() {
             );
             ok("sync attn", m.sync());
             assert_eq!(bits(&ay_only), bits(&ay_bf16), "d={d} opts={opts:?}");
-            assert_ne!(
-                bits(&ay_bf16),
-                bits(&ay_f32),
-                "attn fwd d={d} opts={opts:?}"
-            );
+            assert_ne!(bits(&ay_bf16), bits(&ay_f32), "attn fwd d={d} opts={opts:?}");
         }
     }
 
@@ -440,16 +401,10 @@ fn causal_sdpa_and_general_attention_accumulate_in_bf16() {
     };
 
     m.set_bf16_accumulation(false);
-    let (y_f32, _) = ok(
-        "scalar attn f32",
-        m.attention_forward_saving(&q, &k, &v, opts),
-    );
+    let (y_f32, _) = ok("scalar attn f32", m.attention_forward_saving(&q, &k, &v, opts));
 
     m.set_bf16_accumulation(true);
-    let (y_bf16, lse_bf16) = ok(
-        "scalar attn bf16",
-        m.attention_forward_saving(&q, &k, &v, opts),
-    );
+    let (y_bf16, lse_bf16) = ok("scalar attn bf16", m.attention_forward_saving(&q, &k, &v, opts));
     refused(
         "scalar attn bwd bf16",
         m.attention_backward(&q, &k, &v, &y_bf16, &lse_bf16, &gy, opts, true),
@@ -462,20 +417,14 @@ fn causal_sdpa_and_general_attention_accumulate_in_bf16() {
     let (b32, h32, tq32, tk32, d32) = (1usize, 2usize, 4usize, 64usize, 32usize);
     let q32 = up(
         &m,
-        &host(
-            &absorbing_row(d32).repeat(b32 * h32 * tq32),
-            &[b32, h32, tq32, d32],
-        ),
+        &host(&absorbing_row(d32).repeat(b32 * h32 * tq32), &[b32, h32, tq32, d32]),
     );
     let k32 = up(&m, &rand(&[b32, h32, tk32, d32], 511, 1.0));
     let v32 = up(&m, &rand(&[b32, h32, tk32, d32], 512, 1.0));
     let opts32 = AttentionOpts::default();
 
     m.set_bf16_accumulation(false);
-    let (yf_f32, _) = ok(
-        "flash f32",
-        m.attention_forward_saving_flash(&q32, &k32, &v32, opts32),
-    );
+    let (yf_f32, _) = ok("flash f32", m.attention_forward_saving_flash(&q32, &k32, &v32, opts32));
     let (ys_f32, _) = ok(
         "splitk f32",
         m.attention_forward_saving_splitk(&q32, &k32, &v32, opts32),
@@ -484,16 +433,10 @@ fn causal_sdpa_and_general_attention_accumulate_in_bf16() {
         "scalar32 f32",
         m.attention_forward_saving_scalar(&q32, &k32, &v32, opts32),
     );
-    let yp_f32 = ok(
-        "padq f32",
-        m.attention_forward_padq(&q32, &k32, &v32, opts32),
-    );
+    let yp_f32 = ok("padq f32", m.attention_forward_padq(&q32, &k32, &v32, opts32));
 
     m.set_bf16_accumulation(true);
-    let (yf_bf16, _) = ok(
-        "flash bf16",
-        m.attention_forward_saving_flash(&q32, &k32, &v32, opts32),
-    );
+    let (yf_bf16, _) = ok("flash bf16", m.attention_forward_saving_flash(&q32, &k32, &v32, opts32));
     let (ys_bf16, _) = ok(
         "splitk bf16",
         m.attention_forward_saving_splitk(&q32, &k32, &v32, opts32),
@@ -502,10 +445,7 @@ fn causal_sdpa_and_general_attention_accumulate_in_bf16() {
         "scalar32 bf16",
         m.attention_forward_saving_scalar(&q32, &k32, &v32, opts32),
     );
-    let yp_bf16 = ok(
-        "padq bf16",
-        m.attention_forward_padq(&q32, &k32, &v32, opts32),
-    );
+    let yp_bf16 = ok("padq bf16", m.attention_forward_padq(&q32, &k32, &v32, opts32));
     ok("sync 32 routes", m.sync());
     assert_ne!(bits(&yf_bf16), bits(&yf_f32));
     assert_ne!(bits(&ys_bf16), bits(&ys_f32));
@@ -522,23 +462,14 @@ fn cached_attention_and_per_head_gate_accumulate_in_bf16() {
     // Cached attention: single split (kv_len=8) and multi-split (kv_len=128).
     for &kv_len in &[8usize, 128usize] {
         let (b, tq, h, kvh, d, cap) = (1usize, 1usize, 2usize, 1usize, 32usize, 128usize);
-        let q = up(
-            &m,
-            &host(&absorbing_row(d).repeat(b * tq * h), &[b, tq, h, d]),
-        );
+        let q = up(&m, &host(&absorbing_row(d).repeat(b * tq * h), &[b, tq, h, d]));
         let k = up(&m, &rand(&[b, cap, kvh, d], 600 + kv_len as u64, 1.0));
         let v = up(&m, &rand(&[b, cap, kvh, d], 610 + kv_len as u64, 1.0));
 
         m.set_bf16_accumulation(false);
-        let y_f32 = ok(
-            "cached_attn f32",
-            m.cached_attention_forward(&q, &k, &v, kv_len, None),
-        );
+        let y_f32 = ok("cached_attn f32", m.cached_attention_forward(&q, &k, &v, kv_len, None));
         m.set_bf16_accumulation(true);
-        let y_bf16 = ok(
-            "cached_attn bf16",
-            m.cached_attention_forward(&q, &k, &v, kv_len, None),
-        );
+        let y_bf16 = ok("cached_attn bf16", m.cached_attention_forward(&q, &k, &v, kv_len, None));
         ok("sync cached_attn", m.sync());
         assert_ne!(bits(&y_bf16), bits(&y_f32), "cached_attn kv_len={kv_len}");
     }
@@ -608,10 +539,7 @@ fn reductions_embedding_accumulate_grad_linear_ce_and_muon_accumulate_in_bf16() 
     let ids = up(&m, &host_u32(&vec![0u32; k], &[1, k]));
     let w_emb = up(&m, &host(&[0.0f32, 0.0f32], &[2, 1]));
     let gy_emb = up(&m, &host(&absorbing_row(k), &[1, k, 1]));
-    let gw_emb = down(&ok(
-        "emb bwd bf16",
-        m.embedding_backward(&w_emb, &ids, &gy_emb),
-    ));
+    let gw_emb = down(&ok("emb bwd bf16", m.embedding_backward(&w_emb, &ids, &gy_emb)));
     assert_eq!(gw_emb, vec![1.0f32, 0.0f32]);
 
     // 2. broadcast_add_backward & broadcast_mul_backward (1 split and multi-split).
@@ -619,23 +547,14 @@ fn reductions_embedding_accumulate_grad_linear_ce_and_muon_accumulate_in_bf16() 
         let x_b = up(&m, &host(&vec![1.0f32; rows], &[rows, 1]));
         let y_b = up(&m, &host(&[1.0f32], &[1, 1]));
         let gy_b = up(&m, &host(&absorbing_row(rows), &[rows, 1]));
-        let (_gx_a, gy_a) = ok(
-            "bcast_add_bwd bf16",
-            m.broadcast_add_backward(&x_b, &y_b, &gy_b),
-        );
-        let (_gx_m, gy_m) = ok(
-            "bcast_mul_bwd bf16",
-            m.broadcast_mul_backward(&x_b, &y_b, &gy_b),
-        );
+        let (_gx_a, gy_a) = ok("bcast_add_bwd bf16", m.broadcast_add_backward(&x_b, &y_b, &gy_b));
+        let (_gx_m, gy_m) = ok("bcast_mul_bwd bf16", m.broadcast_mul_backward(&x_b, &y_b, &gy_b));
         if rows == 32 {
             assert_eq!(down(&gy_a), vec![1.0f32]);
             assert_eq!(down(&gy_m), vec![1.0f32]);
         } else {
             m.set_bf16_accumulation(false);
-            let (_, gy_af) = ok(
-                "bcast_add_bwd f32",
-                m.broadcast_add_backward(&x_b, &y_b, &gy_b),
-            );
+            let (_, gy_af) = ok("bcast_add_bwd f32", m.broadcast_add_backward(&x_b, &y_b, &gy_b));
             m.set_bf16_accumulation(true);
             assert_ne!(bits(&gy_a), bits(&gy_af));
         }
@@ -684,14 +603,8 @@ fn reductions_embedding_accumulate_grad_linear_ce_and_muon_accumulate_in_bf16() 
         bits(lce_f32.grad_weight.as_ref().unwrap())
     );
     assert_eq!(bits(&lce_bf16.loss), bits(&lce_h.loss));
-    assert_eq!(
-        bits(&lce_bf16.grad_input.unwrap()),
-        bits(&lce_h.grad_input.unwrap())
-    );
-    assert_eq!(
-        bits(&lce_bf16.grad_weight.unwrap()),
-        bits(&lce_h.grad_weight.unwrap())
-    );
+    assert_eq!(bits(&lce_bf16.grad_input.unwrap()), bits(&lce_h.grad_input.unwrap()));
+    assert_eq!(bits(&lce_bf16.grad_weight.unwrap()), bits(&lce_h.grad_weight.unwrap()));
 
     // 5. muon_ns5_step: Newton-Schulz GEMMs accumulate in bf16 when enabled.
     for prec in [Ns5Precision::F32, Ns5Precision::Bf16] {
@@ -721,15 +634,7 @@ fn reductions_embedding_accumulate_grad_linear_ce_and_muon_accumulate_in_bf16() 
     let good = up(&m, &host(&[1.0, 2.0, 3.0, 4.0], &[2, 2]));
     let _ = ok("enqueue bad linear", m.linear_forward(&bad, &good));
     let err = m.sync().unwrap_err();
-    assert!(
-        matches!(
-            err,
-            OjasError::NonFinite {
-                op: "linear_forward"
-            }
-        ),
-        "{err:?}"
-    );
+    assert!(matches!(err, OjasError::NonFinite { op: "linear_forward" }), "{err:?}");
 
     let tight = m.with_budget(Budget::new(8));
     let err = tight.linear_forward(&good, &good).unwrap_err();
@@ -775,15 +680,9 @@ fn pool_norm_gdn_and_vres_backward_accumulate_in_bf16() {
     gy_rms_v[12] = s;
     let gy_rms = up(&m, &host(&gy_rms_v, &[4, 4]));
     m.set_bf16_accumulation(false);
-    let (_, gw_rms_f32) = ok(
-        "rms_bwd f32",
-        m.rms_norm_backward(&x_rms, &w_rms, &gy_rms, 0.0),
-    );
+    let (_, gw_rms_f32) = ok("rms_bwd f32", m.rms_norm_backward(&x_rms, &w_rms, &gy_rms, 0.0));
     m.set_bf16_accumulation(true);
-    let (_, gw_rms_bf16) = ok(
-        "rms_bwd bf16",
-        m.rms_norm_backward(&x_rms, &w_rms, &gy_rms, 0.0),
-    );
+    let (_, gw_rms_bf16) = ok("rms_bwd bf16", m.rms_norm_backward(&x_rms, &w_rms, &gy_rms, 0.0));
     assert_eq!(down(&gw_rms_bf16)[0].to_bits(), 1.0f32.to_bits());
     assert!(down(&gw_rms_f32)[0] > 1.005);
 
@@ -808,15 +707,9 @@ fn pool_norm_gdn_and_vres_backward_accumulate_in_bf16() {
     let b_ln = up(&m, &host(&[0.0; 4], &[4]));
     let gy_ln = up(&m, &host(&gy_ln_v, &[rows_ln, 4]));
     m.set_bf16_accumulation(false);
-    let ln_f32 = ok(
-        "ln_bwd f32",
-        m.layer_norm_backward(&x_ln, &w_ln, &b_ln, &gy_ln, 0.0),
-    );
+    let ln_f32 = ok("ln_bwd f32", m.layer_norm_backward(&x_ln, &w_ln, &b_ln, &gy_ln, 0.0));
     m.set_bf16_accumulation(true);
-    let ln_bf16 = ok(
-        "ln_bwd bf16",
-        m.layer_norm_backward(&x_ln, &w_ln, &b_ln, &gy_ln, 0.0),
-    );
+    let ln_bf16 = ok("ln_bwd bf16", m.layer_norm_backward(&x_ln, &w_ln, &b_ln, &gy_ln, 0.0));
     assert_eq!(down(&ln_bf16.weight)[0].to_bits(), 1.0f32.to_bits());
     assert_eq!(down(&ln_bf16.bias)[0].to_bits(), 1.0f32.to_bits());
     assert!(down(&ln_f32.weight)[0] > 1.018);
@@ -975,14 +868,10 @@ fn attention_backward_is_refused_under_bf16_accumulation() {
         scale: opts.scale,
         ..Default::default()
     };
-    let (by, blse) = ok(
-        "attn fwd bias f32",
-        m.attention_forward_saving(&q, &k, &v, bias_opts),
-    );
+    let (by, blse) = ok("attn fwd bias f32", m.attention_forward_saving(&q, &k, &v, bias_opts));
     let malformed_f32 = format!(
         "{:?}",
-        m.causal_sdpa_backward(&q, &k, &v, &y, &lse, &bad_gy, None)
-            .err()
+        m.causal_sdpa_backward(&q, &k, &v, &y, &lse, &bad_gy, None).err()
     );
 
     m.set_bf16_accumulation(true);
@@ -1064,17 +953,10 @@ fn attention_backward_recompute_refuses_before_any_dispatch() {
         "causal_sdpa_backward",
     );
     ok("sync after", m.sync());
-    assert_eq!(
-        m.dispatches(),
-        before,
-        "a kernel was dispatched before the refusal"
-    );
+    assert_eq!(m.dispatches(), before, "a kernel was dispatched before the refusal");
 
     m.set_bf16_accumulation(false);
-    ok(
-        "recompute f32",
-        m.causal_sdpa_backward_recompute(&q, &k, &v, &gy, None),
-    );
+    ok("recompute f32", m.causal_sdpa_backward_recompute(&q, &k, &v, &gy, None));
     ok("sync", m.sync());
 }
 
@@ -1123,23 +1005,11 @@ fn softmax_and_cross_entropy_online_reductions_accumulate_in_bf16() {
     // In f32 accumulation, denom ~ 1.121 -> loss = log(1.121) > 0.11, dlogits[0] = p[0] - 1 < -0.10.
     let targets = up(&m, &host_u32(&[0], &[1]));
     m.set_bf16_accumulation(false);
-    let ce_f32 = ok(
-        "ce f32",
-        m.cross_entropy_mean_forward(&logits, &targets, None),
-    );
-    let ceb_f32 = ok(
-        "ce_bwd f32",
-        m.cross_entropy_mean_backward(&logits, &targets, None),
-    );
+    let ce_f32 = ok("ce f32", m.cross_entropy_mean_forward(&logits, &targets, None));
+    let ceb_f32 = ok("ce_bwd f32", m.cross_entropy_mean_backward(&logits, &targets, None));
     m.set_bf16_accumulation(true);
-    let ce_bf16 = ok(
-        "ce bf16",
-        m.cross_entropy_mean_forward(&logits, &targets, None),
-    );
-    let ceb_bf16 = ok(
-        "ce_bwd bf16",
-        m.cross_entropy_mean_backward(&logits, &targets, None),
-    );
+    let ce_bf16 = ok("ce bf16", m.cross_entropy_mean_forward(&logits, &targets, None));
+    let ceb_bf16 = ok("ce_bwd bf16", m.cross_entropy_mean_backward(&logits, &targets, None));
     assert_eq!(down(&ce_bf16)[0].to_bits(), 0.0f32.to_bits());
     assert!(down(&ce_f32)[0] > 0.10);
     assert_eq!(down(&ceb_bf16)[0].to_bits(), 0.0f32.to_bits());
@@ -1201,15 +1071,9 @@ fn norms_forward_and_row_backward_accumulate_in_bf16() {
     gy_rms_v[0] = 1.0;
     let gy_rms = up(&m, &host(&gy_rms_v, &[1, cols]));
     m.set_bf16_accumulation(false);
-    let rmsb_f32 = ok(
-        "rms_bwd f32",
-        m.rms_norm_backward(&x_rms, &w_ones, &gy_rms, 0.0),
-    );
+    let rmsb_f32 = ok("rms_bwd f32", m.rms_norm_backward(&x_rms, &w_ones, &gy_rms, 0.0));
     m.set_bf16_accumulation(true);
-    let rmsb_bf16 = ok(
-        "rms_bwd bf16",
-        m.rms_norm_backward(&x_rms, &w_ones, &gy_rms, 0.0),
-    );
+    let rmsb_bf16 = ok("rms_bwd bf16", m.rms_norm_backward(&x_rms, &w_ones, &gy_rms, 0.0));
     // In bf16: mean_sq = 1.0, rstd = 1.0, dot = 8.0, c = 8.0 / 64 = 0.125,
     // dx[0] = 1.0 * (1.0 - 8.0 * 0.125) = 0.0.
     assert_eq!(down(&rmsb_bf16.0)[0].to_bits(), 0.0f32.to_bits());
@@ -1221,19 +1085,13 @@ fn norms_forward_and_row_backward_accumulate_in_bf16() {
     let x_ln = up(&m, &host(&x_ln_v, &[1, cols]));
     let b_zeros = up(&m, &host(&vec![0.0f32; cols], &[cols]));
     m.set_bf16_accumulation(false);
-    let ln_f32 = ok(
-        "ln f32",
-        m.layer_norm_forward(&x_ln, &w_ones, &b_zeros, 1e-5),
-    );
+    let ln_f32 = ok("ln f32", m.layer_norm_forward(&x_ln, &w_ones, &b_zeros, 1e-5));
     let lnb_f32 = ok(
         "ln_bwd f32",
         m.layer_norm_backward(&x_ln, &w_ones, &b_zeros, &gy_rms, 1e-5),
     );
     m.set_bf16_accumulation(true);
-    let ln_bf16 = ok(
-        "ln bf16",
-        m.layer_norm_forward(&x_ln, &w_ones, &b_zeros, 1e-5),
-    );
+    let ln_bf16 = ok("ln bf16", m.layer_norm_forward(&x_ln, &w_ones, &b_zeros, 1e-5));
     let lnb_bf16 = ok(
         "ln_bwd bf16",
         m.layer_norm_backward(&x_ln, &w_ones, &b_zeros, &gy_rms, 1e-5),
@@ -1245,10 +1103,7 @@ fn norms_forward_and_row_backward_accumulate_in_bf16() {
     let x_cln = up(&m, &host(&x_ln_v, &[1, cols, 1]));
     let gy_cln = up(&m, &host(&gy_rms_v, &[1, cols, 1]));
     m.set_bf16_accumulation(false);
-    let cln_f32 = ok(
-        "cln f32",
-        m.channel_layer_norm_forward(&x_cln, &w_ones, &b_zeros, 1e-5),
-    );
+    let cln_f32 = ok("cln f32", m.channel_layer_norm_forward(&x_cln, &w_ones, &b_zeros, 1e-5));
     let clnb_f32 = ok(
         "cln_bwd f32",
         m.channel_layer_norm_backward(&x_cln, &w_ones, &b_zeros, &gy_cln, 1e-5),
@@ -1272,10 +1127,7 @@ fn norms_forward_and_row_backward_accumulate_in_bf16() {
     m.set_bf16_accumulation(false);
     let gn_f32 = ok("gn f32", m.group_norm_forward(&x_gn, &w_gn, &b_gn, 1, 1e-5));
     m.set_bf16_accumulation(true);
-    let gn_bf16 = ok(
-        "gn bf16",
-        m.group_norm_forward(&x_gn, &w_gn, &b_gn, 1, 1e-5),
-    );
+    let gn_bf16 = ok("gn bf16", m.group_norm_forward(&x_gn, &w_gn, &b_gn, 1, 1e-5));
     assert_ne!(bits(&gn_bf16), bits(&gn_f32));
 
     // 6. gated_rms_norm_forward & gated_rms_norm_backward: per-head sum_sq and dw sum over rows accumulate in bf16.
@@ -1291,19 +1143,13 @@ fn norms_forward_and_row_backward_accumulate_in_bf16() {
     let z_grms = up(&m, &host(&vec![2.0f32; 8 * cols], &[8, cols]));
     let gy_grms = up(&m, &host(&gy_grms_v, &[8, cols]));
     m.set_bf16_accumulation(false);
-    let grms_f32 = ok(
-        "grms f32",
-        m.gated_rms_norm_forward(&x_grms, &z_grms, &w_ones, 1e-6),
-    );
+    let grms_f32 = ok("grms f32", m.gated_rms_norm_forward(&x_grms, &z_grms, &w_ones, 1e-6));
     let grmsb_f32 = ok(
         "grms_bwd f32",
         m.gated_rms_norm_backward(&x_grms, &z_grms, &w_ones, &gy_grms, 1e-6),
     );
     m.set_bf16_accumulation(true);
-    let grms_bf16 = ok(
-        "grms bf16",
-        m.gated_rms_norm_forward(&x_grms, &z_grms, &w_ones, 1e-6),
-    );
+    let grms_bf16 = ok("grms bf16", m.gated_rms_norm_forward(&x_grms, &z_grms, &w_ones, 1e-6));
     let grmsb_bf16 = ok(
         "grms_bwd bf16",
         m.gated_rms_norm_backward(&x_grms, &z_grms, &w_ones, &gy_grms, 1e-6),
@@ -1333,10 +1179,7 @@ fn causal_conv1d_silu_bilinear_and_adds_accumulate_in_bf16() {
 
     m.set_bf16_accumulation(false);
     let c1d_f32 = ok("conv1d f32", m.causal_conv1d_silu_forward(&x_c1d, &w_c1d));
-    let c1db_f32 = ok(
-        "conv1d_bwd f32",
-        m.causal_conv1d_silu_backward(&x_c1d, &w_c1d, &gy_c1d),
-    );
+    let c1db_f32 = ok("conv1d_bwd f32", m.causal_conv1d_silu_backward(&x_c1d, &w_c1d, &gy_c1d));
     m.set_bf16_accumulation(true);
     let c1d_bf16 = ok("conv1d bf16", m.causal_conv1d_silu_forward(&x_c1d, &w_c1d));
     let c1db_bf16 = ok(
@@ -1356,15 +1199,9 @@ fn causal_conv1d_silu_bilinear_and_adds_accumulate_in_bf16() {
     let s4 = r(4.0 * s);
     let x_bil = up(&m, &host(&[4.0, s4, 0.0, 0.0], &[1, 1, 2, 2]));
     m.set_bf16_accumulation(false);
-    let bil_f32 = ok(
-        "bilinear f32",
-        m.interpolate_bilinear_forward(&x_bil, [1, 1], false),
-    );
+    let bil_f32 = ok("bilinear f32", m.interpolate_bilinear_forward(&x_bil, [1, 1], false));
     m.set_bf16_accumulation(true);
-    let bil_bf16 = ok(
-        "bilinear bf16",
-        m.interpolate_bilinear_forward(&x_bil, [1, 1], false),
-    );
+    let bil_bf16 = ok("bilinear bf16", m.interpolate_bilinear_forward(&x_bil, [1, 1], false));
     assert_eq!(down(&bil_bf16)[0].to_bits(), 1.0f32.to_bits());
     assert!(down(&bil_f32)[0] > 1.0015);
 
@@ -1507,16 +1344,10 @@ fn edge_cases_multi_chunk_and_non_finite_under_bf16_accumulation() {
     let bad = up(&m, &host(&[f32::NAN, 1.0, 1.0, 1.0], &[1, 4]));
     let w4 = up(&m, &host(&[1.0; 4], &[4]));
     let b4 = up(&m, &host(&[0.0; 4], &[4]));
-    let _ = ok(
-        "ln_fwd nonfinite record",
-        m.layer_norm_forward(&bad, &w4, &b4, 1e-5),
-    );
+    let _ = ok("ln_fwd nonfinite record", m.layer_norm_forward(&bad, &w4, &b4, 1e-5));
     assert!(matches!(m.sync(), Err(OjasError::NonFinite { .. })));
 
-    let _ = ok(
-        "l2_fwd nonfinite record",
-        m.l2_normalize_forward(&bad, 1e-12),
-    );
+    let _ = ok("l2_fwd nonfinite record", m.l2_normalize_forward(&bad, 1e-12));
     assert!(matches!(m.sync(), Err(OjasError::NonFinite { .. })));
 
     m.set_bf16_accumulation(false);

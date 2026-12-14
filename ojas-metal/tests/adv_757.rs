@@ -6,8 +6,8 @@ use std::any::Any;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use ojas_core::{
-    bf16_to_f32, f32_to_bf16, BackendCore, BackendId, BackendModule, Budget, Conv2dParams, DType,
-    DeviceBuffer, MuonNs5Config, Numerics, OjasError, Tensor,
+    bf16_to_f32, f32_to_bf16, BackendCore, BackendId, BackendModule, Budget, Conv2dParams, DType, DeviceBuffer,
+    MuonNs5Config, Numerics, OjasError, Tensor,
 };
 use ojas_metal::MetalBackend;
 
@@ -34,13 +34,7 @@ impl DeviceBuffer for Phantom {
 }
 fn phantom(shape: &[usize]) -> Tensor {
     let n: usize = shape.iter().product();
-    Tensor::from_device(
-        Arc::new(Phantom(n * 4)),
-        shape,
-        DType::F32,
-        &Budget::new(1 << 44),
-    )
-    .expect("phantom tensor")
+    Tensor::from_device(Arc::new(Phantom(n * 4)), shape, DType::F32, &Budget::new(1 << 44)).expect("phantom tensor")
 }
 
 fn is_i32_unsupported(e: &Option<OjasError>) -> bool {
@@ -101,13 +95,8 @@ fn boundary_exact_max_accepted_max_plus_one_refused() {
         rows.push((
             format!("muon k={tag}"),
             over,
-            m.muon_ns5_step(
-                &mut p,
-                &phantom(&[1, k]),
-                &mut mo,
-                MuonNs5Config::nanolab_default(),
-            )
-            .err(),
+            m.muon_ns5_step(&mut p, &phantom(&[1, k]), &mut mo, MuonNs5Config::nanolab_default())
+                .err(),
         ));
         // output exactly at bound: [rows,k]x[n,k]: rows*n
         rows.push((
@@ -134,12 +123,7 @@ fn zero_dims_and_wrap_shapes() {
     for shape in [[0usize, 1usize << 40], [1usize << 40, 0]] {
         let r = std::panic::catch_unwind(|| ());
         let _ = r;
-        let t = Tensor::from_device(
-            Arc::new(Phantom(0)),
-            &shape,
-            DType::F32,
-            &Budget::new(1 << 44),
-        );
+        let t = Tensor::from_device(Arc::new(Phantom(0)), &shape, DType::F32, &Budget::new(1 << 44));
         eprintln!("{shape:?} -> tensor {:?}", t.as_ref().map(|_| ()));
         if let Ok(t) = t {
             let e = m.linear_forward(&t, &t).err();
@@ -161,9 +145,7 @@ fn zero_dims_and_wrap_shapes() {
         .err();
     assert!(is_i32_unsupported(&e), "{e:?}");
     // 65536*32768 = 2^31 output (i32::MAX+1)
-    let e = m
-        .linear_forward(&phantom(&[65536, 1]), &phantom(&[32768, 1]))
-        .err();
+    let e = m.linear_forward(&phantom(&[65536, 1]), &phantom(&[32768, 1])).err();
     assert!(is_i32_unsupported(&e), "{e:?}");
 }
 
@@ -202,21 +184,9 @@ fn ordering_bf16_and_numerics_lanes_refuse_before_any_side_effect() {
             .with_numerics(numerics);
         m.set_bf16_accumulation(accum);
         for (kind, x, w) in [
-            (
-                "bf16/bf16",
-                bf16_up(&m, &[65537, 1]),
-                bf16_up(&m, &[32768, 1]),
-            ),
-            (
-                "bf16/f32",
-                bf16_up(&m, &[65537, 1]),
-                f32_up(&m, &[32768, 1]),
-            ),
-            (
-                "f32/bf16",
-                f32_up(&m, &[65537, 1]),
-                bf16_up(&m, &[32768, 1]),
-            ),
+            ("bf16/bf16", bf16_up(&m, &[65537, 1]), bf16_up(&m, &[32768, 1])),
+            ("bf16/f32", bf16_up(&m, &[65537, 1]), f32_up(&m, &[32768, 1])),
+            ("f32/bf16", f32_up(&m, &[65537, 1]), bf16_up(&m, &[32768, 1])),
         ] {
             let before = snapshot(&m);
             let e = m.linear_forward(&x, &w).err();

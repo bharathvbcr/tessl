@@ -81,9 +81,7 @@ impl LnBwdGeom {
     /// the column pass's partials (four values per split and column).
     pub(crate) fn scratch(&self) -> Option<usize> {
         let stats = (self.rows as usize).checked_mul(4)?;
-        let parts = (self.splits as usize)
-            .checked_mul(self.dim as usize)?
-            .checked_mul(4)?;
+        let parts = (self.splits as usize).checked_mul(self.dim as usize)?.checked_mul(4)?;
         stats.checked_add(parts)
     }
 }
@@ -195,13 +193,9 @@ impl BcastGradGeom {
         // Enough threads to fill the device, never so many partials that the
         // scratch rivals the gradient, and every split non-empty.
         let by_terms = reduce.div_ceil(TERMS_PER_SPLIT);
-        let by_threads =
-            u32::try_from(TARGET_THREADS.div_ceil(u64::from(elems).max(1))).unwrap_or(u32::MAX);
+        let by_threads = u32::try_from(TARGET_THREADS.div_ceil(u64::from(elems).max(1))).unwrap_or(u32::MAX);
         let by_scratch = u32::try_from(MAX_PARTIALS / u64::from(elems).max(1)).unwrap_or(u32::MAX);
-        let wanted = by_terms
-            .min(by_threads)
-            .min(by_scratch)
-            .clamp(1, MAX_BCAST_SPLITS);
+        let wanted = by_terms.min(by_threads).min(by_scratch).clamp(1, MAX_BCAST_SPLITS);
         let chunk = reduce.div_ceil(wanted).max(1);
         let splits = reduce.div_ceil(chunk).max(1);
         words[0] = elems;
@@ -226,9 +220,7 @@ impl BcastGradGeom {
         if self.splits <= 1 {
             return Some(0);
         }
-        (self.splits as usize)
-            .checked_mul(self.elems as usize)?
-            .checked_mul(2)
+        (self.splits as usize).checked_mul(self.elems as usize)?.checked_mul(2)
     }
 
     /// Whether every index the kernel forms stays inside `g_len` output

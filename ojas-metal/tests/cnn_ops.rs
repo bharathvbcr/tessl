@@ -23,9 +23,7 @@
 
 mod common;
 
-use common::{
-    bits, close, cpu, deferred, down, host, metal, ok, same_bits, same_tensor, up, values,
-};
+use common::{bits, close, cpu, deferred, down, host, metal, ok, same_bits, same_tensor, up, values};
 use ojas_core::{BackendCore, BackendModule, BatchNormOut, OjasError, Tensor};
 use ojas_metal::MetalBackend;
 
@@ -49,10 +47,7 @@ fn rand_t(shape: &[usize], seed: u64, scale: f32) -> Tensor {
 
 fn max_gap(got: &[f32], want: &[f32]) -> f32 {
     assert_eq!(got.len(), want.len());
-    got.iter()
-        .zip(want)
-        .map(|(g, w)| (g - w).abs())
-        .fold(0.0, f32::max)
+    got.iter().zip(want).map(|(g, w)| (g - w).abs()).fold(0.0, f32::max)
 }
 
 // ---------------------------------------------------------------- pooling --
@@ -95,21 +90,12 @@ fn avg_pool_matches_the_cpu_forward_and_backward() {
         let got = ok("metal fwd", m.avg_pool2d_forward(&x_dev, kernel, stride));
         assert_eq!(got.shape(), out_shape.as_slice(), "{what}");
         let bound = area * f32::EPSILON;
-        same_tensor(
-            &format!("avg_pool2d_forward {what}"),
-            &got,
-            &want,
-            bound.max(1e-6),
-            0.0,
-        );
+        same_tensor(&format!("avg_pool2d_forward {what}"), &got, &want, bound.max(1e-6), 0.0);
 
         // Backward: an input sums at most cover_h * cover_w gradients of
         // magnitude <= 2 in f32, then divides by the area.
         let want_dx = ok("cpu bwd", c.avg_pool2d_backward(&x, &dy, kernel, stride));
-        let got_dx = ok(
-            "metal bwd",
-            m.avg_pool2d_backward(&x_dev, &dy_dev, kernel, stride),
-        );
+        let got_dx = ok("metal bwd", m.avg_pool2d_backward(&x_dev, &dy_dev, kernel, stride));
         assert_eq!(got_dx.shape(), shape.as_slice(), "{what}");
         let covering = (cover(kernel[0], stride[0]) * cover(kernel[1], stride[1])) as f32;
         if covering == 1.0 {
@@ -117,13 +103,7 @@ fn avg_pool_matches_the_cpu_forward_and_backward() {
             same_bits(&format!("avg_pool2d_backward {what}"), &got_dx, &want_dx);
         } else {
             let bound = covering * covering * f32::EPSILON * 2.0 / area;
-            same_tensor(
-                &format!("avg_pool2d_backward {what}"),
-                &got_dx,
-                &want_dx,
-                bound,
-                0.0,
-            );
+            same_tensor(&format!("avg_pool2d_backward {what}"), &got_dx, &want_dx, bound, 0.0);
         }
     }
     ok("sync", m.sync());
@@ -138,15 +118,9 @@ fn avg_pool_backward_repeats_to_the_same_bits() {
     let (kernel, stride) = ([3, 3], [1, 1]);
     let out = [16, 8, 15, 13];
     let dy = up(&m, &rand_t(&out, 2, 1.0));
-    let first = bits(&down(&ok(
-        "a",
-        m.avg_pool2d_backward(&x, &dy, kernel, stride),
-    )));
+    let first = bits(&down(&ok("a", m.avg_pool2d_backward(&x, &dy, kernel, stride))));
     for _ in 0..4 {
-        let again = bits(&down(&ok(
-            "b",
-            m.avg_pool2d_backward(&x, &dy, kernel, stride),
-        )));
+        let again = bits(&down(&ok("b", m.avg_pool2d_backward(&x, &dy, kernel, stride))));
         assert_eq!(again, first);
     }
 }
@@ -157,12 +131,7 @@ fn avg_pool_refuses_what_the_validators_refuse_and_what_the_kernel_cannot_count(
     let x = up(&m, &rand_t(&[1, 1, 4, 4], 1, 1.0));
     let dy = up(&m, &rand_t(&[1, 1, 2, 2], 2, 1.0));
     let (fwd, bwd) = ("avg_pool2d_forward", "avg_pool2d_backward");
-    for (k, s) in [
-        ([0, 2], [2, 2]),
-        ([2, 2], [0, 2]),
-        ([5, 2], [2, 2]),
-        ([2, 5], [1, 1]),
-    ] {
+    for (k, s) in [([0, 2], [2, 2]), ([2, 2], [0, 2]), ([5, 2], [2, 2]), ([2, 5], [1, 1])] {
         is_shape_refusal(m.avg_pool2d_forward(&x, k, s), fwd);
         is_shape_refusal(m.avg_pool2d_backward(&x, &dy, k, s), bwd);
     }
@@ -170,10 +139,7 @@ fn avg_pool_refuses_what_the_validators_refuse_and_what_the_kernel_cannot_count(
         m.avg_pool2d_forward(&up(&m, &rand_t(&[4, 4], 3, 1.0)), [2, 2], [2, 2]),
         fwd,
     );
-    is_shape_refusal(
-        m.avg_pool2d_forward(&host(&[], &[1, 0, 4, 4]), [2, 2], [2, 2]),
-        fwd,
-    );
+    is_shape_refusal(m.avg_pool2d_forward(&host(&[], &[1, 0, 4, 4]), [2, 2], [2, 2]), fwd);
     is_shape_refusal(
         m.avg_pool2d_backward(&x, &up(&m, &rand_t(&[1, 2, 2, 2], 4, 1.0)), [2, 2], [2, 2]),
         bwd,
@@ -229,10 +195,7 @@ fn avg_pool_reports_a_non_finite_operand_at_the_next_sync() {
         poisoned[3] = bad;
         let shape_only = up(&m, &host(&poisoned, &[1, 1, 4, 4]));
         let clean_dy = up(&m, &host(&[1.0; 4], &[1, 1, 2, 2]));
-        ok(
-            "bwd",
-            m.avg_pool2d_backward(&shape_only, &clean_dy, [2, 2], [2, 2]),
-        );
+        ok("bwd", m.avg_pool2d_backward(&shape_only, &clean_dy, [2, 2], [2, 2]));
         ok("sync", m.sync());
     }
 }
@@ -260,9 +223,7 @@ impl Bn {
             let ch = (i / spatial) % c;
             *v = *v * (1.0 + 0.05 * (ch % 7) as f32) + 3.0 + 0.2 * (ch % 5) as f32;
         }
-        let positive = |n: usize, s: u64| -> Vec<f32> {
-            values(n, s, 0.5).into_iter().map(|u| 1.0 + u).collect()
-        };
+        let positive = |n: usize, s: u64| -> Vec<f32> { values(n, s, 0.5).into_iter().map(|u| 1.0 + u).collect() };
         Self {
             shape,
             x: host(&data, &shape),
@@ -285,9 +246,7 @@ impl Bn {
     }
 
     fn forward<B: BackendModule>(&self, b: &B, training: bool) -> Result<BatchNormOut, OjasError> {
-        b.batch_norm_forward(
-            &self.x, &self.w, &self.b, &self.rm, &self.rv, training, MOMENTUM, EPS,
-        )
+        b.batch_norm_forward(&self.x, &self.w, &self.b, &self.rm, &self.rv, training, MOMENTUM, EPS)
     }
 }
 
@@ -332,13 +291,7 @@ fn batch_norm_matches_the_cpu_forward_and_every_gradient() {
             );
             let sum_tol = |amp: f32| ATOL.max(ku * n as f32 * amp);
             let got = ok("metal fwd", dev.forward(&m, training));
-            same_tensor(
-                &format!("bn y {what}"),
-                &got.output,
-                &want.output,
-                y_tol,
-                RTOL,
-            );
+            same_tensor(&format!("bn y {what}"), &got.output, &want.output, y_tol, RTOL);
             same_tensor(
                 &format!("bn mean {what}"),
                 &got.saved_mean,
@@ -356,20 +309,13 @@ fn batch_norm_matches_the_cpu_forward_and_every_gradient() {
             match (&got.running, &want.running) {
                 (Some(g), Some(w)) => {
                     assert!(training);
-                    same_tensor(
-                        &format!("bn running mean {what}"),
-                        &g.mean,
-                        &w.mean,
-                        mean_tol,
-                        RTOL,
-                    );
+                    same_tensor(&format!("bn running mean {what}"), &g.mean, &w.mean, mean_tol, RTOL);
                     same_tensor(
                         &format!("bn running var {what}"),
                         &g.var,
                         &w.var,
                         ATOL.max(
-                            2.0 * (ku + 4.0 * f32::EPSILON)
-                                * want.running.as_ref().map_or(0.0, |r| maxabs(&r.var)),
+                            2.0 * (ku + 4.0 * f32::EPSILON) * want.running.as_ref().map_or(0.0, |r| maxabs(&r.var)),
                         ),
                         RTOL,
                     );
@@ -399,10 +345,7 @@ fn batch_norm_matches_the_cpu_forward_and_every_gradient() {
                 &format!("bn dx {what}"),
                 &g_grad.input,
                 &w_grad.input,
-                y_tol.max(
-                    w_max * inv_max * (sum_tol(dy_max) + xhat_max * sum_tol(dy_max * xhat_max))
-                        / n as f32,
-                ),
+                y_tol.max(w_max * inv_max * (sum_tol(dy_max) + xhat_max * sum_tol(dy_max * xhat_max)) / n as f32),
                 RTOL,
             );
             same_tensor(
@@ -473,16 +416,7 @@ fn running_statistics_after_ten_training_steps_agree_to_a_derived_tolerance_not_
             );
             let got = ok(
                 "metal",
-                m.batch_norm_forward(
-                    &up(&m, &x_host),
-                    &w_dev,
-                    &b_dev,
-                    &rm_m,
-                    &rv_m,
-                    true,
-                    MOMENTUM,
-                    EPS,
-                ),
+                m.batch_norm_forward(&up(&m, &x_host), &w_dev, &b_dev, &rm_m, &rv_m, true, MOMENTUM, EPS),
             );
             let (wr, gr) = (want.running.unwrap(), got.running.unwrap());
             worst_mean = worst_mean.max(max_gap(&v(&gr.mean), &v(&wr.mean)));
@@ -523,11 +457,7 @@ fn batch_norm_backward_repeats_to_the_same_bits() {
             "bwd",
             m.batch_norm_backward(&bn.x, &bn.w, &fwd.saved_mean, &fwd.saved_invstd, &dy, true),
         );
-        (
-            bits(&down(&g.input)),
-            bits(&down(&g.weight)),
-            bits(&down(&g.bias)),
-        )
+        (bits(&down(&g.input)), bits(&down(&g.weight)), bits(&down(&g.bias)))
     };
     let first = run();
     for _ in 0..4 {
@@ -544,18 +474,15 @@ fn batch_norm_refuses_what_the_validators_refuse_and_what_the_kernel_cannot_coun
     let m = metal();
     let (fwd, bwd) = ("batch_norm_forward", "batch_norm_backward");
     let bn = Bn::new(41, [2, 4, 3, 3]).up(&m);
-    let call =
-        |x: &Tensor, w: &Tensor, b: &Tensor, rm: &Tensor, rv: &Tensor, training, momentum, eps| {
-            m.batch_norm_forward(x, w, b, rm, rv, training, momentum, eps)
-        };
+    let call = |x: &Tensor, w: &Tensor, b: &Tensor, rm: &Tensor, rv: &Tensor, training, momentum, eps| {
+        m.batch_norm_forward(x, w, b, rm, rv, training, momentum, eps)
+    };
     // N * H * W == 1 in training; eval takes it.
     let single = Bn::new(42, [1, 4, 1, 1]).up(&m);
     is_shape_refusal(single.forward(&m, true), fwd);
     ok("eval", single.forward(&m, false));
     is_shape_refusal(
-        m.batch_norm_backward(
-            &single.x, &single.w, &single.rm, &single.rv, &single.x, true,
-        ),
+        m.batch_norm_backward(&single.x, &single.w, &single.rm, &single.rv, &single.x, true),
         bwd,
     );
     // A rank other than 4, and a zero-size dimension on each axis.
@@ -574,37 +501,16 @@ fn batch_norm_refuses_what_the_validators_refuse_and_what_the_kernel_cannot_coun
     );
     for shape in [[0, 4, 3, 3], [2, 0, 3, 3], [2, 4, 0, 3], [2, 4, 3, 0]] {
         is_shape_refusal(
-            call(
-                &host(&[], &shape),
-                &bn.w,
-                &bn.b,
-                &bn.rm,
-                &bn.rv,
-                true,
-                MOMENTUM,
-                EPS,
-            ),
+            call(&host(&[], &shape), &bn.w, &bn.b, &bn.rm, &bn.rv, true, MOMENTUM, EPS),
             fwd,
         );
     }
     // Mismatched channels.
     let c3 = up(&m, &rand_t(&[3], 2, 1.0));
-    is_shape_refusal(
-        call(&bn.x, &c3, &bn.b, &bn.rm, &bn.rv, true, MOMENTUM, EPS),
-        fwd,
-    );
-    is_shape_refusal(
-        call(&bn.x, &bn.w, &c3, &bn.rm, &bn.rv, true, MOMENTUM, EPS),
-        fwd,
-    );
-    is_shape_refusal(
-        call(&bn.x, &bn.w, &bn.b, &c3, &bn.rv, true, MOMENTUM, EPS),
-        fwd,
-    );
-    is_shape_refusal(
-        call(&bn.x, &bn.w, &bn.b, &bn.rm, &c3, true, MOMENTUM, EPS),
-        fwd,
-    );
+    is_shape_refusal(call(&bn.x, &c3, &bn.b, &bn.rm, &bn.rv, true, MOMENTUM, EPS), fwd);
+    is_shape_refusal(call(&bn.x, &bn.w, &c3, &bn.rm, &bn.rv, true, MOMENTUM, EPS), fwd);
+    is_shape_refusal(call(&bn.x, &bn.w, &bn.b, &c3, &bn.rv, true, MOMENTUM, EPS), fwd);
+    is_shape_refusal(call(&bn.x, &bn.w, &bn.b, &bn.rm, &c3, true, MOMENTUM, EPS), fwd);
     let fine = ok("fwd", bn.forward(&m, true));
     let dy = up(&m, &rand_t(&[2, 4, 3, 3], 3, 1.0));
     is_shape_refusal(
@@ -652,16 +558,7 @@ fn batch_norm_refuses_what_the_validators_refuse_and_what_the_kernel_cannot_coun
         }
     }
     // A host tensor is a placement error, not a silent upload.
-    match m.batch_norm_forward(
-        &bn_host_x(),
-        &bn.w,
-        &bn.b,
-        &bn.rm,
-        &bn.rv,
-        true,
-        MOMENTUM,
-        EPS,
-    ) {
+    match m.batch_norm_forward(&bn_host_x(), &bn.w, &bn.b, &bn.rm, &bn.rv, true, MOMENTUM, EPS) {
         Err(OjasError::Placement {
             op: "batch_norm_forward",
             ..
@@ -744,36 +641,16 @@ fn batch_norm_reports_a_non_finite_operand_at_the_next_sync() {
                 m.batch_norm_backward(x, w, mean, inv, g, training)
             };
             let (mean, inv) = (&fine.saved_mean, &fine.saved_invstd);
-            deferred(
-                &m,
-                "bwd x",
-                back(&p(&dev.x, 7), &dev.w, mean, inv, &dy),
-                bwd_name(),
-            );
-            deferred(
-                &m,
-                "bwd w",
-                back(&dev.x, &p(&dev.w, 1), mean, inv, &dy),
-                bwd_name(),
-            );
-            deferred(
-                &m,
-                "bwd mean",
-                back(&dev.x, &dev.w, &p(mean, 2), inv, &dy),
-                bwd_name(),
-            );
+            deferred(&m, "bwd x", back(&p(&dev.x, 7), &dev.w, mean, inv, &dy), bwd_name());
+            deferred(&m, "bwd w", back(&dev.x, &p(&dev.w, 1), mean, inv, &dy), bwd_name());
+            deferred(&m, "bwd mean", back(&dev.x, &dev.w, &p(mean, 2), inv, &dy), bwd_name());
             deferred(
                 &m,
                 "bwd invstd",
                 back(&dev.x, &dev.w, mean, &p(inv, 3), &dy),
                 bwd_name(),
             );
-            deferred(
-                &m,
-                "bwd dy",
-                back(&dev.x, &dev.w, mean, inv, &p(&dy, 70)),
-                bwd_name(),
-            );
+            deferred(&m, "bwd dy", back(&dev.x, &dev.w, mean, inv, &p(&dy, 70)), bwd_name());
         }
     }
     // An eval running variance below -eps makes the invstd a NaN, which the
@@ -782,9 +659,7 @@ fn batch_norm_reports_a_non_finite_operand_at_the_next_sync() {
     deferred(
         &m,
         "negative running var",
-        m.batch_norm_forward(
-            &dev.x, &dev.w, &dev.b, &dev.rm, &negative, false, MOMENTUM, EPS,
-        ),
+        m.batch_norm_forward(&dev.x, &dev.w, &dev.b, &dev.rm, &negative, false, MOMENTUM, EPS),
         fwd_name(),
     );
     // A training statistic that overflows f32: the running variance of values
@@ -815,10 +690,7 @@ fn f32_overflow_in_a_sum_is_a_deferred_fault_where_the_cpu_f64_path_survives() {
     let (m, c) = (metal(), cpu());
     // avg_pool2d of [f32::MAX; 4]: the CPU's f64 mean is f32::MAX.
     let big = host(&[f32::MAX; 4], &[1, 1, 2, 2]);
-    assert_eq!(
-        v(&ok("cpu", c.avg_pool2d_forward(&big, [2, 2], [2, 2]))),
-        [f32::MAX]
-    );
+    assert_eq!(v(&ok("cpu", c.avg_pool2d_forward(&big, [2, 2], [2, 2]))), [f32::MAX]);
     deferred(
         &m,
         "avg overflow",
@@ -843,10 +715,7 @@ fn f32_overflow_in_a_sum_is_a_deferred_fault_where_the_cpu_f64_path_survives() {
         ("running mean", &running.mean),
         ("running var", &running.var),
     ] {
-        assert!(
-            v(tensor).iter().all(|e| e.is_finite()),
-            "cpu {what} not finite"
-        );
+        assert!(v(tensor).iter().all(|e| e.is_finite()), "cpu {what} not finite");
     }
     let (xd, od, zd) = (up(&m, &x), up(&m, &one), up(&m, &zero));
     deferred(
@@ -867,23 +736,13 @@ fn none_of_the_cnn_ops_reads_back_to_the_host() {
     ok("sync", m.sync());
     let before = m.budget().device_readbacks();
     ok("avg", m.avg_pool2d_forward(&bn.x, [2, 2], [2, 2]));
-    ok(
-        "avg bwd",
-        m.avg_pool2d_backward(&bn.x, &pooled, [2, 2], [2, 2]),
-    );
+    ok("avg bwd", m.avg_pool2d_backward(&bn.x, &pooled, [2, 2], [2, 2]));
     ok("global", m.avg_pool2d_forward(&bn.x, [12, 12], [12, 12]));
     for training in [true, false] {
         let out = ok("bn", bn.forward(&m, training));
         ok(
             "bn bwd",
-            m.batch_norm_backward(
-                &bn.x,
-                &bn.w,
-                &out.saved_mean,
-                &out.saved_invstd,
-                &dy,
-                training,
-            ),
+            m.batch_norm_backward(&bn.x, &bn.w, &out.saved_mean, &out.saved_invstd, &dy, training),
         );
     }
     ok("sync", m.sync());

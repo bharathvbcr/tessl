@@ -112,11 +112,7 @@ impl Worker {
         let (xv, wv, bv) = (self.view(x)?, self.view(w)?, self.view(b)?);
         let (rmv, rvv) = (self.view(rm)?, self.view(rv)?);
         let channels = g.channels as usize;
-        if xv.n != n
-            || [wv.n, bv.n, rmv.n, rvv.n]
-                .iter()
-                .any(|&len| len != channels)
-        {
+        if xv.n != n || [wv.n, bv.n, rmv.n, rvv.n].iter().any(|&len| len != channels) {
             return Err(metal_err(format!(
                 "{OP}: the buffers do not hold [{}, {}, {}] and four [{}] vectors",
                 g.batch, g.channels, g.spatial, g.channels
@@ -181,12 +177,7 @@ impl Worker {
     /// `db` and `dw`) then `ojas_bn_bwd_dx` (one thread an element) reading
     /// them. Replies `[dx, dweight, dbias]`. The per-channel operands are
     /// scanned here; the sums kernel flags a non-finite `x` or `dy`.
-    pub(super) fn batch_norm_bwd(
-        &mut self,
-        args: [Arg; 5],
-        g: BatchNormGeom,
-        training: bool,
-    ) -> Res<Reply> {
+    pub(super) fn batch_norm_bwd(&mut self, args: [Arg; 5], g: BatchNormGeom, training: bool) -> Res<Reply> {
         const OP: &str = "batch_norm_backward";
         let n = bn_extent(OP, &g)?;
         let [x, w, mean, invstd, dy] = args;

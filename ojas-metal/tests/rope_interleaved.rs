@@ -9,8 +9,8 @@ mod common;
 
 use common::*;
 use ojas_core::{
-    axial_rope_2d_tables, rope_interleaved_backward_dims, rope_interleaved_forward_dims,
-    BackendCore, BackendModule, Budget, Tensor,
+    axial_rope_2d_tables, rope_interleaved_backward_dims, rope_interleaved_forward_dims, BackendCore, BackendModule,
+    Budget, Tensor,
 };
 
 fn axial(head_dim: usize, h: usize, w: usize, scale: f32) -> (Tensor, Tensor) {
@@ -113,12 +113,7 @@ fn a_malformed_call_is_refused_as_the_cpu_refuses_it() {
     let t4 = rand(&[3, 4], 2, 1.0);
     let cases: Vec<(&str, Tensor, Tensor, Tensor)> = vec![
         ("rank 3 x", rand(&[3, 2, 8], 3, 1.0), t4.clone(), t4.clone()),
-        (
-            "odd head dim",
-            rand(&[1, 3, 2, 7], 4, 1.0),
-            t4.clone(),
-            t4.clone(),
-        ),
+        ("odd head dim", rand(&[1, 3, 2, 7], 4, 1.0), t4.clone(), t4.clone()),
         (
             "tables of half width",
             x.clone(),
@@ -131,12 +126,7 @@ fn a_malformed_call_is_refused_as_the_cpu_refuses_it() {
             rand(&[2, 4], 7, 1.0),
             rand(&[2, 4], 8, 1.0),
         ),
-        (
-            "cos and sin differ",
-            x.clone(),
-            t4.clone(),
-            rand(&[3, 5], 9, 1.0),
-        ),
+        ("cos and sin differ", x.clone(), t4.clone(), rand(&[3, 5], 9, 1.0)),
         (
             "u32 tables",
             x.clone(),
@@ -155,11 +145,7 @@ fn a_malformed_call_is_refused_as_the_cpu_refuses_it() {
         );
         // Host operands (placement is checked after the shape) and device ones.
         let host_err = m.rope_interleaved_forward(&x, &cos, &sin).expect_err(name);
-        assert_eq!(
-            format!("{host_err:?}"),
-            format!("{want:?}"),
-            "{name} (host)"
-        );
+        assert_eq!(format!("{host_err:?}"), format!("{want:?}"), "{name} (host)");
         if x.shape().iter().all(|&d| d > 0) && x.dtype() == ojas_core::DType::F32 {
             let r = m.rope_interleaved_forward(&up(&m, &x), &up(&m, &cos), &up(&m, &sin));
             let err = r.expect_err(name);
@@ -167,11 +153,7 @@ fn a_malformed_call_is_refused_as_the_cpu_refuses_it() {
         }
         let want_back = rope_interleaved_backward_dims(&x, &cos, &sin).expect_err(name);
         let back = m.rope_interleaved_backward(&x, &cos, &sin).expect_err(name);
-        assert_eq!(
-            format!("{back:?}"),
-            format!("{want_back:?}"),
-            "{name} (backward)"
-        );
+        assert_eq!(format!("{back:?}"), format!("{want_back:?}"), "{name} (backward)");
         ok("sync", m.sync());
     }
 }

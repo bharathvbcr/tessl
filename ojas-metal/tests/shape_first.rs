@@ -24,18 +24,15 @@ mod common;
 use std::sync::OnceLock;
 
 use ojas_core::{
-    accumulate_grad_dims, adamw_step_dims, cached_attention_dims, causal_sdpa_backward_dims,
-    causal_sdpa_forward_dims, clip_grad_norm_dims, cross_entropy_mean_backward_dims,
-    cross_entropy_mean_forward_dims, dequant_affine_bf16_dims, embedding_backward_dims,
-    embedding_forward_dims, kv_cache_write_dims, linear_backward_dims, linear_ce_dims,
-    linear_forward_dims, mul_backward_dims, mul_forward_dims, muon_ns5_step_dims,
-    per_head_sigmoid_gate_backward_dims, per_head_sigmoid_gate_forward_dims, permute_dims,
-    residual_add_backward_dims, residual_add_forward_dims, rms_norm_backward_dims,
-    rms_norm_forward_dims, rms_qk_norm_backward_dims, rms_qk_norm_forward_dims,
-    rope_half_split_backward_dims, rope_half_split_forward_dims, silu_backward_dims,
-    silu_forward_dims, value_residual_blend_backward_dims, value_residual_blend_forward_dims,
-    AdamWConfig, AffineSpec, BackendCore, BackendFloat, BackendModule, Budget, CeChunk, CeGrads,
-    DType, MuonNs5Config, OjasError, Tensor, METAL_MAX_HEAD_DIM,
+    accumulate_grad_dims, adamw_step_dims, cached_attention_dims, causal_sdpa_backward_dims, causal_sdpa_forward_dims,
+    clip_grad_norm_dims, cross_entropy_mean_backward_dims, cross_entropy_mean_forward_dims, dequant_affine_bf16_dims,
+    embedding_backward_dims, embedding_forward_dims, kv_cache_write_dims, linear_backward_dims, linear_ce_dims,
+    linear_forward_dims, mul_backward_dims, mul_forward_dims, muon_ns5_step_dims, per_head_sigmoid_gate_backward_dims,
+    per_head_sigmoid_gate_forward_dims, permute_dims, residual_add_backward_dims, residual_add_forward_dims,
+    rms_norm_backward_dims, rms_norm_forward_dims, rms_qk_norm_backward_dims, rms_qk_norm_forward_dims,
+    rope_half_split_backward_dims, rope_half_split_forward_dims, silu_backward_dims, silu_forward_dims,
+    value_residual_blend_backward_dims, value_residual_blend_forward_dims, AdamWConfig, AffineSpec, BackendCore,
+    BackendFloat, BackendModule, Budget, CeChunk, CeGrads, DType, MuonNs5Config, OjasError, Tensor, METAL_MAX_HEAD_DIM,
 };
 use ojas_metal::MetalBackend;
 
@@ -139,13 +136,7 @@ fn cases() -> Vec<Case> {
     for (name, table, ids, g, nan) in [
         ("grad shape", f(&[4, 2]), u(&[3]), f(&[3, 3]), 0),
         // D11: the grad shape before the id range.
-        (
-            "grad shape, id out of range",
-            f(&[4, 2]),
-            uv(&[3], 9),
-            f(&[2, 2]),
-            0,
-        ),
+        ("grad shape, id out of range", f(&[4, 2]), uv(&[3], 9), f(&[2, 2]), 0),
         ("table rank 1", f(&[4]), u(&[3]), f(&[3, 4]), 2),
         ("u32 grad", f(&[4, 2]), u(&[3]), u(&[3, 2]), 0),
     ] {
@@ -216,22 +207,8 @@ fn cases() -> Vec<Case> {
         ("grad shape", f(&[2, 4]), f(&[4]), f(&[2, 3]), EPS, 0),
         ("weight dim", f(&[2, 4]), f(&[3]), f(&[2, 4]), EPS, 2),
         // D8: the grad check runs before eps and the weight.
-        (
-            "grad before weight",
-            f(&[2, 4]),
-            f(&[3]),
-            f(&[4, 2]),
-            EPS,
-            0,
-        ),
-        (
-            "grad before eps",
-            f(&[2, 4]),
-            f(&[4]),
-            f(&[4, 2]),
-            f32::NAN,
-            1,
-        ),
+        ("grad before weight", f(&[2, 4]), f(&[3]), f(&[4, 2]), EPS, 0),
+        ("grad before eps", f(&[2, 4]), f(&[4]), f(&[4, 2]), f32::NAN, 1),
     ] {
         v.push(case(
             &format!("rms_norm_backward {name}"),
@@ -252,16 +229,10 @@ fn cases() -> Vec<Case> {
             vec![q, k, qw, kw],
             Some(nan),
             |o| rms_qk_norm_forward_dims(&o[0], &o[1], &o[2], &o[3], EPS).map(drop),
-            |b, o| {
-                b.rms_qk_norm_forward(&o[0], &o[1], &o[2], &o[3], EPS)
-                    .map(drop)
-            },
+            |b, o| b.rms_qk_norm_forward(&o[0], &o[1], &o[2], &o[3], EPS).map(drop),
         ));
     }
-    for (name, gk, kw, nan) in [
-        ("k grad", f(&[4, 2]), f(&[4]), 0),
-        ("k weight", f(&[2, 4]), f(&[3]), 4),
-    ] {
+    for (name, gk, kw, nan) in [("k grad", f(&[4, 2]), f(&[4]), 0), ("k weight", f(&[2, 4]), f(&[3]), 4)] {
         v.push(case(
             &format!("rms_qk_norm_backward {name}"),
             vec![f(&[2, 4]), f(&[2, 4]), f(&[4]), kw, f(&[2, 4]), gk],
@@ -373,51 +344,20 @@ fn cases() -> Vec<Case> {
     // ---- per-head sigmoid gate: input [2, 4], weight [2, 4], bias [2],
     // attn [2, 2, 3] is well formed.
     for (name, x, w, bias, attn, nan) in [
-        (
-            "weight rank 1",
-            f(&[2, 4]),
-            f(&[8]),
-            f(&[2]),
-            f(&[2, 2, 3]),
-            0,
-        ),
+        ("weight rank 1", f(&[2, 4]), f(&[8]), f(&[2]), f(&[2, 2, 3]), 0),
         ("input rank 0", f(&[]), f(&[2, 1]), f(&[2]), f(&[2, 3]), 2),
-        (
-            "weight in",
-            f(&[2, 4]),
-            f(&[2, 5]),
-            f(&[2]),
-            f(&[2, 2, 3]),
-            0,
-        ),
+        ("weight in", f(&[2, 4]), f(&[2, 5]), f(&[2]), f(&[2, 2, 3]), 0),
         ("bias", f(&[2, 4]), f(&[2, 4]), f(&[3]), f(&[2, 2, 3]), 0),
         ("attn rank", f(&[2, 4]), f(&[2, 4]), f(&[2]), f(&[2, 6]), 0),
-        (
-            "attn heads",
-            f(&[2, 4]),
-            f(&[2, 4]),
-            f(&[2]),
-            f(&[2, 3, 3]),
-            0,
-        ),
-        (
-            "attn prefix",
-            f(&[2, 4]),
-            f(&[2, 4]),
-            f(&[2]),
-            f(&[3, 2, 3]),
-            0,
-        ),
+        ("attn heads", f(&[2, 4]), f(&[2, 4]), f(&[2]), f(&[2, 3, 3]), 0),
+        ("attn prefix", f(&[2, 4]), f(&[2, 4]), f(&[2]), f(&[3, 2, 3]), 0),
     ] {
         v.push(case(
             &format!("per_head_sigmoid_gate_forward {name}"),
             vec![x.clone(), w.clone(), bias.clone(), attn.clone()],
             Some(nan),
             |o| per_head_sigmoid_gate_forward_dims(&o[0], &o[1], &o[2], &o[3]).map(drop),
-            |b, o| {
-                b.per_head_sigmoid_gate_forward(&o[0], &o[1], &o[2], &o[3])
-                    .map(drop)
-            },
+            |b, o| b.per_head_sigmoid_gate_forward(&o[0], &o[1], &o[2], &o[3]).map(drop),
         ));
         let g = f(attn.shape());
         v.push(case(
@@ -434,13 +374,7 @@ fn cases() -> Vec<Case> {
     // D10: the grad check runs before the layout.
     v.push(case(
         "per_head_sigmoid_gate_backward grad before layout",
-        vec![
-            f(&[2, 4]),
-            f(&[2, 5]),
-            f(&[2]),
-            f(&[2, 2, 3]),
-            f(&[2, 2, 4]),
-        ],
+        vec![f(&[2, 4]), f(&[2, 5]), f(&[2]), f(&[2, 2, 3]), f(&[2, 2, 4])],
         Some(0),
         |o| per_head_sigmoid_gate_backward_dims(&o[0], &o[1], &o[2], &o[3], &o[4]).map(drop),
         |b, o| {
@@ -459,10 +393,7 @@ fn cases() -> Vec<Case> {
             vec![val, v0, lam],
             Some(nan),
             |o| value_residual_blend_forward_dims(&o[0], &o[1], &o[2]).map(drop),
-            |b, o| {
-                b.value_residual_blend_forward(&o[0], &o[1], &o[2])
-                    .map(drop)
-            },
+            |b, o| b.value_residual_blend_forward(&o[0], &o[1], &o[2]).map(drop),
         ));
     }
     for (name, val, v0, lam, g, nan) in [
@@ -475,10 +406,7 @@ fn cases() -> Vec<Case> {
             vec![val, v0, lam, g],
             Some(nan),
             |o| value_residual_blend_backward_dims(&o[0], &o[1], &o[2], &o[3]).map(drop),
-            |b, o| {
-                b.value_residual_blend_backward(&o[0], &o[1], &o[2], &o[3])
-                    .map(drop)
-            },
+            |b, o| b.value_residual_blend_backward(&o[0], &o[1], &o[2], &o[3]).map(drop),
         ));
     }
 
@@ -557,20 +485,10 @@ fn cases() -> Vec<Case> {
     // ---- cross-entropy: logits are checked before targets (D6) ----------
     for (name, logits, targets, nan) in [
         ("targets prefix", f(&[2, 5]), u(&[3]), Some(0)),
-        (
-            "targets prefix, target out of range",
-            f(&[2, 5]),
-            uv(&[3], 99),
-            Some(0),
-        ),
+        ("targets prefix, target out of range", f(&[2, 5]), uv(&[3], 99), Some(0)),
         ("logits rank 0", f(&[]), u(&[]), Some(0)),
         ("f32 targets", f(&[2, 5]), f(&[2]), Some(0)),
-        (
-            "u32 logits before f32 targets",
-            u(&[2, 5]),
-            f(&[2]),
-            Some(1),
-        ),
+        ("u32 logits before f32 targets", u(&[2, 5]), f(&[2]), Some(1)),
     ] {
         v.push(case(
             &format!("cross_entropy_mean_forward {name}"),
@@ -622,38 +540,10 @@ fn cases() -> Vec<Case> {
 
     // ---- AdamW and Muon: param first (D7), shapes before the config -----
     for (name, p, g, m1, m2, nan) in [
-        (
-            "grad shape",
-            f(&[2, 3]),
-            f(&[3, 2]),
-            f(&[2, 3]),
-            f(&[2, 3]),
-            0,
-        ),
-        (
-            "moment2 shape",
-            f(&[2, 3]),
-            f(&[2, 3]),
-            f(&[2, 3]),
-            f(&[6]),
-            1,
-        ),
-        (
-            "u32 param",
-            u(&[2, 3]),
-            f(&[2, 3]),
-            f(&[2, 3]),
-            f(&[2, 3]),
-            1,
-        ),
-        (
-            "u32 moment1",
-            f(&[2, 3]),
-            f(&[2, 3]),
-            u(&[2, 3]),
-            f(&[2, 3]),
-            1,
-        ),
+        ("grad shape", f(&[2, 3]), f(&[3, 2]), f(&[2, 3]), f(&[2, 3]), 0),
+        ("moment2 shape", f(&[2, 3]), f(&[2, 3]), f(&[2, 3]), f(&[6]), 1),
+        ("u32 param", u(&[2, 3]), f(&[2, 3]), f(&[2, 3]), f(&[2, 3]), 1),
+        ("u32 moment1", f(&[2, 3]), f(&[2, 3]), u(&[2, 3]), f(&[2, 3]), 1),
     ] {
         v.push(case(
             &format!("adamw_step {name}"),
@@ -673,14 +563,7 @@ fn cases() -> Vec<Case> {
         |o| adamw_step_dims(&o[0], &o[1], &o[2], &o[3]).map(drop),
         |b, o| {
             let (mut p, mut m1, mut m2) = (o[0].clone(), o[2].clone(), o[3].clone());
-            b.adamw_step(
-                &mut p,
-                &o[1],
-                &mut m1,
-                &mut m2,
-                0,
-                AdamWConfig::nanolab(f64::NAN, 0.1),
-            )
+            b.adamw_step(&mut p, &o[1], &mut m1, &mut m2, 0, AdamWConfig::nanolab(f64::NAN, 0.1))
         },
     ));
     for (name, p, g, m, nan) in [
@@ -748,38 +631,10 @@ fn cases() -> Vec<Case> {
 
     // ---- KV cache: q [1, 2, 4, 3], caches [1, 5, 2, 3] -------------------
     for (name, q, k, vv, kv_len, nan) in [
-        (
-            "q rank 3",
-            f(&[2, 4, 3]),
-            f(&[1, 5, 2, 3]),
-            f(&[1, 5, 2, 3]),
-            3,
-            1,
-        ),
-        (
-            "k vs v",
-            f(&[1, 2, 4, 3]),
-            f(&[1, 5, 2, 3]),
-            f(&[1, 4, 2, 3]),
-            3,
-            0,
-        ),
-        (
-            "head dim",
-            f(&[1, 2, 4, 2]),
-            f(&[1, 5, 2, 3]),
-            f(&[1, 5, 2, 3]),
-            3,
-            1,
-        ),
-        (
-            "kv heads",
-            f(&[1, 2, 3, 3]),
-            f(&[1, 5, 2, 3]),
-            f(&[1, 5, 2, 3]),
-            3,
-            0,
-        ),
+        ("q rank 3", f(&[2, 4, 3]), f(&[1, 5, 2, 3]), f(&[1, 5, 2, 3]), 3, 1),
+        ("k vs v", f(&[1, 2, 4, 3]), f(&[1, 5, 2, 3]), f(&[1, 4, 2, 3]), 3, 0),
+        ("head dim", f(&[1, 2, 4, 2]), f(&[1, 5, 2, 3]), f(&[1, 5, 2, 3]), 3, 1),
+        ("kv heads", f(&[1, 2, 3, 3]), f(&[1, 5, 2, 3]), f(&[1, 5, 2, 3]), 3, 0),
         (
             "kv heads past the head-dim cap",
             f(&[1, 2, 3, OVER]),
@@ -788,36 +643,20 @@ fn cases() -> Vec<Case> {
             3,
             0,
         ),
-        (
-            "kv_len",
-            f(&[1, 2, 4, 3]),
-            f(&[1, 5, 2, 3]),
-            f(&[1, 5, 2, 3]),
-            6,
-            0,
-        ),
+        ("kv_len", f(&[1, 2, 4, 3]), f(&[1, 5, 2, 3]), f(&[1, 5, 2, 3]), 6, 0),
     ] {
         v.push(case(
             &format!("cached_attention_forward {name}"),
             vec![q, k, vv],
             Some(nan),
             move |o| cached_attention_dims(&o[0], &o[1], &o[2], kv_len, None).map(drop),
-            move |b, o| {
-                b.cached_attention_forward(&o[0], &o[1], &o[2], kv_len, None)
-                    .map(drop)
-            },
+            move |b, o| b.cached_attention_forward(&o[0], &o[1], &o[2], kv_len, None).map(drop),
         ));
     }
     for (name, cache, src, at, nan) in [
         ("src heads", f(&[1, 5, 2, 3]), f(&[1, 2, 3, 3]), 0, 0),
         ("cache rank 3", f(&[5, 2, 3]), f(&[1, 2, 2, 3]), 0, 1),
-        (
-            "more positions than slots",
-            f(&[1, 5, 2, 3]),
-            f(&[1, 6, 2, 3]),
-            0,
-            1,
-        ),
+        ("more positions than slots", f(&[1, 5, 2, 3]), f(&[1, 6, 2, 3]), 0, 1),
     ] {
         v.push(case(
             &format!("kv_cache_write {name}"),
@@ -833,38 +672,10 @@ fn cases() -> Vec<Case> {
 
     // ---- dequant_affine_bf16: dtypes, ranks, rows, the pair, the packed width ----
     for (name, spec, packed, scales, biases, nan) in [
-        (
-            "f32 codes",
-            AffineSpec::q8(),
-            f(&[2, 32]),
-            bf(&[2, 2]),
-            bf(&[2, 2]),
-            1,
-        ),
-        (
-            "u32 scales",
-            AffineSpec::q8(),
-            u(&[2, 32]),
-            u(&[2, 2]),
-            bf(&[2, 2]),
-            2,
-        ),
-        (
-            "f32 biases",
-            AffineSpec::q8(),
-            u(&[2, 32]),
-            bf(&[2, 2]),
-            f(&[2, 2]),
-            1,
-        ),
-        (
-            "packed rank 1",
-            AffineSpec::q8(),
-            u(&[64]),
-            bf(&[2, 2]),
-            bf(&[2, 2]),
-            1,
-        ),
+        ("f32 codes", AffineSpec::q8(), f(&[2, 32]), bf(&[2, 2]), bf(&[2, 2]), 1),
+        ("u32 scales", AffineSpec::q8(), u(&[2, 32]), u(&[2, 2]), bf(&[2, 2]), 2),
+        ("f32 biases", AffineSpec::q8(), u(&[2, 32]), bf(&[2, 2]), f(&[2, 2]), 1),
+        ("packed rank 1", AffineSpec::q8(), u(&[64]), bf(&[2, 2]), bf(&[2, 2]), 1),
         (
             "scales rank 3",
             AffineSpec::q8(),
@@ -905,14 +716,7 @@ fn cases() -> Vec<Case> {
             bf(&[2, 2]),
             2,
         ),
-        (
-            "zero rows",
-            AffineSpec::q8(),
-            u(&[0, 32]),
-            bf(&[2, 2]),
-            bf(&[2, 2]),
-            1,
-        ),
+        ("zero rows", AffineSpec::q8(), u(&[0, 32]), bf(&[2, 2]), bf(&[2, 2]), 1),
     ] {
         v.push(case(
             &format!("dequant_affine_bf16 {name}"),
@@ -950,9 +754,7 @@ fn sweep() -> (usize, Vec<String>) {
             Ok(()) => panic!("{}: the validator accepts this call", c.name),
         };
         let uploadable = c.operands.iter().all(|t| !t.shape().contains(&0));
-        let up = |ops: &[Tensor]| -> Vec<Tensor> {
-            ops.iter().map(|t| pool.upload(t).unwrap()).collect()
-        };
+        let up = |ops: &[Tensor]| -> Vec<Tensor> { ops.iter().map(|t| pool.upload(t).unwrap()).collect() };
         let mut modes: Vec<(&str, u64, Vec<Tensor>)> = Vec::new();
         if uploadable {
             modes.push(("a budget 0", 0, up(&c.operands)));
@@ -1044,10 +846,7 @@ fn permute_refuses_an_empty_device_view() {
     let x = g.upload(&f(&[2, 3])).unwrap();
     let empty = x.view(&[0, 3], &[3, 1], 0).unwrap();
     match g.permute(&empty, &[1, 0]) {
-        Err(OjasError::Shape {
-            op: "permute",
-            detail,
-        }) => assert_eq!(detail, "empty tensor"),
+        Err(OjasError::Shape { op: "permute", detail }) => assert_eq!(detail, "empty tensor"),
         other => panic!("expected Shape(empty tensor), got {other:?}"),
     }
     g.sync().unwrap();
@@ -1071,21 +870,14 @@ fn clip_checks_max_norm_after_the_norm_as_the_cpu_does() {
         ("clean grad, NaN max_norm", &clean, f32::NAN),
         ("clean grad, negative max_norm", &clean, -1.0),
     ] {
-        let want = format!(
-            "{:?}",
-            cpu.clip_grad_norm(&mut [grad.clone()], max_norm)
-                .unwrap_err()
-        );
+        let want = format!("{:?}", cpu.clip_grad_norm(&mut [grad.clone()], max_norm).unwrap_err());
         let mut grads = [g.upload(grad).unwrap()];
         let got = format!("{:?}", g.clip_grad_norm(&mut grads, max_norm).unwrap_err());
         assert_eq!(got, want, "{name}");
         let after = g.download(&grads[0]).unwrap().to_f32_vec().unwrap();
         let before = grad.to_f32_vec().unwrap();
         assert!(
-            after
-                .iter()
-                .zip(&before)
-                .all(|(a, b)| a.to_bits() == b.to_bits()),
+            after.iter().zip(&before).all(|(a, b)| a.to_bits() == b.to_bits()),
             "{name}: the gradient changed"
         );
         g.sync().unwrap();

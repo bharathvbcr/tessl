@@ -23,13 +23,7 @@ const LINEAR: [(usize, usize, usize); 3] = [(1, 1, 1), (73, 11, 13), (127, 67, 1
 #[test]
 #[should_panic(expected = "index 1")]
 fn comparator_rejects_a_single_perturbed_element() {
-    close(
-        "self-check",
-        &[1.0, 2.001, 3.0],
-        &[1.0, 2.0, 3.0],
-        1e-6,
-        1e-6,
-    );
+    close("self-check", &[1.0, 2.001, 3.0], &[1.0, 2.0, 3.0], 1e-6, 1e-6);
 }
 
 #[test]
@@ -62,14 +56,8 @@ fn adamw_matches_cpu_over_several_steps() {
         for step in 0..4u64 {
             let g = rand(&shape, 800 + step, 0.5);
             let dg = up(&m, &g);
-            ok(
-                "cpu adamw",
-                c.adamw_step(&mut p, &g, &mut m1, &mut m2, step, cfg),
-            );
-            ok(
-                "metal adamw",
-                m.adamw_step(&mut dp, &dg, &mut dm1, &mut dm2, step, cfg),
-            );
+            ok("cpu adamw", c.adamw_step(&mut p, &g, &mut m1, &mut m2, step, cfg));
+            ok("metal adamw", m.adamw_step(&mut dp, &dg, &mut dm1, &mut dm2, step, cfg));
         }
         same_tensor("adamw p", &dp, &p, 1e-6, 1e-5);
         same_tensor("adamw m", &dm1, &m1, 1e-7, 1e-5);
@@ -139,13 +127,7 @@ fn muon_bf16_ns5_matches_cpu_bf16() {
         nesterov: true,
         ns5: ojas_core::Ns5Precision::Bf16,
     };
-    for &(rows, cols) in &[
-        (64usize, 64usize),
-        (64, 192),
-        (192, 64),
-        (131, 67),
-        (768, 768),
-    ] {
+    for &(rows, cols) in &[(64usize, 64usize), (64, 192), (192, 64), (131, 67), (768, 768)] {
         let shape = [rows, cols];
         let g = rand(&shape, 41 + cols as u64, 1e-3);
         let mo0 = rand(&shape, 42, 1e-3);
@@ -154,10 +136,7 @@ fn muon_bf16_ns5_matches_cpu_bf16() {
         let (mut p, mut mo) = (host(&zeros, &shape), host(&down(&mo0), &shape));
         ok("cpu muon", c.muon_ns5_step(&mut p, &g, &mut mo, cfg));
         let (mut dp, mut dmo) = (up(&m, &host(&zeros, &shape)), up(&m, &mo0));
-        ok(
-            "metal muon",
-            m.muon_ns5_step(&mut dp, &up(&m, &g), &mut dmo, cfg),
-        );
+        ok("metal muon", m.muon_ns5_step(&mut dp, &up(&m, &g), &mut dmo, cfg));
         let (want, got) = (down(&p), down(&dp));
         let rel = normwise_rel(&got, &want);
         eprintln!("muon bf16 {rows}x{cols}: metal vs cpu normwise {rel:e}");
@@ -167,11 +146,7 @@ fn muon_bf16_ns5_matches_cpu_bf16() {
         );
         if rows <= cols {
             for (i, v) in got.iter().enumerate() {
-                assert_eq!(
-                    v.to_bits() & 0xffff,
-                    0,
-                    "{rows}x{cols}: value {i} ({v:e}) is not bf16"
-                );
+                assert_eq!(v.to_bits() & 0xffff, 0, "{rows}x{cols}: value {i} ({v:e}) is not bf16");
             }
         }
         same_tensor(&format!("bf16 muon {rows}x{cols} m"), &dmo, &mo, 1e-6, 1e-5);
@@ -196,13 +171,7 @@ fn clip_grad_norm_matches_cpu_and_scales_only_when_needed() {
         let got = ok("metal clip", m.clip_grad_norm(&mut dg, max_norm));
         close("clip norm", &[got], &[want], 0.0, 1e-5);
         for (i, (d, h)) in dg.iter().zip(&hg).enumerate() {
-            same_tensor(
-                &format!("clipped grad {i} (max {max_norm})"),
-                d,
-                h,
-                1e-7,
-                1e-5,
-            );
+            same_tensor(&format!("clipped grad {i} (max {max_norm})"), d, h, 1e-7, 1e-5);
         }
     }
 }
@@ -260,10 +229,7 @@ fn exact_linear_matches_cpu_bits() {
 
     let gy = host(&vec![0.25f32; 8 * 16], &[8, 16]);
     let (gx, gw) = ok("cpu bwd", c.linear_backward(&x, &w, &gy));
-    let (mgx, mgw) = ok(
-        "metal bwd",
-        m.linear_backward(&up(&m, &x), &up(&m, &w), &up(&m, &gy)),
-    );
+    let (mgx, mgw) = ok("metal bwd", m.linear_backward(&up(&m, &x), &up(&m, &w), &up(&m, &gy)));
     assert_eq!(bits_of(&mgx), bits_of(&gx), "exact linear grad input");
     assert_eq!(bits_of(&mgw), bits_of(&gw), "exact linear grad weight");
     assert_eq!(m.kernel_dispatches("matmul_fixed_order_nn_f32") - nn0, 1);
@@ -325,13 +291,7 @@ fn rms_norm_and_qk_norm_match_cpu() {
         let (dx, dw, dg) = (up(&m, &x), up(&m, &w), up(&m, &g));
         let tol = PW_ATOL * dim as f32;
         let want = ok("rms", c.rms_norm_forward(&x, &w, eps));
-        same_tensor(
-            "rms",
-            &ok("m rms", m.rms_norm_forward(&dx, &dw, eps)),
-            &want,
-            tol,
-            1e-4,
-        );
+        same_tensor("rms", &ok("m rms", m.rms_norm_forward(&dx, &dw, eps)), &want, tol, 1e-4);
         let (wx, ww) = ok("rms bwd", c.rms_norm_backward(&x, &w, &g, eps));
         let (gx, gw) = ok("m rms bwd", m.rms_norm_backward(&dx, &dw, &dg, eps));
         same_tensor("rms dx", &gx, &wx, tol, 1e-4);
@@ -403,23 +363,13 @@ fn rope_matches_cpu_in_both_layouts() {
 #[test]
 fn embedding_matches_cpu_including_repeated_ids() {
     let (m, c) = (metal(), cpu());
-    for &(vocab, dim, n) in &[
-        (1usize, 1usize, 1usize),
-        (73, 11, 13 * 5),
-        (127, 67, 131 * 3),
-    ] {
+    for &(vocab, dim, n) in &[(1usize, 1usize, 1usize), (73, 11, 13 * 5), (127, 67, 131 * 3)] {
         let table = rand(&[vocab, dim], vocab as u64, 1.0);
         let tok = host_u32(&ids(n, n as u64, vocab as u32), &[n]);
         let g = rand(&[n, dim], 5, 1.0);
         let (dt, di, dg) = (up(&m, &table), up(&m, &tok), up(&m, &g));
         let want = ok("embed", c.embedding_forward(&table, &tok));
-        same_tensor(
-            "embed",
-            &ok("m", m.embedding_forward(&dt, &di)),
-            &want,
-            0.0,
-            0.0,
-        );
+        same_tensor("embed", &ok("m", m.embedding_forward(&dt, &di)), &want, 0.0, 0.0);
         let want = ok("embed bwd", c.embedding_backward(&table, &tok, &g));
         // Both sum each row's gradients in ascending token order.
         same_tensor(
@@ -467,10 +417,7 @@ fn cross_entropy_matches_cpu_with_and_without_ignore() {
             t[0] = ignore;
             let ht = host_u32(&t, &[rows]);
             let dt = up(&m, &ht);
-            let want = ok(
-                "ce ign",
-                c.cross_entropy_mean_forward(&logits, &ht, Some(ignore)),
-            );
+            let want = ok("ce ign", c.cross_entropy_mean_forward(&logits, &ht, Some(ignore)));
             same_tensor(
                 "ce ign",
                 &ok("m", m.cross_entropy_mean_forward(&dl, &dt, Some(ignore))),
@@ -478,10 +425,7 @@ fn cross_entropy_matches_cpu_with_and_without_ignore() {
                 1e-5,
                 1e-5,
             );
-            let want = ok(
-                "ce ign bwd",
-                c.cross_entropy_mean_backward(&logits, &ht, Some(ignore)),
-            );
+            let want = ok("ce ign bwd", c.cross_entropy_mean_backward(&logits, &ht, Some(ignore)));
             same_tensor(
                 "ce ign bwd",
                 &ok("m", m.cross_entropy_mean_backward(&dl, &dt, Some(ignore))),
@@ -506,29 +450,17 @@ fn per_head_gate_matches_cpu() {
         let bias = rand(&[h], 3, 1.0);
         let a = rand(&[b, t, h, dh], 4, 1.0);
         let g = rand(&[b, t, h, dh], 5, 1.0);
-        let d = [
-            up(&m, &x),
-            up(&m, &w),
-            up(&m, &bias),
-            up(&m, &a),
-            up(&m, &g),
-        ];
+        let d = [up(&m, &x), up(&m, &w), up(&m, &bias), up(&m, &a), up(&m, &g)];
         let tol = GEMM_ATOL * din.max(dh * b * t) as f32;
         let want = ok("gate", c.per_head_sigmoid_gate_forward(&x, &w, &bias, &a));
         same_tensor(
             "gate",
-            &ok(
-                "m",
-                m.per_head_sigmoid_gate_forward(&d[0], &d[1], &d[2], &d[3]),
-            ),
+            &ok("m", m.per_head_sigmoid_gate_forward(&d[0], &d[1], &d[2], &d[3])),
             &want,
             tol,
             GEMM_RTOL,
         );
-        let want = ok(
-            "gate bwd",
-            c.per_head_sigmoid_gate_backward(&x, &w, &bias, &a, &g),
-        );
+        let want = ok("gate bwd", c.per_head_sigmoid_gate_backward(&x, &w, &bias, &a, &g));
         let got = ok(
             "m gate bwd",
             m.per_head_sigmoid_gate_backward(&d[0], &d[1], &d[2], &d[3], &d[4]),
@@ -536,13 +468,7 @@ fn per_head_gate_matches_cpu() {
         same_tensor("gate dx", &got.input, &want.input, tol, GEMM_RTOL);
         same_tensor("gate dw", &got.weight, &want.weight, tol, GEMM_RTOL);
         same_tensor("gate db", &got.bias, &want.bias, tol, GEMM_RTOL);
-        same_tensor(
-            "gate dattn",
-            &got.attn_out,
-            &want.attn_out,
-            PW_ATOL,
-            PW_RTOL,
-        );
+        same_tensor("gate dattn", &got.attn_out, &want.attn_out, PW_ATOL, PW_RTOL);
     }
 }
 
@@ -567,23 +493,14 @@ fn value_residual_matches_cpu() {
             PW_ATOL,
             PW_RTOL,
         );
-        let want = ok(
-            "vres bwd",
-            c.value_residual_blend_backward(&v, &v0, &lam, &g),
-        );
+        let want = ok("vres bwd", c.value_residual_blend_backward(&v, &v0, &lam, &g));
         let got = ok(
             "m vres bwd",
             m.value_residual_blend_backward(&d[0], &d[1], &d[2], &d[3]),
         );
         same_tensor("vres dv", &got.value, &want.value, PW_ATOL, PW_RTOL);
         same_tensor("vres dv0", &got.value0, &want.value0, PW_ATOL, PW_RTOL);
-        same_tensor(
-            "vres dlam",
-            &got.lambda,
-            &want.lambda,
-            1e-6 * n as f32,
-            1e-4,
-        );
+        same_tensor("vres dlam", &got.lambda, &want.lambda, 1e-6 * n as f32, 1e-4);
     }
 }
 
@@ -603,14 +520,10 @@ fn causal_attention_matches_cpu_across_t_heads_and_head_dim() {
                 let g = rand(&shape, s + 3, 1.0);
                 let dd = [up(&m, &q), up(&m, &k), up(&m, &v), up(&m, &g)];
                 let tag = format!("sdpa t{t} h{h} d{d}");
-                let want = ok(
-                    &tag,
-                    c.causal_sdpa_forward(&q, &k, &v, None).map(|(y, _)| y),
-                );
+                let want = ok(&tag, c.causal_sdpa_forward(&q, &k, &v, None).map(|(y, _)| y));
                 let got = ok(
                     &tag,
-                    m.causal_sdpa_forward(&dd[0], &dd[1], &dd[2], None)
-                        .map(|(y, _)| y),
+                    m.causal_sdpa_forward(&dd[0], &dd[1], &dd[2], None).map(|(y, _)| y),
                 );
                 same_tensor(&tag, &got, &want, 2e-5, 1e-4);
                 let (wq, wk, wv) = ok(&tag, c.causal_sdpa_backward_recompute(&q, &k, &v, &g, None));
@@ -643,13 +556,7 @@ fn pointwise_ops_match_cpu() {
         let (da, db, dg) = (up(&m, &a), up(&m, &b), up(&m, &g));
 
         let want = ok("silu", c.silu_forward(&a));
-        same_tensor(
-            "silu",
-            &ok("m silu", m.silu_forward(&da)),
-            &want,
-            PW_ATOL,
-            PW_RTOL,
-        );
+        same_tensor("silu", &ok("m silu", m.silu_forward(&da)), &want, PW_ATOL, PW_RTOL);
         let want = ok("silu bwd", c.silu_backward(&a, &g));
         same_tensor(
             "silu bwd",
@@ -660,13 +567,7 @@ fn pointwise_ops_match_cpu() {
         );
 
         let want = ok("mul", c.mul_forward(&a, &b));
-        same_tensor(
-            "mul",
-            &ok("m mul", m.mul_forward(&da, &db)),
-            &want,
-            PW_ATOL,
-            PW_RTOL,
-        );
+        same_tensor("mul", &ok("m mul", m.mul_forward(&da, &db)), &want, PW_ATOL, PW_RTOL);
         let (wa, wb) = ok("mul bwd", c.mul_backward(&a, &b, &g));
         let (ga, gb) = ok("m mul bwd", m.mul_backward(&da, &db, &dg));
         same_tensor("mul da", &ga, &wa, PW_ATOL, PW_RTOL);

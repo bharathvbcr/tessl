@@ -67,10 +67,7 @@ impl Net {
         Self {
             w1: f(&self.w1),
             w2: f(&self.w2),
-            m: [
-                (f(&self.m[0].0), f(&self.m[0].1)),
-                (f(&self.m[1].0), f(&self.m[1].1)),
-            ],
+            m: [(f(&self.m[0].0), f(&self.m[0].1)), (f(&self.m[1].0), f(&self.m[1].1))],
         }
     }
 }
@@ -109,8 +106,7 @@ fn step<Bk: Backend>(b: &Bk, n: &mut Net, x: &Tensor, y: &Tensor) -> Result<f32,
 #[test]
 fn an_mlp_step_on_a_reader_batch_matches_cpu_within_the_fast_tolerance() {
     let (img, lab) = idx_fixture();
-    let set =
-        ImageSet::from_mnist(Cursor::new(img), Cursor::new(lab), &Budget::new(1 << 24)).unwrap();
+    let set = ImageSet::from_mnist(Cursor::new(img), Cursor::new(lab), &Budget::new(1 << 24)).unwrap();
     let cfg = ImageSamplerConfig {
         batch: BATCH,
         seed: 7,
@@ -132,20 +128,8 @@ fn an_mlp_step_on_a_reader_batch_matches_cpu_within_the_fast_tolerance() {
     let metal_before = ok("metal step", step(&m, &mut dn, &dx, &dy));
     let cpu_after = ok("cpu loss", loss(&c, &hn, &x, &y));
     let metal_after = ok("metal loss", loss(&m, &dn, &dx, &dy));
-    close(
-        "loss before the step",
-        &[metal_before],
-        &[cpu_before],
-        0.0,
-        LOSS_RTOL,
-    );
-    close(
-        "loss after the step",
-        &[metal_after],
-        &[cpu_after],
-        0.0,
-        LOSS_RTOL,
-    );
+    close("loss before the step", &[metal_before], &[cpu_before], 0.0, LOSS_RTOL);
+    close("loss after the step", &[metal_after], &[cpu_after], 0.0, LOSS_RTOL);
     assert!(
         cpu_after < cpu_before && metal_after < metal_before,
         "the step did not lower the loss: cpu {cpu_before} -> {cpu_after}, metal {metal_before} -> {metal_after}"

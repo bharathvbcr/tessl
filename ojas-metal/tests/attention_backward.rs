@@ -89,11 +89,7 @@ fn backward_is_deterministic() {
             "again",
             m.causal_sdpa_backward_recompute(&d[0], &d[1], &d[2], &d[3], None),
         );
-        for (a, b) in [
-            (&first.0, &again.0),
-            (&first.1, &again.1),
-            (&first.2, &again.2),
-        ] {
+        for (a, b) in [(&first.0, &again.0), (&first.1, &again.1), (&first.2, &again.2)] {
             let (a, b) = (down(a), down(b));
             assert!(
                 a.iter().zip(&b).all(|(x, y)| x.to_bits() == y.to_bits()),
@@ -122,13 +118,7 @@ fn backward_reads_views_at_unaligned_offsets() {
     }
     let (wq, wk, wv) = ok(
         "cpu",
-        c.causal_sdpa_backward_recompute(
-            &host_inputs[0],
-            &host_inputs[1],
-            &host_inputs[2],
-            &host_inputs[3],
-            None,
-        ),
+        c.causal_sdpa_backward_recompute(&host_inputs[0], &host_inputs[1], &host_inputs[2], &host_inputs[3], None),
     );
     let (gq, gk, gv) = ok(
         "metal",
@@ -149,10 +139,7 @@ fn non_finite_inputs_and_overflowing_scores_are_refused() {
     // q, k, v, output, lse, grad_output: a clean forward's output and lse,
     // then one operand of six poisoned.
     let qkv: Vec<Tensor> = (0..3).map(|i| rand(&shape, 90 + i, 1.0)).collect();
-    let (out, lse) = ok(
-        "cpu forward",
-        c.causal_sdpa_forward(&qkv[0], &qkv[1], &qkv[2], None),
-    );
+    let (out, lse) = ok("cpu forward", c.causal_sdpa_forward(&qkv[0], &qkv[1], &qkv[2], None));
     let clean = [
         qkv[0].clone(),
         qkv[1].clone(),
@@ -170,12 +157,7 @@ fn non_finite_inputs_and_overflowing_scores_are_refused() {
             ins[which] = host(&vals, ins[which].shape());
             let d: Vec<Tensor> = ins.iter().map(|t| up(&m, t)).collect();
             let r = m.causal_sdpa_backward(&d[0], &d[1], &d[2], &d[3], &d[4], &d[5], None);
-            deferred(
-                &m,
-                &format!("operand {which} = {bad}"),
-                r,
-                "causal_sdpa_backward",
-            );
+            deferred(&m, &format!("operand {which} = {bad}"), r, "causal_sdpa_backward");
         }
     }
     // Finite operands whose scores overflow f32.

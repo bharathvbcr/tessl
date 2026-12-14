@@ -29,8 +29,7 @@ use std::collections::HashMap;
 
 use common::*;
 use ojas_core::{
-    Backend, BackendCore, BackendModule, Budget, Conv2dParams, ConvGrad, ConvTranspose2dParams,
-    OjasError, Tensor,
+    Backend, BackendCore, BackendModule, Budget, Conv2dParams, ConvGrad, ConvTranspose2dParams, OjasError, Tensor,
 };
 use ojas_metal::MetalBackend;
 use ojas_test_support::refusal::refuses_and_leaves_live_unchanged;
@@ -88,10 +87,7 @@ fn make(what: &str, kind: Kind, x: &[usize], w: &[usize], with_bias: bool, seed:
     let bias = with_bias.then(|| rand(&[out_ch], seed + 2, 1.0));
     let y = match kind {
         Kind::Conv(p) => ok("forward", c.conv2d_forward(&xt, &wt, bias.as_ref(), p)),
-        Kind::Transpose(p) => ok(
-            "forward",
-            c.conv_transpose2d_forward(&xt, &wt, bias.as_ref(), p),
-        ),
+        Kind::Transpose(p) => ok("forward", c.conv_transpose2d_forward(&xt, &wt, bias.as_ref(), p)),
     };
     let gy = rand(y.shape(), seed + 3, 1.0);
     Case {
@@ -170,10 +166,7 @@ fn sam_cases() -> Vec<Case> {
 /// The gradients of `case` on `be`, with the operands as given.
 fn grads(be: &impl Backend, case: &Case, x: &Tensor, w: &Tensor, gy: &Tensor) -> ConvGrad {
     match case.kind {
-        Kind::Conv(p) => ok(
-            &case.what,
-            be.conv2d_backward(x, w, case.bias.as_ref(), gy, p),
-        ),
+        Kind::Conv(p) => ok(&case.what, be.conv2d_backward(x, w, case.bias.as_ref(), gy, p)),
         Kind::Transpose(p) => ok(
             &case.what,
             be.conv_transpose2d_backward(x, w, case.bias.as_ref(), gy, p),
@@ -241,11 +234,7 @@ fn each_route_runs_its_own_kernels() {
             // gy as im2col columns, no col2im
             Kind::Transpose(_) => [1, 0, 0, 0, bias],
         };
-        assert_eq!(
-            ran, want,
-            "{}: [im2col, col2im, dw_x, dw_w, chan_sum]",
-            case.what
-        );
+        assert_eq!(ran, want, "{}: [im2col, col2im, dw_x, dw_w, chan_sum]", case.what);
     }
 }
 
@@ -255,18 +244,8 @@ fn a_result_repeats_bit_for_bit() {
     for case in sam_cases() {
         let a = on_metal(&m, &case);
         let b = on_metal(&m, &case);
-        assert_eq!(
-            bits(&down(&a.input)),
-            bits(&down(&b.input)),
-            "{} dx",
-            case.what
-        );
-        assert_eq!(
-            bits(&down(&a.weight)),
-            bits(&down(&b.weight)),
-            "{} dw",
-            case.what
-        );
+        assert_eq!(bits(&down(&a.input)), bits(&down(&b.input)), "{} dx", case.what);
+        assert_eq!(bits(&down(&a.weight)), bits(&down(&b.weight)), "{} dw", case.what);
         if let (Some(x), Some(y)) = (&a.bias, &b.bias) {
             assert_eq!(bits(&down(x)), bits(&down(y)), "{} db", case.what);
         }
@@ -277,22 +256,8 @@ fn a_result_repeats_bit_for_bit() {
 fn other_strides_paddings_and_odd_extents_match_cpu() {
     let (m, c) = (metal(), cpu());
     let cases = [
-        make(
-            "3x3 s2 p0",
-            conv(2, 0, 1),
-            &[1, 3, 12, 9],
-            &[5, 3, 3, 3],
-            true,
-            300,
-        ),
-        make(
-            "5x5 s3 p2",
-            conv(3, 2, 1),
-            &[2, 2, 14, 11],
-            &[3, 2, 5, 5],
-            false,
-            310,
-        ),
+        make("3x3 s2 p0", conv(2, 0, 1), &[1, 3, 12, 9], &[5, 3, 3, 3], true, 300),
+        make("5x5 s3 p2", conv(3, 2, 1), &[2, 2, 14, 11], &[3, 2, 5, 5], false, 310),
         make(
             "kernel as large as the padded image",
             conv(1, 1, 1),
@@ -301,14 +266,7 @@ fn other_strides_paddings_and_odd_extents_match_cpu() {
             true,
             320,
         ),
-        make(
-            "one pixel",
-            conv(1, 0, 1),
-            &[1, 1, 1, 1],
-            &[1, 1, 1, 1],
-            true,
-            330,
-        ),
+        make("one pixel", conv(1, 0, 1), &[1, 1, 1, 1], &[1, 1, 1, 1], true, 330),
         make(
             "depthwise 3x3 s2 p1",
             conv(2, 1, 4),
@@ -357,14 +315,7 @@ fn other_strides_paddings_and_odd_extents_match_cpu() {
 #[test]
 fn offset_device_views_give_the_cpu_answer() {
     let (m, c) = (metal(), cpu());
-    let case = make(
-        "3x3 p1 views",
-        conv(1, 1, 1),
-        &[1, 3, 6, 6],
-        &[4, 3, 3, 3],
-        true,
-        400,
-    );
+    let case = make("3x3 p1 views", conv(1, 1, 1), &[1, 3, 6, 6], &[4, 3, 3, 3], true, 400);
     let want = grads(&c, &case, &case.x, &case.w, &case.gy);
     let bias = case.bias.as_ref().map(|b| offset_view(&m, b, 7, 404));
     let dev = Case {
@@ -407,10 +358,7 @@ fn offset_device_views_give_the_cpu_answer() {
 
 fn assert_unsupported(what: &str, op: &str, r: Result<ConvGrad, OjasError>, needles: &[&str]) {
     match r {
-        Err(OjasError::Unsupported {
-            op: got,
-            ref detail,
-        }) => {
+        Err(OjasError::Unsupported { op: got, ref detail }) => {
             assert_eq!(got, op, "{what}");
             for n in needles {
                 assert!(detail.contains(n), "{what}: the detail names {n}: {detail}");
@@ -483,8 +431,7 @@ fn a_configuration_the_kernels_do_not_cover_is_unsupported_and_named() {
         ),
     ];
     for (what, p) in t_cases {
-        let out = ojas_core::conv_transpose2d_forward_dims(&x, &wt, None, p)
-            .expect("the validator accepts it");
+        let out = ojas_core::conv_transpose2d_forward_dims(&x, &wt, None, p).expect("the validator accepts it");
         let gy = up(&m, &rand(&out.out_shape(), 505, 1.0));
         assert_unsupported(
             what,
@@ -532,14 +479,7 @@ fn host_operands_and_malformed_calls_are_refused_as_the_validator_refuses() {
 #[test]
 fn a_non_finite_operand_is_a_deferred_fault_under_the_backward() {
     let m = metal();
-    let good = make(
-        "nan",
-        conv(1, 1, 1),
-        &[1, 2, 5, 5],
-        &[3, 2, 3, 3],
-        true,
-        700,
-    );
+    let good = make("nan", conv(1, 1, 1), &[1, 2, 5, 5], &[3, 2, 3, 3], true, 700);
     let poison = |t: &Tensor| {
         let mut v = down(&up(&m, t));
         v[1] = f32::NAN;
@@ -547,9 +487,7 @@ fn a_non_finite_operand_is_a_deferred_fault_under_the_backward() {
     };
     let (x, w, gy) = (up(&m, &good.x), up(&m, &good.w), up(&m, &good.gy));
     let bias = good.bias.as_ref().map(|b| up(&m, b));
-    let Kind::Conv(p) = good.kind else {
-        unreachable!()
-    };
+    let Kind::Conv(p) = good.kind else { unreachable!() };
     deferred(
         &m,
         "nan x",
@@ -576,17 +514,8 @@ fn a_non_finite_operand_is_a_deferred_fault_under_the_backward() {
         "conv2d_backward",
     );
     // The depthwise and transposed routes scan as well.
-    let dw = make(
-        "nan depthwise",
-        conv(1, 3, 3),
-        &[1, 3, 8, 8],
-        &[3, 1, 7, 7],
-        false,
-        710,
-    );
-    let Kind::Conv(dp) = dw.kind else {
-        unreachable!()
-    };
+    let dw = make("nan depthwise", conv(1, 3, 3), &[1, 3, 8, 8], &[3, 1, 7, 7], false, 710);
+    let Kind::Conv(dp) = dw.kind else { unreachable!() };
     deferred(
         &m,
         "nan depthwise gy",
@@ -610,13 +539,7 @@ fn a_non_finite_operand_is_a_deferred_fault_under_the_backward() {
     deferred(
         &m,
         "nan transpose gy",
-        m.conv_transpose2d_backward(
-            &up(&m, &tp.x),
-            &up(&m, &tp.w),
-            None,
-            &poison(&tp.gy),
-            tparams,
-        ),
+        m.conv_transpose2d_backward(&up(&m, &tp.x), &up(&m, &tp.w), None, &poison(&tp.gy), tparams),
         "conv_transpose2d_backward",
     );
     // A clean call afterwards still works.
@@ -639,9 +562,7 @@ fn scratch_that_does_not_fit_the_budget_is_refused() {
     );
     let (x, w, gy) = (up(&m, &case.x), up(&m, &case.w), up(&m, &case.gy));
     let bias = case.bias.as_ref().map(|b| up(&m, b));
-    let Kind::Conv(p) = case.kind else {
-        unreachable!()
-    };
+    let Kind::Conv(p) = case.kind else { unreachable!() };
     refuses_and_leaves_live_unchanged(
         "conv2d_backward past the budget",
         || ok("live", m.budget().live_bytes()),
@@ -674,9 +595,8 @@ fn pair(v: &str) -> [usize; 2] {
 }
 
 fn parse_golden() -> Vec<Golden> {
-    let text = std::fs::read_to_string(GOLDEN).unwrap_or_else(|e| {
-        panic!("{GOLDEN}: {e} (run ojas-oracle/python/conv_backward_fixture.py)")
-    });
+    let text = std::fs::read_to_string(GOLDEN)
+        .unwrap_or_else(|e| panic!("{GOLDEN}: {e} (run ojas-oracle/python/conv_backward_fixture.py)"));
     let mut lines = text.lines();
     assert_eq!(lines.next(), Some("ojas-conv-bwd-golden-v1"));
     assert!(lines.next().is_some_and(|l| l.starts_with("torch ")));
@@ -704,10 +624,7 @@ fn parse_golden() -> Vec<Golden> {
             }
             "t" => {
                 let g = cur.as_mut().expect("t outside a case");
-                let dims: Vec<usize> = parts[3]
-                    .split(',')
-                    .map(|d| d.parse().expect("dim"))
-                    .collect();
+                let dims: Vec<usize> = parts[3].split(',').map(|d| d.parse().expect("dim")).collect();
                 match parts[2] {
                     "f32" => {
                         let v = parts[4..]
@@ -797,7 +714,10 @@ fn gradients_match_torch_autograd_per_configuration() {
                 let err64 = normalized(&values, &g.f64s[&format!("{name}_64")]);
                 let want32: Vec<f64> = g.f32s[name].1.iter().copied().map(f64::from).collect();
                 let err32 = normalized(&values, &want32);
-                eprintln!("TORCH {:<24} {backend:<5} {name}: vs f64 {err64:.2e}, vs torch f32 {err32:.2e}", g.name);
+                eprintln!(
+                    "TORCH {:<24} {backend:<5} {name}: vs f64 {err64:.2e}, vs torch f32 {err32:.2e}",
+                    g.name
+                );
                 assert!(
                     err64 <= TORCH_TOL,
                     "{} {backend} {name}: normalized error {err64:e} over the float64 gradient",

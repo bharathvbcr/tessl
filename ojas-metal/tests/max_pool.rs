@@ -20,8 +20,7 @@ mod common;
 
 use common::*;
 use ojas_core::{
-    max_pool2d_backward_dims, max_pool2d_forward_dims, BackendCore, BackendModule, DType,
-    OjasError, Tensor,
+    max_pool2d_backward_dims, max_pool2d_forward_dims, BackendCore, BackendModule, DType, OjasError, Tensor,
 };
 use ojas_metal::MetalBackend;
 
@@ -37,36 +36,22 @@ fn check(m: &MetalBackend, what: &str, x: &Tensor, k: [usize; 2], s: [usize; 2])
     let before = m.kernel_dispatches(FWD);
     let got = ok("metal forward", m.max_pool2d_forward(&dx, k, s));
     ok("sync", m.sync());
-    assert_eq!(
-        m.kernel_dispatches(FWD),
-        before + 1,
-        "{what}: forward kernel"
-    );
+    assert_eq!(m.kernel_dispatches(FWD), before + 1, "{what}: forward kernel");
     same_bits(&format!("{what} forward"), &got, &want);
 
     let dy = rand(want.shape(), 99, 1.0);
     let want_dx = ok("cpu backward", c.max_pool2d_backward(x, &dy, k, s));
     let before = m.kernel_dispatches(BWD);
-    let got_dx = ok(
-        "metal backward",
-        m.max_pool2d_backward(&dx, &up(m, &dy), k, s),
-    );
+    let got_dx = ok("metal backward", m.max_pool2d_backward(&dx, &up(m, &dy), k, s));
     ok("sync", m.sync());
-    assert_eq!(
-        m.kernel_dispatches(BWD),
-        before + 1,
-        "{what}: backward kernel"
-    );
+    assert_eq!(m.kernel_dispatches(BWD), before + 1, "{what}: backward kernel");
     same_bits(&format!("{what} backward"), &got_dx, &want_dx);
 }
 
 /// Values drawn from {0, 1, 2}: most windows tie.
 fn ties(shape: &[usize], seed: u64) -> Tensor {
     let n = shape.iter().product();
-    let data: Vec<f32> = values(n, seed, 1.0)
-        .iter()
-        .map(|v| (v * 1.5).round() + 1.0)
-        .collect();
+    let data: Vec<f32> = values(n, seed, 1.0).iter().map(|v| (v * 1.5).round() + 1.0).collect();
     host(&data, shape)
 }
 
@@ -87,23 +72,13 @@ fn sam_neck_shape_matches_cpu() {
 fn odd_floor_overlapping_and_strided_shapes_match_cpu() {
     let m = metal();
     let cases = [
-        (
-            "odd 7x9 k2 s2 (floor remainder)",
-            [2, 3, 7, 9],
-            [2, 2],
-            [2, 2],
-        ),
+        ("odd 7x9 k2 s2 (floor remainder)", [2, 3, 7, 9], [2, 2], [2, 2]),
         ("odd 97x61 k2 s2", [2, 3, 97, 61], [2, 2], [2, 2]),
         ("k3 s1 overlapping", [1, 4, 9, 11], [3, 3], [1, 1]),
         ("k3 s2 overlapping", [2, 2, 33, 31], [3, 3], [2, 2]),
         ("rect k2x3 s1x2", [1, 3, 5, 8], [2, 3], [1, 2]),
         ("rect k3x2 s2x1", [1, 3, 8, 5], [3, 2], [2, 1]),
-        (
-            "stride past the kernel k2 s3",
-            [1, 2, 11, 10],
-            [2, 2],
-            [3, 3],
-        ),
+        ("stride past the kernel k2 s3", [1, 2, 11, 10], [2, 2], [3, 3]),
         ("1x1 kernel", [2, 2, 5, 6], [1, 1], [1, 1]),
         ("1x1 kernel stride 2", [1, 2, 6, 7], [1, 1], [2, 2]),
         ("window is the image", [3, 2, 4, 5], [4, 5], [1, 1]),
@@ -137,39 +112,18 @@ fn ties_go_to_the_first_maximum_as_on_the_cpu() {
     check(&m, "ints k2 s2", &ties(&[2, 4, 12, 12], 3), [2, 2], [2, 2]);
     check(&m, "ints k3 s1", &ties(&[1, 3, 10, 9], 4), [3, 3], [1, 1]);
     check(&m, "ints k3 s2", &ties(&[2, 2, 15, 13], 5), [3, 3], [2, 2]);
-    check(
-        &m,
-        "ints k2x3 s1x2",
-        &ties(&[1, 2, 7, 11], 6),
-        [2, 3],
-        [1, 2],
-    );
+    check(&m, "ints k2x3 s1x2", &ties(&[1, 2, 7, 11], 6), [2, 3], [1, 2]);
 }
 
 #[test]
 fn positive_and_negative_zero_tie_and_keep_the_winners_own_bits() {
     let m = metal();
     let n = 2 * 3 * 6 * 6;
-    let data: Vec<f32> = ids(n, 7, 2)
-        .iter()
-        .map(|&b| if b == 0 { 0.0 } else { -0.0 })
-        .collect();
+    let data: Vec<f32> = ids(n, 7, 2).iter().map(|&b| if b == 0 { 0.0 } else { -0.0 }).collect();
     // `0.0 > -0.0` is false, so the first zero of a window wins whatever its
     // sign, and the forward writes that zero's bits.
-    check(
-        &m,
-        "signed zeros k2 s2",
-        &host(&data, &[2, 3, 6, 6]),
-        [2, 2],
-        [2, 2],
-    );
-    check(
-        &m,
-        "signed zeros k3 s1",
-        &host(&data, &[2, 3, 6, 6]),
-        [3, 3],
-        [1, 1],
-    );
+    check(&m, "signed zeros k2 s2", &host(&data, &[2, 3, 6, 6]), [2, 2], [2, 2]);
+    check(&m, "signed zeros k3 s1", &host(&data, &[2, 3, 6, 6]), [3, 3], [1, 1]);
 }
 
 #[test]
@@ -235,25 +189,14 @@ fn both_backends_match_the_torch_golden_bit_for_bit() {
         assert_eq!(lines.next(), Some("end"), "{name}");
 
         let cpu_y = ok("cpu forward", c.max_pool2d_forward(&x, k, s));
-        assert_eq!(
-            bits(&down_host(&cpu_y)),
-            bits(&down_host(&y)),
-            "{name}: cpu forward"
-        );
+        assert_eq!(bits(&down_host(&cpu_y)), bits(&down_host(&y)), "{name}: cpu forward");
         let cpu_dx = ok("cpu backward", c.max_pool2d_backward(&x, &gy, k, s));
-        assert_eq!(
-            bits(&down_host(&cpu_dx)),
-            bits(&down_host(&dx)),
-            "{name}: cpu backward"
-        );
+        assert_eq!(bits(&down_host(&cpu_dx)), bits(&down_host(&dx)), "{name}: cpu backward");
 
         let got = ok("metal forward", m.max_pool2d_forward(&up(&m, &x), k, s));
         ok("sync", m.sync());
         same_bits(&format!("{name} forward vs torch"), &got, &y);
-        let got = ok(
-            "metal backward",
-            m.max_pool2d_backward(&up(&m, &x), &up(&m, &gy), k, s),
-        );
+        let got = ok("metal backward", m.max_pool2d_backward(&up(&m, &x), &up(&m, &gy), k, s));
         ok("sync", m.sync());
         same_bits(&format!("{name} backward vs torch"), &got, &dx);
         cases += 1;
@@ -275,37 +218,20 @@ fn a_malformed_call_is_refused_as_the_validator_refuses_it() {
         ("zero stride", x.clone(), [2, 2], [2, 0]),
         ("kernel taller than the image", x.clone(), [7, 2], [1, 1]),
         ("kernel wider than the image", x.clone(), [2, 7], [1, 1]),
-        (
-            "u32 input",
-            host_u32(&[0; 72], &[1, 2, 6, 6]),
-            [2, 2],
-            [2, 2],
-        ),
+        ("u32 input", host_u32(&[0; 72], &[1, 2, 6, 6]), [2, 2], [2, 2]),
     ];
     for (what, x, k, s) in cases {
         let want = max_pool2d_forward_dims(&x, k, s).expect_err(what);
         let err = m.max_pool2d_forward(&x, k, s).expect_err(what);
-        assert_eq!(
-            format!("{err:?}"),
-            format!("{want:?}"),
-            "{what} forward (host)"
-        );
+        assert_eq!(format!("{err:?}"), format!("{want:?}"), "{what} forward (host)");
         let dy = rand(&[1, 2, 3, 3], 31, 1.0);
         let want = max_pool2d_backward_dims(&x, &dy, k, s).expect_err(what);
         let err = m.max_pool2d_backward(&x, &dy, k, s).expect_err(what);
-        assert_eq!(
-            format!("{err:?}"),
-            format!("{want:?}"),
-            "{what} backward (host)"
-        );
+        assert_eq!(format!("{err:?}"), format!("{want:?}"), "{what} backward (host)");
         if x.dtype() == DType::F32 && x.shape().iter().all(|&d| d > 0) {
             let err = m.max_pool2d_forward(&up(&m, &x), k, s).expect_err(what);
             let want = max_pool2d_forward_dims(&x, k, s).expect_err(what);
-            assert_eq!(
-                format!("{err:?}"),
-                format!("{want:?}"),
-                "{what} forward (device)"
-            );
+            assert_eq!(format!("{err:?}"), format!("{want:?}"), "{what} forward (device)");
         }
     }
     // A gradient of the wrong shape or dtype.
@@ -314,9 +240,7 @@ fn a_malformed_call_is_refused_as_the_validator_refuses_it() {
         ("u32 gradient", host_u32(&[0; 18], &[1, 2, 3, 3])),
     ] {
         let want = max_pool2d_backward_dims(&x, &dy, [2, 2], [2, 2]).expect_err(what);
-        let err = m
-            .max_pool2d_backward(&up(&m, &x), &dy, [2, 2], [2, 2])
-            .expect_err(what);
+        let err = m.max_pool2d_backward(&up(&m, &x), &dy, [2, 2], [2, 2]).expect_err(what);
         assert_eq!(format!("{err:?}"), format!("{want:?}"), "{what}");
     }
     ok("sync", m.sync());
@@ -376,12 +300,7 @@ fn a_non_finite_input_is_a_deferred_fault_under_the_op_name() {
                 "the CPU refuses {bad} at ({row}, {col}): {cpu_result:?}"
             );
             let r = m.max_pool2d_forward(&up(&m, &x), [2, 2], [2, 2]);
-            deferred(
-                &m,
-                &format!("{bad} at ({row}, {col})"),
-                r,
-                "max_pool2d_forward",
-            );
+            deferred(&m, &format!("{bad} at ({row}, {col})"), r, "max_pool2d_forward");
         }
     }
 }
@@ -451,10 +370,7 @@ fn only_the_output_is_charged() {
 
     let t = tight(backward);
     let (dx, dd) = (ok("upload", t.upload(&x)), ok("upload", t.upload(&dy)));
-    let g = ok(
-        "tight backward",
-        t.max_pool2d_backward(&dx, &dd, [2, 2], [2, 2]),
-    );
+    let g = ok("tight backward", t.max_pool2d_backward(&dx, &dd, [2, 2], [2, 2]));
     ok("sync", t.sync());
     assert_eq!(g.shape(), [1, 1, 64, 64]);
 
@@ -462,8 +378,5 @@ fn only_the_output_is_charged() {
     let t = tight(forward - 4);
     let dx = ok("upload", t.upload(&x));
     let r = t.max_pool2d_forward(&dx, [2, 2], [2, 2]);
-    assert!(
-        matches!(r, Err(OjasError::CapacityExceeded { .. })),
-        "{r:?}"
-    );
+    assert!(matches!(r, Err(OjasError::CapacityExceeded { .. })), "{r:?}");
 }

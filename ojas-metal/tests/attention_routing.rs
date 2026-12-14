@@ -33,13 +33,7 @@ fn qkv(b: usize, h: usize, t: usize, d: usize, seed: u64) -> [Tensor; 3] {
 }
 
 /// Dispatches one `attention_forward` encodes, after the backend is idle.
-fn dispatches_of(
-    m: &MetalBackend,
-    q: &Tensor,
-    k: &Tensor,
-    v: &Tensor,
-    opts: AttentionOpts<'_>,
-) -> u64 {
+fn dispatches_of(m: &MetalBackend, q: &Tensor, k: &Tensor, v: &Tensor, opts: AttentionOpts<'_>) -> u64 {
     ok("sync", m.sync());
     let before = m.dispatches();
     let out = ok("attention_forward", m.attention_forward(q, k, v, opts));
@@ -73,18 +67,10 @@ fn routed_matches_cpu(d: usize) {
     {
         let seed = 10 * i as u64;
         let [q, k, v] = qkv(b, h, t, d, seed + d as u64);
-        let want = ok(
-            "cpu",
-            c.attention_forward(&q, &k, &v, AttentionOpts::default()),
-        );
+        let want = ok("cpu", c.attention_forward(&q, &k, &v, AttentionOpts::default()));
         let got = ok(
             "metal",
-            m.attention_forward(
-                &up(&m, &q),
-                &up(&m, &k),
-                &up(&m, &v),
-                AttentionOpts::default(),
-            ),
+            m.attention_forward(&up(&m, &q), &up(&m, &k), &up(&m, &v), AttentionOpts::default()),
         );
         ok("sync", m.sync());
         same_tensor(&format!("[{b},{h},{t},{d}]"), &got, &want, tol(t), 1e-4);
@@ -113,19 +99,10 @@ fn routed_matches_general(d: usize, shapes: &[(usize, usize, usize)]) {
             "general",
             m.attention_forward_saving(&dq, &dk, &dv, AttentionOpts::default()),
         );
-        let got = ok(
-            "routed",
-            m.attention_forward(&dq, &dk, &dv, AttentionOpts::default()),
-        );
+        let got = ok("routed", m.attention_forward(&dq, &dk, &dv, AttentionOpts::default()));
         ok("sync", m.sync());
         let want_host = ok("down", want.to_host(&ojas_core::Budget::new(8 * GIB)));
-        same_tensor(
-            &format!("[{b},{h},{t},{d}]"),
-            &got,
-            &want_host,
-            tol(t),
-            1e-4,
-        );
+        same_tensor(&format!("[{b},{h},{t},{d}]"), &got, &want_host, tol(t), 1e-4);
     }
 }
 
@@ -133,10 +110,7 @@ fn routed_matches_general(d: usize, shapes: &[(usize, usize, usize)]) {
 fn offset_device_views_take_the_routed_path_correctly() {
     let (m, c) = (metal(), cpu());
     let [q, k, v] = qkv(2, 2, 40, 64, 7);
-    let want = ok(
-        "cpu",
-        c.attention_forward(&q, &k, &v, AttentionOpts::default()),
-    );
+    let want = ok("cpu", c.attention_forward(&q, &k, &v, AttentionOpts::default()));
     let got = ok(
         "metal",
         m.attention_forward(
@@ -340,10 +314,7 @@ fn the_calls_that_stay_on_the_general_kernel_still_match_cpu() {
             key_lens: dev_lens.as_ref(),
             ..Default::default()
         };
-        let got = ok(
-            "metal",
-            m.attention_forward(&up(&m, &q), &up(&m, &k), &up(&m, &v), dev),
-        );
+        let got = ok("metal", m.attention_forward(&up(&m, &q), &up(&m, &k), &up(&m, &v), dev));
         ok("sync", m.sync());
         same_tensor(&format!("case {i}"), &got, &want, tol(40), 1e-4);
     }
@@ -376,12 +347,7 @@ fn non_finite_faults(m: &MetalBackend, d: usize) {
                     &up(m, &ops[2]),
                     AttentionOpts::default(),
                 );
-                deferred(
-                    m,
-                    &format!("{bad} in {what}, D{d} {tq}x{tk}"),
-                    r,
-                    "attention_forward",
-                );
+                deferred(m, &format!("{bad} in {what}, D{d} {tq}x{tk}"), r, "attention_forward");
             }
         }
     }
@@ -404,10 +370,7 @@ fn large_scores_match_cpu(d: usize) {
     let q = rand(&[b, h, t, d], 91, 15.0);
     let k = rand(&[b, h, t, d], 92, 15.0);
     let v = rand(&[b, h, t, d], 93, 1.0);
-    let want = ok(
-        "cpu",
-        c.attention_forward(&q, &k, &v, AttentionOpts::default()),
-    );
+    let want = ok("cpu", c.attention_forward(&q, &k, &v, AttentionOpts::default()));
     let scores = ok("q", q.to_f32_vec());
     assert!(
         scores.iter().any(|x| x.abs() > 14.0),
@@ -425,16 +388,10 @@ fn large_scores_match_cpu(d: usize) {
     let general = m.dispatches() - general_before;
     let (rq, rk, rv) = (up(&m, &q), up(&m, &k), up(&m, &v));
     let routed_before = m.dispatches();
-    let got = ok(
-        "metal",
-        m.attention_forward(&rq, &rk, &rv, AttentionOpts::default()),
-    );
+    let got = ok("metal", m.attention_forward(&rq, &rk, &rv, AttentionOpts::default()));
     ok("sync", m.sync());
     if m.has_tensorops() {
-        assert!(
-            m.dispatches() - routed_before > general,
-            "the routed path ran"
-        );
+        assert!(m.dispatches() - routed_before > general, "the routed path ran");
     }
     same_tensor("large scores", &got, &want, 1e-3, 1e-3);
 }
@@ -454,16 +411,13 @@ fn budget_fallback(d: usize) {
     let (b, h, t) = (1usize, 2usize, 256usize);
     let n = b * h * t * d;
     let [q, k, v] = qkv(b, h, t, d, 77);
-    let want = ok(
-        "cpu",
-        cpu().attention_forward(&q, &k, &v, AttentionOpts::default()),
-    );
+    let want = ok("cpu", cpu().attention_forward(&q, &k, &v, AttentionOpts::default()));
 
     // Inputs, the output and the log-sum-exp, and no more than 1 KiB over:
     // the routed scratch (4n + B values) needs 512 KiB more.
     let room = ((3 * n + n + b * h * t) * 4 + 1024) as u64;
-    let tight = MetalBackend::new(ojas_core::Budget::new(room))
-        .unwrap_or_else(|e| panic!("Metal device unavailable: {e:?}"));
+    let tight =
+        MetalBackend::new(ojas_core::Budget::new(room)).unwrap_or_else(|e| panic!("Metal device unavailable: {e:?}"));
     let (dq, dk, dv) = (up(&tight, &q), up(&tight, &k), up(&tight, &v));
     let baseline = ok("live", tight.budget().live_bytes());
 
@@ -502,10 +456,7 @@ fn budget_fallback(d: usize) {
         let roomy = metal();
         let (rq, rk, rv) = (up(&roomy, &q), up(&roomy, &k), up(&roomy, &v));
         let routed = dispatches_of(&roomy, &rq, &rk, &rv, AttentionOpts::default());
-        assert!(
-            routed > general,
-            "routed {routed} dispatches vs general {general}"
-        );
+        assert!(routed > general, "routed {routed} dispatches vs general {general}");
     }
 }
 
@@ -527,23 +478,11 @@ fn routed_cross_attention_matches_cpu() {
             let q = rand(&[b, h, tq, d], 200 + d as u64, 1.0);
             let k = rand(&[b, h, tk, d], 201 + d as u64, 1.0);
             let v = rand(&[b, h, tk, d], 202 + d as u64, 1.0);
-            let want = ok(
-                "cpu",
-                c.attention_forward(&q, &k, &v, AttentionOpts::default()),
-            );
+            let want = ok("cpu", c.attention_forward(&q, &k, &v, AttentionOpts::default()));
             let (dq, dk, dv) = (up(&m, &q), up(&m, &k), up(&m, &v));
-            let got = ok(
-                "metal",
-                m.attention_forward(&dq, &dk, &dv, AttentionOpts::default()),
-            );
+            let got = ok("metal", m.attention_forward(&dq, &dk, &dv, AttentionOpts::default()));
             ok("sync", m.sync());
-            same_tensor(
-                &format!("[{b},{h},{tq}x{tk},{d}]"),
-                &got,
-                &want,
-                tol(tk),
-                1e-4,
-            );
+            same_tensor(&format!("[{b},{h},{tq}x{tk},{d}]"), &got, &want, tol(tk), 1e-4);
         }
     }
 }
@@ -570,10 +509,7 @@ fn routed_cross_attention_matches_the_general_kernel_at_the_memory_shapes() {
         let general = m.dispatches() - before;
         let before = m.dispatches();
         let flash_before = m.kernel_dispatches("ojas_attn_fwd_d32");
-        let got = ok(
-            "routed",
-            m.attention_forward(&dq, &dk, &dv, AttentionOpts::default()),
-        );
+        let got = ok("routed", m.attention_forward(&dq, &dk, &dv, AttentionOpts::default()));
         ok("sync", m.sync());
         let routed = m.dispatches() - before;
         let flash_count = m.kernel_dispatches("ojas_attn_fwd_d32") - flash_before;
@@ -681,32 +617,20 @@ fn the_pad_ratio_bound_and_the_tiled_kernel_split_the_shape_classes() {
         let (scalar, _, _) = count(&|| {
             drop(ok(
                 "scalar",
-                m.attention_forward_saving(
-                    &dq,
-                    &dk,
-                    &dv,
-                    opts(true, dbias.as_ref(), dlens.as_ref()),
-                ),
+                m.attention_forward_saving(&dq, &dk, &dv, opts(true, dbias.as_ref(), dlens.as_ref())),
             ));
         });
         let (saving, saving_flash, saving_scalar) = count(&|| {
             drop(ok(
                 "saving",
-                m.attention_forward_saving(
-                    &dq,
-                    &dk,
-                    &dv,
-                    opts(false, dbias.as_ref(), dlens.as_ref()),
-                ),
+                m.attention_forward_saving(&dq, &dk, &dv, opts(false, dbias.as_ref(), dlens.as_ref())),
             ));
         });
         // Head dim 32 with no bias or lengths takes the flash kernel (one
         // dispatch, as the scalar kernel) from `flash_min_groups` threadgroups
         // of 32 query rows; these are B = 2, H = 2.
-        let flash = d == 32
-            && !with_bias
-            && !with_lens
-            && (tq.div_ceil(32) * 4) as u64 >= MetalBackend::flash_min_groups();
+        let flash =
+            d == 32 && !with_bias && !with_lens && (tq.div_ceil(32) * 4) as u64 >= MetalBackend::flash_min_groups();
         if m.has_tensorops() {
             let ran = if plain == scalar {
                 if flash {
@@ -725,11 +649,7 @@ fn the_pad_ratio_bound_and_the_tiled_kernel_split_the_shape_classes() {
             );
             // The saving form never routes: tiled at head dim 16 and 32,
             // scalar at 64.
-            assert_eq!(
-                saving,
-                if d == 64 || flash { scalar } else { scalar + 1 },
-                "{tag}"
-            );
+            assert_eq!(saving, if d == 64 || flash { scalar } else { scalar + 1 }, "{tag}");
             // The kernel names settle what the dispatch counts cannot: flash
             // and scalar are both one dispatch, so a scalar misroute at a
             // lowered floor would pass the counts alone.
@@ -764,10 +684,7 @@ fn empty_operands_are_refused_with_a_shape_error_before_routing() {
         // Row-major strides of [1, 2, 0, d].
         let empty = ok("view", base.view(&[1, 2, 0, d], &[0, 0, d, 1], 0));
         let real = up(&m, &rand(&[1, 2, 64, d], 241, 1.0));
-        for (what, q, k, v) in [
-            ("0x0", &empty, &empty, &empty),
-            ("0x64", &empty, &real, &real),
-        ] {
+        for (what, q, k, v) in [("0x0", &empty, &empty, &empty), ("0x64", &empty, &real, &real)] {
             let inference = m.attention_forward(q, k, v, AttentionOpts::default());
             assert!(
                 matches!(
@@ -805,13 +722,10 @@ fn a_cross_attention_budget_without_room_for_the_padded_scratch_runs_the_general
     let q = rand(&[b, h, tq, d], 220, 1.0);
     let k = rand(&[b, h, tk, d], 221, 1.0);
     let v = rand(&[b, h, tk, d], 222, 1.0);
-    let want = ok(
-        "cpu",
-        cpu().attention_forward(&q, &k, &v, AttentionOpts::default()),
-    );
+    let want = ok("cpu", cpu().attention_forward(&q, &k, &v, AttentionOpts::default()));
     let room = ((nq + 2 * nk + nq + b * h * tq) * 4 + 1024) as u64;
-    let tight = MetalBackend::new(ojas_core::Budget::new(room))
-        .unwrap_or_else(|e| panic!("Metal device unavailable: {e:?}"));
+    let tight =
+        MetalBackend::new(ojas_core::Budget::new(room)).unwrap_or_else(|e| panic!("Metal device unavailable: {e:?}"));
     let (dq, dk, dv) = (up(&tight, &q), up(&tight, &k), up(&tight, &v));
     let baseline = ok("live", tight.budget().live_bytes());
     let general = dispatches_of(&tight, &dq, &dk, &dv, AttentionOpts::default());
@@ -853,10 +767,7 @@ fn cross_attention_padded_route_against_general_wall_clock() {
                 ok("sync", m.sync());
                 let start = Instant::now();
                 if routed {
-                    drop(ok(
-                        "routed",
-                        m.attention_forward(&q, &k, &v, AttentionOpts::default()),
-                    ));
+                    drop(ok("routed", m.attention_forward(&q, &k, &v, AttentionOpts::default())));
                 } else {
                     drop(ok(
                         "general",
@@ -926,10 +837,7 @@ fn head_dim_32_routed_against_general_wall_clock() {
             ok("sync", m.sync());
             let start = Instant::now();
             if routed {
-                drop(ok(
-                    "routed",
-                    m.attention_forward(&q, &k, &v, AttentionOpts::default()),
-                ));
+                drop(ok("routed", m.attention_forward(&q, &k, &v, AttentionOpts::default())));
             } else {
                 drop(ok(
                     "general",

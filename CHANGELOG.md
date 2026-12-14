@@ -6,6 +6,16 @@ All notable changes to `tessl` are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] — 2026-12-13
+
+Breaking Rust API, C-ABI, and toolchain release: `TESSL_ABI_VERSION` moves from
+13 to 14 (`src/capi.rs`), `Tensor::from_mtl_buffer` (`src/tensor.rs`) and
+`Binder::bind_addr` become `unsafe`, `GpuRuntime::set_wired_fraction`
+(`src/runtime.rs`) returns `Result<(), String>`, 13 standalone training C-ABI
+exports and duplicate IO parsers are retired into `ojas`, and `rust-version`
+moves from `1.82` to `1.100`. Automated release management (`release-please`)
+and post-release `-dev` versioning are added for subsequent releases.
+
 ### Added
 
 - **The fence's bind and map cost, measured** (`bench/results/bind_fence_m5pro/`). A paired run
@@ -79,7 +89,7 @@ All notable changes to `tessl` are recorded here. The format follows
   and `src/plain.rs` (145 lines). `src/lib.rs` now re-exports `pub use ojas_io::{npy, safetensors};`
   directly, `src/config_json.rs` parses model configs via `ojas_io::json::{JsonValue, JsonLimits}`,
   and `src/qwen35_adamw.rs` delegates AdamW step scalar formation to `ojas_core::AdamWScalars::new`.
-- **DO-NOT-MERGE-BEFORE-AB: the Qwen3.5 training step, its host AdamW and the 13 training C-ABI
+- **The Qwen3.5 training step, its host AdamW and the 13 training C-ABI
   symbols (ABI 13 -> 14).** Owner decision D5: ojas owns Metal training (the Tape over
   `ojas-metal`); tessl keeps the kernels and their per-op launchers. Removed: `qwen35_train`
   (`Qwen35Model::train_step*`, `train_forward`, `train_backward_into`, `Qwen35Grads`,
@@ -3525,7 +3535,8 @@ test, and the reasoning is the useful part.
   that existed alongside it.
 
 
-[Unreleased]: https://github.com/bharathvbcr/tessl/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/bharathvbcr/tessl/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/bharathvbcr/tessl/releases/tag/v0.3.0
 [0.2.0]: https://github.com/bharathvbcr/tessl/releases/tag/v0.2.0
 [0.1.4]: https://github.com/bharathvbcr/tessl/releases/tag/v0.1.4
 [0.1.3]: https://github.com/bharathvbcr/tessl/releases/tag/v0.1.3

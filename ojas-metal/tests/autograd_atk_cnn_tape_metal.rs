@@ -24,11 +24,7 @@ use ojas_test_support::skip::{open_or_skip, Gpu};
 /// The Metal backend, or `None` when `OJAS_ALLOW_NO_GPU=1` and none opens
 /// (a missing device fails the test otherwise).
 fn metal() -> Option<MetalBackend> {
-    open_or_skip(
-        Gpu::Metal,
-        "MetalBackend::new",
-        MetalBackend::new(Budget::new(8 << 30)),
-    )
+    open_or_skip(Gpu::Metal, "MetalBackend::new", MetalBackend::new(Budget::new(8 << 30)))
 }
 
 fn values(bits: &[u32]) -> Vec<f32> {
@@ -39,10 +35,7 @@ fn near(what: &str, got: &[u32], want: &[u32], tol: f32) {
     let (got, want) = (values(got), values(want));
     assert_eq!(got.len(), want.len(), "{what}: length");
     for (i, (g, w)) in got.iter().zip(&want).enumerate() {
-        assert!(
-            (g - w).abs() <= tol * (1.0 + w.abs()),
-            "{what}[{i}]: {g} vs {w}"
-        );
+        assert!((g - w).abs() <= tol * (1.0 + w.abs()), "{what}[{i}]: {g} vs {w}");
     }
 }
 
@@ -53,12 +46,7 @@ fn near_trace(what: &str, got: &Trace, want: &Trace, tol: f32) {
     for (step, (g, w)) in got.running_var.iter().zip(&want.running_var).enumerate() {
         near(&format!("{what} running var, step {step}"), g, w, tol);
     }
-    near(
-        &format!("{what} parameters"),
-        &got.params,
-        &want.params,
-        tol,
-    );
+    near(&format!("{what} parameters"), &got.params, &want.params, tol);
 }
 
 #[test]
@@ -67,12 +55,7 @@ fn the_cnn_trains_five_steps_on_metal_with_advancing_statistics_near_the_cpu() {
         return;
     };
     let on_metal = train(Tape::new(m), 5, false, 1e-4);
-    let on_cpu = train(
-        Tape::new(CpuBackend::new(Budget::new(1 << 28))),
-        5,
-        false,
-        1e-5,
-    );
+    let on_cpu = train(Tape::new(CpuBackend::new(Budget::new(1 << 28))), 5, false, 1e-5);
     assert_eq!(on_metal.running_mean.len(), 5);
     near_trace("metal against cpu", &on_metal, &on_cpu, 2e-3);
 }

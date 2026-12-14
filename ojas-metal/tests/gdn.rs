@@ -9,8 +9,8 @@ mod common;
 
 use common::*;
 use ojas_core::{
-    Autocast, AutocastMode, Backend, BackendCore, BackendModule, GdnForward, GdnGrad, GdnInputs,
-    OjasError, Tensor, METAL_GDN_KEY_DIM,
+    Autocast, AutocastMode, Backend, BackendCore, BackendModule, GdnForward, GdnGrad, GdnInputs, OjasError, Tensor,
+    METAL_GDN_KEY_DIM,
 };
 
 /// `max |metal - cpu| / max |cpu|` per tensor. tessl holds its kernels to
@@ -25,10 +25,7 @@ fn rel_close(what: &str, got: &Tensor, want: &Tensor) {
     if peak == 0.0 {
         // An exact zero (dg at T 1 from a zero state: <dS^, 0>) must stay
         // exactly zero on the device.
-        assert!(
-            g.iter().all(|&a| a == 0.0),
-            "{what}: reference is zero, device is not"
-        );
+        assert!(g.iter().all(|&a| a == 0.0), "{what}: reference is zero, device is not");
         return;
     }
     let mut worst = (0.0f32, 0usize);
@@ -112,17 +109,9 @@ impl Placed {
     }
 }
 
-fn run<B: Backend>(
-    be: &B,
-    x: GdnInputs<'_>,
-    d_o: &Tensor,
-    d_fin: Option<&Tensor>,
-) -> (GdnForward, GdnGrad) {
+fn run<B: Backend>(be: &B, x: GdnInputs<'_>, d_o: &Tensor, d_fin: Option<&Tensor>) -> (GdnForward, GdnGrad) {
     let fwd = ok("forward", be.chunked_gdn_forward(x));
-    let grad = ok(
-        "backward",
-        be.chunked_gdn_backward(x, &fwd.checkpoints, d_o, d_fin),
-    );
+    let grad = ok("backward", be.chunked_gdn_backward(x, &fwd.checkpoints, d_o, d_fin));
     (fwd, grad)
 }
 
@@ -133,14 +122,9 @@ fn gdn_matches_cpu_across_checkpoints_slices_and_initial_state() {
     // T 1, either side of the first checkpoint, and three chunks; one and
     // two 16-column value slices; with and without an initial state and a
     // final-state gradient.
-    for (i, &(b, t, h, dv)) in [
-        (1, 1, 2, 16),
-        (1, 64, 1, 16),
-        (2, 65, 2, 32),
-        (1, 130, 3, 16),
-    ]
-    .iter()
-    .enumerate()
+    for (i, &(b, t, h, dv)) in [(1, 1, 2, 16), (1, 64, 1, 16), (2, 65, 2, 32), (1, 130, 3, 16)]
+        .iter()
+        .enumerate()
     {
         let x = problem(b, t, h, dk, dv, 40 + 10 * i as u64);
         let d_o = rand(&[b, t, h, dv], 90 + i as u64, 1.0);
@@ -184,10 +168,7 @@ fn offset_view(m: &ojas_metal::MetalBackend, t: &Tensor, lead: usize, seed: u64)
     padded.extend_from_slice(&body);
     padded.extend(values(5, seed + 1, 1.0));
     let big = up(m, &host(&padded, &[padded.len()]));
-    assert!(
-        ok("contiguous", t.is_contiguous()),
-        "host operands are contiguous"
-    );
+    assert!(ok("contiguous", t.is_contiguous()), "host operands are contiguous");
     ok("narrow", big.narrow(lead * 4, t.shape(), t.strides()))
 }
 
@@ -245,10 +226,7 @@ fn operands_at_unaligned_byte_offsets_give_the_same_bits() {
         ("dg", &sg.g, &pg.g),
         ("dbeta", &sg.beta, &pg.beta),
     ] {
-        assert!(
-            bits(got) == bits(want),
-            "{name}: offset operands changed the bits"
-        );
+        assert!(bits(got) == bits(want), "{name}: offset operands changed the bits");
     }
     let (a, b) = (sg.initial_state.as_ref(), pg.initial_state.as_ref());
     assert!(bits(a.expect("ds0")) == bits(b.expect("ds0")), "ds0");
@@ -262,13 +240,7 @@ fn dims_tessl_is_not_compiled_for_are_refused_and_record_nothing() {
         let p = Placed::on(Some(&m), &x);
         let r = m.chunked_gdn_forward(p.inputs(false));
         assert!(
-            matches!(
-                r,
-                Err(OjasError::Unsupported {
-                    op: "chunked_gdn",
-                    ..
-                })
-            ),
+            matches!(r, Err(OjasError::Unsupported { op: "chunked_gdn", .. })),
             "dk {dk} dv {dv}: {r:?}"
         );
         assert!(m.sync().is_ok(), "a refusal records nothing");

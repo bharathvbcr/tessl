@@ -32,21 +32,13 @@ fn inputs(b: usize, h: usize, hkv: usize, t: usize, d: usize, seed: u64) -> [Ten
 
 /// Forward (output and lse) and the saved-statistics backward on Metal
 /// against the CPU at one case.
-fn parity(
-    m: &MetalBackend,
-    case: (usize, usize, usize, usize, usize),
-    window: Option<usize>,
-    seed: u64,
-) {
+fn parity(m: &MetalBackend, case: (usize, usize, usize, usize, usize), window: Option<usize>, seed: u64) {
     let (b, h, hkv, t, d) = case;
     let c = cpu();
     let [q, k, v, gy] = inputs(b, h, hkv, t, d, seed);
     let tag = format!("b{b} h{h}/{hkv} t{t} d{d} window {window:?}");
     let (wy, wl) = ok(&tag, c.causal_sdpa_forward(&q, &k, &v, window));
-    let (wq, wk, wv) = ok(
-        &tag,
-        c.causal_sdpa_backward(&q, &k, &v, &wy, &wl, &gy, window),
-    );
+    let (wq, wk, wv) = ok(&tag, c.causal_sdpa_backward(&q, &k, &v, &wy, &wl, &gy, window));
     let dd = [up(m, &q), up(m, &k), up(m, &v), up(m, &gy)];
     let (y, l) = ok(&tag, m.causal_sdpa_forward(&dd[0], &dd[1], &dd[2], window));
     same_tensor(&format!("{tag} y"), &y, &wy, tol(t), 1e-4);
@@ -56,20 +48,8 @@ fn parity(
         m.causal_sdpa_backward(&dd[0], &dd[1], &dd[2], &y, &l, &dd[3], window),
     );
     same_tensor(&format!("{tag} dq"), &gq, &wq, tol(t), 1e-3);
-    same_tensor(
-        &format!("{tag} dk"),
-        &gk,
-        &wk,
-        tol(t) * (h / hkv) as f32,
-        1e-3,
-    );
-    same_tensor(
-        &format!("{tag} dv"),
-        &gv,
-        &wv,
-        tol(t) * (h / hkv) as f32,
-        1e-3,
-    );
+    same_tensor(&format!("{tag} dk"), &gk, &wk, tol(t) * (h / hkv) as f32, 1e-3);
+    same_tensor(&format!("{tag} dv"), &gv, &wv, tol(t) * (h / hkv) as f32, 1e-3);
 }
 
 /// Windows inside a 32-row tile, across tiles, one short of `T`, and past
@@ -156,20 +136,8 @@ fn native_grouped_query_equals_repeated_heads() {
             }
             out
         };
-        close(
-            &format!("{tag} dk"),
-            &down(&gk),
-            &sum_back(&gkr),
-            tol(t),
-            1e-4,
-        );
-        close(
-            &format!("{tag} dv"),
-            &down(&gv),
-            &sum_back(&gvr),
-            tol(t),
-            1e-4,
-        );
+        close(&format!("{tag} dk"), &down(&gk), &sum_back(&gkr), tol(t), 1e-4);
+        close(&format!("{tag} dv"), &down(&gv), &sum_back(&gvr), tol(t), 1e-4);
     }
 }
 
@@ -191,11 +159,7 @@ fn saved_backward_equals_the_recomputing_one_bit_for_bit() {
                 "recompute",
                 m.causal_sdpa_backward_recompute(&dd[0], &dd[1], &dd[2], &dd[3], window),
             );
-            for (a, b) in [
-                (&saved.0, &again.0),
-                (&saved.1, &again.1),
-                (&saved.2, &again.2),
-            ] {
+            for (a, b) in [(&saved.0, &again.0), (&saved.1, &again.1), (&saved.2, &again.2)] {
                 assert_eq!(bits(a), bits(b), "window {window:?}");
             }
         }
@@ -228,10 +192,7 @@ fn keys_outside_the_window_never_reach_a_row() {
     };
     let dd = [up(&m, &q), up(&m, &k), up(&m, &v), up(&m, &gy)];
     let (kp, vp) = (up(&m, &poison(&k)), up(&m, &poison(&v)));
-    let (y, l) = ok(
-        "clean",
-        m.causal_sdpa_forward(&dd[0], &dd[1], &dd[2], Some(w)),
-    );
+    let (y, l) = ok("clean", m.causal_sdpa_forward(&dd[0], &dd[1], &dd[2], Some(w)));
     let (yp, lp) = ok("poisoned", m.causal_sdpa_forward(&dd[0], &kp, &vp, Some(w)));
     let gq = ok(
         "clean bwd",
@@ -247,11 +208,7 @@ fn keys_outside_the_window_never_reach_a_row() {
     let (l, lp) = (bits(&l), bits(&lp));
     for head in 0..h {
         for row in cut..t {
-            assert_eq!(
-                l[head * t + row],
-                lp[head * t + row],
-                "lse head {head} row {row}"
-            );
+            assert_eq!(l[head * t + row], lp[head * t + row], "lse head {head} row {row}");
             for j in 0..d {
                 let i = (head * t + row) * d + j;
                 assert_eq!(y[i], yp[i], "y head {head} row {row}");
@@ -294,11 +251,7 @@ fn grouped_query_charges_no_expanded_heads_at_the_qwen35_shape() {
     drop(grads);
     // Outputs only: y and the row lse; dQ, dK, dV and the `Dr` rows.
     assert_eq!(fwd_peak, q_bytes + rows_bytes, "forward charge");
-    assert_eq!(
-        bwd_peak,
-        q_bytes + 2 * kv_bytes + rows_bytes,
-        "backward charge"
-    );
+    assert_eq!(bwd_peak, q_bytes + 2 * kv_bytes + rows_bytes, "backward charge");
     eprintln!(
         "metal qwen35 b{b} h{h}/{hkv} t{t} d{d}: forward {fwd_peak} B (expand path {old_fwd} B), backward {bwd_peak} B (expand path {old_bwd} B)"
     );

@@ -1,9 +1,20 @@
 name: Release
 
-# Tag-triggered publish. Manual `cargo publish` without this workflow used to
-# leave GitHub Releases empty while crates.io moved — Status links in the
-# CHANGELOG footers then pointed at missing release pages. This job is the
-# single path that keeps tag, crates.io, and GitHub Release in lockstep.
+# Tag-triggered publish split into three least-privilege jobs:
+#   1. verify         (macos-26, read-only): CI gate, tag/manifest validation,
+#                     release readiness, dry-run publish, crate packaging,
+#                     SHA-256 checksum, and changelog extraction.
+#   2. publish-crate  (macos-26, contents: read): crates.io upload using
+#                     CARGO_REGISTRY_TOKEN (isolated from contents: write).
+#   3. github-release (ubuntu-24.04, contents/id-token/attestations: write):
+#                     checksum verification, Sigstore build provenance
+#                     attestation, and GitHub Release creation with attached
+#                     .crate and .crate.sha256 assets.
+#
+# Manual `cargo publish` without this workflow used to leave GitHub Releases
+# empty while crates.io moved — Status links in the CHANGELOG footers then
+# pointed at missing release pages. This workflow is the single path that keeps
+# tag, crates.io, and GitHub Release in lockstep.
 #
 # Gates (all fail closed):
 #   * Publishing (a tag push, or workflow_dispatch with dry_run=false) requires
@@ -19,11 +30,11 @@ name: Release
 # Pushing a tag (edge cases of the CI gate, by design not waited out):
 #   * Push the tag after CI and Metal compile on that commit have finished. The
 #     gate does not wait for a run still in progress, it refuses; re-run this
-#     job once they are green.
+#     workflow once they are green.
 #   * metal-compile.yml runs only for pushes touching its path filter (kernels/,
 #     src/, tests/, build.rs, Cargo.toml, Cargo.lock, the workflow itself). A tag
 #     on a commit with no Metal-compile run is refused as "no run". Dispatch it
-#     on the tag first, then re-run this job:
+#     on the tag first, then re-run this workflow:
 #         gh workflow run metal-compile.yml --ref vX.Y.Z
 on:
   push:
@@ -37,18 +48,29 @@ on:
         default: true
 
 permissions:
-  contents: write
-  actions: read   # require_green_ci.sh lists workflow runs
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  release:
-    name: verify + publish
+  verify:
+    name: verify
     runs-on: macos-26
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read # require_green_ci.sh lists workflow runs
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Require green CI for this exact commit
         if: ${{ github.event_name == 'push' || inputs.dry_run == false }}
@@ -57,9 +79,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: ./scripts/require_green_ci.sh "$GITHUB_SHA" ci.yml metal-compile.yml
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # v1
+        with:
+          toolchain: stable
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Install the Metal Toolchain
         run: |
@@ -71,18 +95,26 @@ jobs:
           xcrun metal --version
 
       - name: Tag matches Cargo.toml version
+        id: version
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          DRY_RUN: ${{ inputs.dry_run }}
         run: |
           set -euo pipefail
           VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
           # An empty version (no `version = "..."` line) must not read as a match
-          # or reach GITHUB_ENV: fail here (ft-bc7a0de6).
+          # or reach GITHUB_ENV / GITHUB_OUTPUT: fail here (ft-bc7a0de6).
           if [[ -z "$VERSION" ]]; then
             echo "error: could not parse version from Cargo.toml" >&2
             exit 1
           fi
           # Anything that publishes must come from a v* tag matching Cargo.toml.
           # Only a dispatch dry run (publishes nothing) may run from a branch.
-          if [[ "${{ github.event_name }}" == "push" || "${{ inputs.dry_run }}" == "false" ]]; then
+          if [[ "$EVENT_NAME" == "push" || "$DRY_RUN" == "false" ]]; then
+            if [[ "$VERSION" == *-dev ]]; then
+              echo "error: refusing to publish pre-release dev version '$VERSION'" >&2
+              exit 1
+            fi
             if [[ "$GITHUB_REF_TYPE" != "tag" || "$GITHUB_REF_NAME" != v* ]]; then
               echo "error: publishing requires a v* tag ref, got $GITHUB_REF_TYPE '$GITHUB_REF_NAME'" >&2
               exit 1
@@ -94,20 +126,90 @@ jobs:
             fi
           fi
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
       - name: Release readiness (version triad + package denylist)
         run: |
           chmod +x scripts/check_release_ready.sh
-          ./scripts/check_release_ready.sh
+          if [[ "${{ github.event_name }}" == "push" || "${{ inputs.dry_run }}" == "false" ]]; then
+            ./scripts/check_release_ready.sh --release
+          else
+            ./scripts/check_release_ready.sh
+          fi
+
+      - name: Dry-run crates.io publish
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run == true }}
+        run: cargo publish --locked --dry-run
+
+      - name: Stage packaged crate, checksum, and release notes
+        run: |
+          set -euo pipefail
+          STAGE_DIR="$RUNNER_TEMP/release-artifacts"
+          mkdir -p "$STAGE_DIR"
+          CRATE_FILE="tessl-${VERSION}.crate"
+          if [[ ! -f "target/package/${CRATE_FILE}" ]]; then
+            echo "error: expected packaged crate at target/package/${CRATE_FILE}" >&2
+            exit 1
+          fi
+          cp "target/package/${CRATE_FILE}" "${STAGE_DIR}/${CRATE_FILE}"
+          (
+            cd "$STAGE_DIR"
+            shasum -a 256 "$CRATE_FILE" > "${CRATE_FILE}.sha256"
+          )
+          # The section extractor is src/bin/release_check.rs (std only, so a bare rustc builds it).
+          rustc --edition 2021 -O -o "$RUNNER_TEMP/release_check" src/bin/release_check.rs
+          "$RUNNER_TEMP/release_check" changelog-section CHANGELOG.md "$VERSION" > "${STAGE_DIR}/release-notes.md"
+
+      - name: Upload verified release artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-artifacts
+          path: ${{ runner.temp }}/release-artifacts
+          if-no-files-found: error
+          retention-days: 5
+
+  publish-crate:
+    name: publish-crate
+    needs: verify
+    if: ${{ github.event_name == 'push' || inputs.dry_run == false }}
+    runs-on: macos-26
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.verify.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # v1
+        with:
+          toolchain: stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Install the Metal Toolchain
+        run: |
+          if xcrun --find metal >/dev/null 2>&1; then
+            echo "Metal compiler already present: $(xcrun --find metal)"
+          else
+            xcodebuild -downloadComponent MetalToolchain
+          fi
+          xcrun metal --version
 
       - name: Publish to crates.io
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
         run: |
           set -euo pipefail
-          if [[ "${{ github.event_name }}" == "workflow_dispatch" && "${{ inputs.dry_run }}" == "true" ]]; then
-            cargo publish --locked --dry-run
-            exit 0
+          if [[ -z "${VERSION:-}" ]]; then
+            echo "error: VERSION output from verify job is empty" >&2
+            exit 1
+          fi
+          if [[ "$VERSION" == *-dev ]]; then
+            echo "error: refusing to publish pre-release dev version '$VERSION' to crates.io" >&2
+            exit 1
           fi
           # Prefer the Actions secret; fall back to a no-op when the crate is
           # already on crates.io (local `cargo publish` then tag-push).
@@ -128,19 +230,121 @@ jobs:
           fi
           exit 1
 
+  github-release:
+    name: github-release
+    needs: [verify, publish-crate]
+    if: ${{ github.event_name == 'push' || inputs.dry_run == false }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      VERSION: ${{ needs.verify.outputs.version }}
+    steps:
+      - name: Download verified release artifacts
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: release-artifacts
+          path: ${{ runner.temp }}/release-artifacts
+
+      - name: Verify crate checksum
+        run: |
+          set -euo pipefail
+          if [[ -z "${VERSION:-}" ]]; then
+            echo "error: VERSION output from verify job is empty" >&2
+            exit 1
+          fi
+          cd "$RUNNER_TEMP/release-artifacts"
+          sha256sum -c "tessl-${VERSION}.crate.sha256"
+
+      - name: Attest crate build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/release-artifacts/tessl-${{ needs.verify.outputs.version }}.crate
+
       - name: Create GitHub Release from CHANGELOG
-        if: ${{ github.event_name == 'push' || inputs.dry_run == false }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          TAG="v${VERSION}"
+          STAGE_DIR="$RUNNER_TEMP/release-artifacts"
+          CRATE_FILE="${STAGE_DIR}/tessl-${VERSION}.crate"
+          SHA_FILE="${STAGE_DIR}/tessl-${VERSION}.crate.sha256"
+          BODY_FILE="${STAGE_DIR}/release-notes.md"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "GitHub Release $TAG already exists; leaving it"
+          else
+            gh release create "$TAG" \
+              --target "$GITHUB_SHA" \
+              --title "tessl ${VERSION}" \
+              --notes-file "$BODY_FILE" \
+              "$CRATE_FILE" \
+              "$SHA_FILE"
+          fi
+
+  advance-dev:
+    name: advance main to next -dev
+    needs: [verify, github-release]
+    if: ${{ github.event_name == 'push' || inputs.dry_run == false }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.verify.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Advance main to next -dev pre-release version
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          TAG="v${VERSION}"
-          BODY_FILE="$(mktemp)"
-          # The section extractor is src/bin/release_check.rs (std only, so a bare rustc builds it).
-          rustc --edition 2021 -O -o "$RUNNER_TEMP/release_check" src/bin/release_check.rs
-          "$RUNNER_TEMP/release_check" changelog-section CHANGELOG.md "$VERSION" >"$BODY_FILE"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "GitHub Release $TAG already exists; leaving it"
-          else
-            gh release create "$TAG" --target "$GITHUB_SHA" --title "tessl ${VERSION}" --notes-file "$BODY_FILE"
+          IFS='.' read -r major minor patch <<< "$VERSION"
+          NEXT_DEV="${major}.${minor}.$((patch + 1))-dev"
+          git fetch origin main
+          git checkout -B main origin/main
+          CURRENT="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          if [[ "$CURRENT" != "$VERSION" ]]; then
+            echo "main is already at '$CURRENT' (expected '$VERSION'); skipping -dev advance"
+            exit 0
           fi
+          VERSION="$VERSION" NEXT_DEV="$NEXT_DEV" python3 - <<'PY'
+          import os, pathlib, re
+          ver = os.environ["VERSION"]
+          nxt = os.environ["NEXT_DEV"]
+          for manifest in [
+              "Cargo.toml",
+              "ojas-metal/Cargo.toml",
+              "ojas-cluster-metal/Cargo.toml",
+              "ojas-qwen35-metal/Cargo.toml",
+          ]:
+              p = pathlib.Path(manifest)
+              if p.exists():
+                  p.write_text(p.read_text().replace(f'version = "{ver}"', f'version = "{nxt}"', 1))
+          for lock_path in ["Cargo.lock", "go/engine/Cargo.lock"]:
+              lock = pathlib.Path(lock_path)
+              if lock.exists():
+                  text = lock.read_text()
+                  text = re.sub(
+                      r'(name = "tessl"\nversion = ")' + re.escape(ver) + r'"',
+                      r'\g<1>' + nxt + '"',
+                      text,
+                      count=1,
+                  )
+                  lock.write_text(text)
+          PY
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Cargo.toml Cargo.lock go/engine/Cargo.lock ojas-metal/Cargo.toml ojas-cluster-metal/Cargo.toml ojas-qwen35-metal/Cargo.toml
+          git commit -m "chore(release): advance main to ${NEXT_DEV}"
+          # The checkout keeps no credentials (persist-credentials: false), so
+          # the push authenticates explicitly with this job's token.
+          git push "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" main

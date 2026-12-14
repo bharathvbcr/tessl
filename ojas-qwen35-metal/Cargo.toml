@@ -14,7 +14,7 @@ ojas-model = "0.1.0"
 ojas-qwen35 = "0.1.0"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-tessl = { version = "0.2.0", path = ".." }
+tessl = { version = "0.3.0", path = ".." } # x-release-please-version
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 ojas-autograd = "0.1.0"

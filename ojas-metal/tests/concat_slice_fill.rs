@@ -11,8 +11,7 @@ mod common;
 
 use common::*;
 use ojas_core::{
-    concat_dims, fill_dims, slice_dims, BackendCore, BackendFloat, BackendModule, Budget, DType,
-    OjasError, Tensor,
+    concat_dims, fill_dims, slice_dims, BackendCore, BackendFloat, BackendModule, Budget, DType, OjasError, Tensor,
 };
 use ojas_metal::MetalBackend;
 
@@ -24,11 +23,7 @@ fn bytes(t: &Tensor) -> Vec<u8> {
 fn same_bytes(m: &MetalBackend, what: &str, got: &Tensor, want: &Tensor) {
     assert_eq!(got.shape(), want.shape(), "{what}: shape");
     assert_eq!(got.dtype(), want.dtype(), "{what}: dtype");
-    assert_eq!(
-        got.device(),
-        Some(ojas_core::BackendId::Metal),
-        "{what}: residency"
-    );
+    assert_eq!(got.device(), Some(ojas_core::BackendId::Metal), "{what}: residency");
     let host = ok("download", m.download(got));
     assert_eq!(bytes(&host), bytes(want), "{what}: bytes");
 }
@@ -85,10 +80,7 @@ fn concat_of_one_input_of_the_same_buffer_twice_and_of_offset_views() {
     let want = ok("cpu views", c.concat(&[&x, &y], 1));
     let got = ok(
         "metal views",
-        m.concat(
-            &[&offset_view(&m, &x, 3, 322), &offset_view(&m, &y, 5, 323)],
-            1,
-        ),
+        m.concat(&[&offset_view(&m, &x, 3, 322), &offset_view(&m, &y, 5, 323)], 1),
     );
     ok("sync", m.sync());
     same_bits("offset views", &got, &want);
@@ -99,9 +91,7 @@ fn concat_of_one_input_of_the_same_buffer_twice_and_of_offset_views() {
 #[test]
 fn memory_assembly_matches_cpu() {
     let (m, c) = (metal(), cpu());
-    let frames: Vec<Tensor> = (0..3)
-        .map(|i| rand(&[1, 8, 5184, 32], 330 + i, 2.0))
-        .collect();
+    let frames: Vec<Tensor> = (0..3).map(|i| rand(&[1, 8, 5184, 32], 330 + i, 2.0)).collect();
     let refs: Vec<&Tensor> = frames.iter().collect();
     let want = ok("cpu", c.concat(&refs, 2));
     let dev: Vec<Tensor> = frames.iter().map(|t| up(&m, t)).collect();
@@ -161,13 +151,7 @@ fn fill_matches_cpu_in_every_dtype() {
     ];
     // Odd and even element counts, rank 0 and a SAM-sized tensor.
     for (dtype, value) in cases {
-        for shape in [
-            vec![],
-            vec![1usize],
-            vec![3],
-            vec![2, 5],
-            vec![1, 8, 33, 33],
-        ] {
+        for shape in [vec![], vec![1usize], vec![3], vec![2, 5], vec![1, 8, 33, 33]] {
             let want = ok("cpu", c.fill(&shape, dtype, value));
             let got = ok("metal", m.fill(&shape, dtype, value));
             ok("sync", m.sync());
@@ -185,16 +169,8 @@ fn a_malformed_call_is_refused_as_the_validator_refuses_it() {
         ("no inputs", vec![], 0),
         ("axis past the rank", vec![x.clone()], 3),
         ("rank mismatch", vec![x.clone(), rand(&[2, 3], 1, 1.0)], 1),
-        (
-            "extent off the axis",
-            vec![x.clone(), rand(&[2, 3, 5], 2, 1.0)],
-            1,
-        ),
-        (
-            "u32 input",
-            vec![x.clone(), host_u32(&[0; 24], &[2, 3, 4])],
-            1,
-        ),
+        ("extent off the axis", vec![x.clone(), rand(&[2, 3, 5], 2, 1.0)], 1),
+        ("u32 input", vec![x.clone(), host_u32(&[0; 24], &[2, 3, 4])], 1),
         ("empty input", vec![x.clone(), host(&[], &[2, 0, 4])], 1),
     ];
     for (what, inputs, axis) in concat_cases {
@@ -215,10 +191,7 @@ fn a_malformed_call_is_refused_as_the_validator_refuses_it() {
     }
     // A valid call on host operands: placement, after the shape.
     let r = m.concat(&[&x, &y], 1);
-    assert!(
-        matches!(r, Err(OjasError::Placement { op: "concat", .. })),
-        "{r:?}"
-    );
+    assert!(matches!(r, Err(OjasError::Placement { op: "concat", .. })), "{r:?}");
 
     let slice_cases: Vec<(&str, Tensor, usize, usize, usize)> = vec![
         ("axis past the rank", x.clone(), 3, 0, 1),
@@ -239,10 +212,7 @@ fn a_malformed_call_is_refused_as_the_validator_refuses_it() {
         ok("sync", m.sync());
     }
     let r = m.slice(&x, 1, 0, 1);
-    assert!(
-        matches!(r, Err(OjasError::Placement { op: "slice", .. })),
-        "{r:?}"
-    );
+    assert!(matches!(r, Err(OjasError::Placement { op: "slice", .. })), "{r:?}");
 
     let fill_cases: Vec<(&str, Vec<usize>, DType, f32)> = vec![
         ("zero extent", vec![2, 0], DType::F32, 1.0),
@@ -297,10 +267,7 @@ fn the_output_is_the_only_charge() {
     let out_concat = 4 * 8 * 8 * 4;
     let out_slice = 4 * 2 * 8 * 4;
     let out_fill = 4 * 8 * 8 * 4;
-    for (what, run_input, output) in [
-        ("concat", inputs, out_concat),
-        ("slice", 4 * 3 * 8 * 4, out_slice),
-    ] {
+    for (what, run_input, output) in [("concat", inputs, out_concat), ("slice", 4 * 3 * 8 * 4, out_slice)] {
         for (room, runs) in [(run_input + output - 4, false), (run_input + output, true)] {
             let tight = MetalBackend::new(Budget::new(room as u64))
                 .unwrap_or_else(|e| panic!("Metal device unavailable: {e:?}"));
@@ -325,8 +292,8 @@ fn the_output_is_the_only_charge() {
         }
     }
     for (room, runs) in [(out_fill - 4, false), (out_fill, true)] {
-        let tight = MetalBackend::new(Budget::new(room as u64))
-            .unwrap_or_else(|e| panic!("Metal device unavailable: {e:?}"));
+        let tight =
+            MetalBackend::new(Budget::new(room as u64)).unwrap_or_else(|e| panic!("Metal device unavailable: {e:?}"));
         let r = tight.fill(&[4, 8, 8], DType::F32, 2.5);
         if runs {
             drop(ok("fill", r));
@@ -347,16 +314,12 @@ fn the_output_is_the_only_charge() {
 #[test]
 fn dispatch_counts_are_a_kernel_per_concat_input_a_scan_and_kernel_per_slice_and_one_per_fill() {
     let m = metal();
-    let parts: Vec<Tensor> = (0..3)
-        .map(|i| up(&m, &rand(&[2, 4, 6], 380 + i, 1.0)))
-        .collect();
+    let parts: Vec<Tensor> = (0..3).map(|i| up(&m, &rand(&[2, 4, 6], 380 + i, 1.0))).collect();
     let refs: Vec<&Tensor> = parts.iter().collect();
     let c3 = dispatches_of(&m, &|| drop(ok("concat", m.concat(&refs, 1))));
     let c1 = dispatches_of(&m, &|| drop(ok("concat", m.concat(&refs[..1], 1))));
     let s = dispatches_of(&m, &|| drop(ok("slice", m.slice(&parts[0], 2, 1, 3))));
-    let f = dispatches_of(&m, &|| {
-        drop(ok("fill", m.fill(&[2, 4, 6], DType::F32, 1.0)))
-    });
+    let f = dispatches_of(&m, &|| drop(ok("fill", m.fill(&[2, 4, 6], DType::F32, 1.0))));
     assert_eq!((c3, c1, s, f), (3, 1, 2, 1));
 }
 
@@ -381,14 +344,8 @@ fn a_filled_u32_tensor_feeds_an_embedding_and_a_cross_entropy_as_ids() {
     let dlogits = up(&m, &logits);
     let want_t = ok("cpu fill", c.fill(&[4], DType::U32, 2.0));
     let targets = ok("metal fill", m.fill(&[4], DType::U32, 2.0));
-    let want = ok(
-        "cpu ce",
-        c.cross_entropy_mean_forward(&logits, &want_t, None),
-    );
-    let got = ok(
-        "metal ce",
-        m.cross_entropy_mean_forward(&dlogits, &targets, None),
-    );
+    let want = ok("cpu ce", c.cross_entropy_mean_forward(&logits, &want_t, None));
+    let got = ok("metal ce", m.cross_entropy_mean_forward(&dlogits, &targets, None));
     ok("sync", m.sync());
     let (g, w) = (down(&got), ok("cpu loss", want.to_f32_vec()));
     close("cross entropy of filled targets", &g, &w, 1e-6, 1e-5);
@@ -396,12 +353,8 @@ fn a_filled_u32_tensor_feeds_an_embedding_and_a_cross_entropy_as_ids() {
     for value in [8.0f32, 4_294_967_040.0] {
         let want_ids = ok("cpu fill", c.fill(&[2], DType::U32, value));
         let ids = ok("metal fill", m.fill(&[2], DType::U32, value));
-        let cpu_err = c
-            .embedding_forward(&table, &want_ids)
-            .expect_err("cpu refuses");
-        let metal_err = m
-            .embedding_forward(&dtable, &ids)
-            .expect_err("metal refuses");
+        let cpu_err = c.embedding_forward(&table, &want_ids).expect_err("cpu refuses");
+        let metal_err = m.embedding_forward(&dtable, &ids).expect_err("metal refuses");
         assert_eq!(
             std::mem::discriminant(&metal_err),
             std::mem::discriminant(&cpu_err),

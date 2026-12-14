@@ -47,28 +47,16 @@ fn finite_inputs_whose_result_overflows_are_reported() {
     let four = up(&m, &host(&vec![4.0f32; N], &[N]));
 
     let y = ok("mul", m.mul_forward(&big, &four));
-    assert_eq!(
-        pending(&m),
-        Some("mul_forward"),
-        "MAX * 4 overflowed unreported"
-    );
+    assert_eq!(pending(&m), Some("mul_forward"), "MAX * 4 overflowed unreported");
     drop(y);
 
     // grad_a = gy * b overflows; grad_b = gy * a does not.
     let g = ok("mul bwd a", m.mul_backward(&one, &big, &four));
-    assert_eq!(
-        pending(&m),
-        Some("mul_backward"),
-        "grad_a overflowed unreported"
-    );
+    assert_eq!(pending(&m), Some("mul_backward"), "grad_a overflowed unreported");
     drop(g);
     // grad_b = gy * a overflows; grad_a = gy * b does not.
     let g = ok("mul bwd b", m.mul_backward(&big, &one, &four));
-    assert_eq!(
-        pending(&m),
-        Some("mul_backward"),
-        "grad_b overflowed unreported"
-    );
+    assert_eq!(pending(&m), Some("mul_backward"), "grad_b overflowed unreported");
     drop(g);
 
     let y = ok("add", m.residual_add_forward(&big, &big));
@@ -117,18 +105,12 @@ fn a_non_finite_input_at_the_end_of_an_offset_view_is_reported() {
         // fault recorded since the last one.
         type Run<'a> = Box<dyn Fn() -> Result<Vec<Tensor>, OjasError> + 'a>;
         let cases: Vec<(&str, Run<'_>)> = vec![
-            (
-                "silu_forward",
-                Box::new(|| m.silu_forward(&x).map(|t| vec![t])),
-            ),
+            ("silu_forward", Box::new(|| m.silu_forward(&x).map(|t| vec![t]))),
             (
                 "silu_backward",
                 Box::new(|| m.silu_backward(&clean, &x).map(|t| vec![t])),
             ),
-            (
-                "mul_forward",
-                Box::new(|| m.mul_forward(&clean, &x).map(|t| vec![t])),
-            ),
+            ("mul_forward", Box::new(|| m.mul_forward(&clean, &x).map(|t| vec![t]))),
             (
                 "mul_backward",
                 Box::new(|| m.mul_backward(&x, &clean, &clean).map(|(a, b)| vec![a, b])),
@@ -139,17 +121,11 @@ fn a_non_finite_input_at_the_end_of_an_offset_view_is_reported() {
             ),
             (
                 "residual_add_backward",
-                Box::new(|| {
-                    m.residual_add_backward(&x, &clean, &clean)
-                        .map(|(a, b)| vec![a, b])
-                }),
+                Box::new(|| m.residual_add_backward(&x, &clean, &clean).map(|(a, b)| vec![a, b])),
             ),
             (
                 "value_residual_blend_forward",
-                Box::new(|| {
-                    m.value_residual_blend_forward(&clean, &x, &lam)
-                        .map(|t| vec![t])
-                }),
+                Box::new(|| m.value_residual_blend_forward(&clean, &x, &lam).map(|t| vec![t])),
             ),
             (
                 "value_residual_blend_backward",
@@ -161,11 +137,7 @@ fn a_non_finite_input_at_the_end_of_an_offset_view_is_reported() {
         ];
         for (op, run) in cases {
             let kept = ok(op, run());
-            assert_eq!(
-                pending(&m),
-                Some(op),
-                "{op}: {bad} at the view's last element"
-            );
+            assert_eq!(pending(&m), Some(op), "{op}: {bad} at the view's last element");
             drop(kept);
         }
     }
@@ -241,13 +213,8 @@ fn the_gate_backward_reports_non_finite_operands_and_results() {
         vec![[0.5f32, 0.01, 0.1, 0.5, 0.5][i]; n]
     };
     let run = |data: [Vec<f32>; 5]| {
-        let t: Vec<Tensor> = (0..5)
-            .map(|i| at_offset(&m, &data[i], &shapes[i]))
-            .collect();
-        let g = ok(
-            OP,
-            m.per_head_sigmoid_gate_backward(&t[0], &t[1], &t[2], &t[3], &t[4]),
-        );
+        let t: Vec<Tensor> = (0..5).map(|i| at_offset(&m, &data[i], &shapes[i])).collect();
+        let g = ok(OP, m.per_head_sigmoid_gate_backward(&t[0], &t[1], &t[2], &t[3], &t[4]));
         let fault = pending(&m);
         drop(g);
         fault

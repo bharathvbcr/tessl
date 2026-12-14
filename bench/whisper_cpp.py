@@ -37,15 +37,26 @@ def parse_args(argv: list[str] | None = None):
     return args
 
 
+def _validate_cli_arg(flag: str, value: str, *, allow_leading_dash: bool = False) -> str:
+    if not value or "\x00" in value:
+        raise SystemExit(f"{flag}: must be a non-empty string without NUL bytes")
+    if not allow_leading_dash and value.startswith("-"):
+        raise SystemExit(f"{flag}: must not start with '-' (got {value!r})")
+    return value
+
+
 def build_cli_cmd(args) -> list[str]:
+    model_arg = _validate_cli_arg("--model", args.model)
+    audio_arg = _validate_cli_arg("--audio", args.audio)
+    lang_arg = _validate_cli_arg("--language", args.language)
     cmd = [
         args.whisper_cpp_bin,
         "-m",
-        args.model,
+        model_arg,
         "-f",
-        args.audio,
+        audio_arg,
         "-l",
-        args.language,
+        lang_arg,
         "-bo",
         "1",
         "-bs",
@@ -62,10 +73,23 @@ def build_cli_cmd(args) -> list[str]:
     return cmd
 
 
+def _resolve_executable(bin_name: str) -> str | None:
+    if not bin_name or "\x00" in bin_name:
+        return None
+    resolved = shutil.which(bin_name)
+    if resolved is None:
+        return None
+    real_path = os.path.realpath(resolved)
+    if not os.path.isfile(real_path) or not os.access(real_path, os.X_OK):
+        return None
+    return real_path
+
+
 def probe_version(bin_path: str) -> str:
     try:
         proc = subprocess.run(
-            [bin_path, "--version"],
+            ["whisper-cli", "--version"],
+            executable=bin_path,
             capture_output=True,
             text=True,
             timeout=10,
@@ -73,13 +97,13 @@ def probe_version(bin_path: str) -> str:
         )
         out = (proc.stdout or proc.stderr).strip().splitlines()
         return out[0] if out else "whisper.cpp-unknown"
-    except Exception:
+    except (OSError, subprocess.SubprocessError):
         return "whisper.cpp-unknown"
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
-    resolved_bin = shutil.which(args.whisper_cpp_bin)
+    resolved_bin = _resolve_executable(args.whisper_cpp_bin)
     if resolved_bin is None:
         print(
             f"whisper_cpp: binary {args.whisper_cpp_bin!r} not found (set --whisper-cpp-bin or WHISPER_CPP_BIN)",
@@ -90,9 +114,16 @@ def main(argv: list[str] | None = None) -> int:
 
     version = probe_version(resolved_bin)
     cmd = build_cli_cmd(args)
+    cli_args = cmd[1:]
 
     def run_once() -> str:
-        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        proc = subprocess.run(
+            ["whisper-cli", *cli_args],
+            executable=resolved_bin,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
         if proc.returncode != 0:
             raise RuntimeError(f"whisper.cpp exited {proc.returncode}: {proc.stderr.strip()}")
         return " ".join(line.strip() for line in proc.stdout.splitlines() if line.strip()).strip()

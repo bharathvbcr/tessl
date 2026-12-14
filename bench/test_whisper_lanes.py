@@ -140,6 +140,12 @@ class WhisperSpreadAndLaneCliTests(unittest.TestCase):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             whisper_ctranslate2.parse_args(["--model", "/tmp/m", "--audio", "/tmp/a.wav", "--max-spread", "1.5"])
 
+        with self.assertRaises(SystemExit):
+            whisper_cpp._validate_cli_arg("--language", "-en")
+        with self.assertRaises(SystemExit):
+            whisper_cpp._validate_cli_arg("--model", "/tmp/bad\x00.bin")
+        self.assertIsNone(whisper_cpp._resolve_executable("/nonexistent/whisper-cli-xyz"))
+
     def test_whisper_cpp_lane_end_to_end_with_fake_binary_and_wer_gate(self):
         with tempfile.TemporaryDirectory() as tmp:
             fake = Path(tmp) / "fake_whisper_cli"

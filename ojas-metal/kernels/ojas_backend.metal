@@ -4211,7 +4211,13 @@ kernel void ojas_pow_bwd(
     } else {
         const float base = ojas_pow_scalar(xv, exponent - 1.0f, st);
         if (!isfinite(base)) {
-            r = base;
+            if (isnan(base)) {
+                r = base;
+            } else if (gv == 0.0f) {
+                r = gv * base;
+            } else {
+                r = ((gv < 0.0f) != (exponent < 0.0f)) ? -base : base;
+            }
         } else {
             const ojas_ef64 eg = ojas_ef64_from_f32(gv);
             const ojas_ef64 ee = ojas_ef64_from_f32(exponent);

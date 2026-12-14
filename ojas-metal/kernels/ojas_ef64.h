@@ -83,12 +83,30 @@ inline ojas_ef64 ojas_ef64_div(ojas_ef64 a, ojas_ef64 b)
     return ojas_ef64_renorm(q1, q2, a.exp - b.exp);
 }
 
-/// Narrow an `ojas_ef64` once to `f32` via `ldexp(v.hi + v.lo, v.exp)`,
-/// preserving signed zero, subnormal flush, and true overflow to `±inf`.
+/// Narrow an `ojas_ef64` once to `f32`, preserving signed zero, single-rounded
+/// subnormal conversion (no intermediate rounding of `v.hi + v.lo` before
+/// scaling into the subnormal grid), and true overflow to `±inf`.
 inline float ojas_ef64_to_f32(ojas_ef64 v)
 {
     if (v.hi == 0.0f || !isfinite(v.hi)) {
         return v.hi;
+    }
+    if (v.exp < -125) {
+        if (v.exp < -150) {
+            return copysign(0.0f, v.hi);
+        }
+        const int k = v.exp + 149; // [-1, 23]
+        const float sh = ldexp(v.hi, k);
+        const float sl = ldexp(v.lo, k);
+        const float t = trunc(sh);
+        const float frac = sh - t;
+        float rounded;
+        if (fabs(frac) == 0.5f && sl != 0.0f) {
+            rounded = ((frac > 0.0f) == (sl > 0.0f)) ? (t + copysign(1.0f, sh)) : t;
+        } else {
+            rounded = rint(sh + sl);
+        }
+        return (rounded == 0.0f) ? copysign(0.0f, v.hi) : ldexp(rounded, -149);
     }
     return ldexp(v.hi + v.lo, v.exp);
 }

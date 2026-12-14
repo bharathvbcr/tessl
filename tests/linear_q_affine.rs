@@ -73,26 +73,27 @@ fn linear_q_forward_and_backward_input_match_host_reference_across_shapes_and_dt
     with_gpu(|rt| {
         let shapes = [(1u32, 1u32, 64u32), (5, 17, 64), (33, 35, 128)];
         let mut rng = 0x5EED_1234u32;
-        let mut next_f = || {
-            rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+        // One LCG stream shared by the packed words and the f32 draws; free
+        // functions over `&mut rng` so the two never hold the state at once.
+        fn next_u(rng: &mut u32) -> u32 {
+            *rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+            *rng
+        }
+        fn next_f(rng: &mut u32) -> f32 {
+            let rng = next_u(rng);
             (((rng >> 8) & 0xFFFF) as f32 / 32768.0) - 1.0
-        };
+        }
 
         for bits in [AffineBits::Q4, AffineBits::Q8] {
             for &(m, n, k) in &shapes {
                 let groups = (k / LINEAR_Q_AFFINE_GROUP_SIZE) as usize;
                 let wpr = (k as usize * bits.bits() as usize) / 32;
-                let packed_host: Vec<u32> = (0..n as usize * wpr)
-                    .map(|_| {
-                        rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
-                        rng
-                    })
-                    .collect();
+                let packed_host: Vec<u32> = (0..n as usize * wpr).map(|_| next_u(&mut rng)).collect();
                 let scales_host: Vec<u16> = (0..n as usize * groups)
-                    .map(|_| f32_to_bf16_bits(0.05 * next_f()))
+                    .map(|_| f32_to_bf16_bits(0.05 * next_f(&mut rng)))
                     .collect();
                 let biases_host: Vec<u16> = (0..n as usize * groups)
-                    .map(|_| f32_to_bf16_bits(0.25 * next_f()))
+                    .map(|_| f32_to_bf16_bits(0.25 * next_f(&mut rng)))
                     .collect();
                 let w_ref = dequant_host(bits, &packed_host, &scales_host, &biases_host, n as usize, k as usize);
 
@@ -111,7 +112,7 @@ fn linear_q_forward_and_backward_input_match_host_reference_across_shapes_and_dt
                 };
 
                 for dtype in [LinearQInputDType::F32, LinearQInputDType::Bf16] {
-                    let x_raw: Vec<f32> = (0..(m * k) as usize).map(|_| next_f()).collect();
+                    let x_raw: Vec<f32> = (0..(m * k) as usize).map(|_| next_f(&mut rng)).collect();
                     let x_bf: Vec<u16> = x_raw.iter().copied().map(f32_to_bf16_bits).collect();
                     let x_ref: Vec<f32> = match dtype {
                         LinearQInputDType::F32 => x_raw.clone(),
@@ -151,9 +152,11 @@ fn linear_q_forward_and_backward_input_match_host_reference_across_shapes_and_dt
                         }
                     }
                     assert!(y_got[y_len..y_len + 8].iter().all(|v| v.is_nan()));
+                    // Release the host mapping before the uploads and slab reset below.
+                    drop(y_got);
 
                     // Backward-input
-                    let dy_raw: Vec<f32> = (0..(m * n) as usize).map(|_| next_f()).collect();
+                    let dy_raw: Vec<f32> = (0..(m * n) as usize).map(|_| next_f(&mut rng)).collect();
                     let dy_bf: Vec<u16> = dy_raw.iter().copied().map(f32_to_bf16_bits).collect();
                     let dy_ref: Vec<f32> = match dtype {
                         LinearQInputDType::F32 => dy_raw.clone(),

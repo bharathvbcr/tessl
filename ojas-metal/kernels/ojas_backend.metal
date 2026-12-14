@@ -30,6 +30,7 @@
 // tessl's kernel directory (`DEP_TESSL_KERNELS`, passed as -I by build.rs).
 #include "qwen35_adamw_math.h"
 using namespace metal;
+#include "ojas_ef64.h"
 
 #define ST_IN 0u
 #define ST_OUT 1u
@@ -4131,8 +4132,12 @@ kernel void ojas_div_bwd(
         gb[i] = 0.0f;
         return;
     }
+    const ojas_ef64 ea = ojas_ef64_from_f32(av);
+    const ojas_ef64 eb = ojas_ef64_from_f32(bv);
+    const ojas_ef64 eg = ojas_ef64_from_f32(gv);
     const float ra = precise::divide(gv, bv);
-    const float rb = precise::divide(-gv * av, bv * bv);
+    const float rb = ojas_ef64_to_f32(
+        ojas_ef64_div(ojas_ef64_mul(ojas_ef64_neg(eg), ea), ojas_ef64_mul(eb, eb)));
     ga[i] = ra;
     gb[i] = rb;
     if (!isfinite(ra) || !isfinite(rb)) ojas_flag(st, ST_OUT);
@@ -4199,9 +4204,20 @@ kernel void ojas_pow_bwd(
     } else if (exponent == 1.0f) {
         r = gv;
     } else if (exponent == 2.0f) {
-        r = 2.0f * xv * gv;
+        const ojas_ef64 ex = ojas_ef64_from_f32(xv);
+        const ojas_ef64 eg = ojas_ef64_from_f32(gv);
+        const ojas_ef64 two = ojas_ef64_from_f32(2.0f);
+        r = ojas_ef64_to_f32(ojas_ef64_mul(ojas_ef64_mul(two, ex), eg));
     } else {
-        r = gv * exponent * ojas_pow_scalar(xv, exponent - 1.0f, st);
+        const float base = ojas_pow_scalar(xv, exponent - 1.0f, st);
+        if (!isfinite(base)) {
+            r = base;
+        } else {
+            const ojas_ef64 eg = ojas_ef64_from_f32(gv);
+            const ojas_ef64 ee = ojas_ef64_from_f32(exponent);
+            const ojas_ef64 eb = ojas_ef64_from_f32(base);
+            r = ojas_ef64_to_f32(ojas_ef64_mul(ojas_ef64_mul(eg, ee), eb));
+        }
     }
     out[i] = r;
     if (!isfinite(r)) ojas_flag(st, ST_OUT);
@@ -4236,7 +4252,10 @@ kernel void ojas_sqrt_bwd(
     const float gv = g[i];
     if (!isfinite(yv) || !isfinite(gv)) { ojas_flag(st, ST_IN); out[i] = 0.0f; return; }
     if (yv <= 0.0f) { ojas_flag(st, ST_OUT); out[i] = 0.0f; return; }
-    const float r = precise::divide(gv, 2.0f * yv);
+    const ojas_ef64 eg = ojas_ef64_from_f32(gv);
+    const ojas_ef64 ey = ojas_ef64_from_f32(yv);
+    const ojas_ef64 two_y = ojas_ef64{ ey.hi, ey.lo, ey.exp + 1 };
+    const float r = ojas_ef64_to_f32(ojas_ef64_div(eg, two_y));
     out[i] = r;
     if (!isfinite(r)) ojas_flag(st, ST_OUT);
 }

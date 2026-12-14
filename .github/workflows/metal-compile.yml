@@ -60,6 +60,10 @@ jobs:
           repository: bharathvbcr/ojas
           ref: ${{ env.OJAS_REF }}
           path: code/research/ojas
+      - name: Configure local ojas crates patch
+        run: |
+          mkdir -p ../.cargo
+          sed 's|path = "../ojas/|path = "ojas/|g' .cargo/config.local.toml.example > ../.cargo/config.toml
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy

@@ -67,6 +67,10 @@ jobs:
           repository: bharathvbcr/ojas
           ref: ${{ env.OJAS_REF }}
           path: code/research/ojas
+      - name: Configure local ojas crates patch
+        run: |
+          mkdir -p ../.cargo
+          sed 's|path = "../ojas/|path = "ojas/|g' .cargo/config.local.toml.example > ../.cargo/config.toml
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
@@ -201,6 +205,10 @@ jobs:
           repository: bharathvbcr/ojas
           ref: ${{ env.OJAS_REF }}
           path: code/research/ojas
+      - name: Configure local ojas crates patch
+        run: |
+          mkdir -p ../.cargo
+          sed 's|path = "../ojas/|path = "ojas/|g' .cargo/config.local.toml.example > ../.cargo/config.toml
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
@@ -356,6 +364,10 @@ jobs:
           repository: bharathvbcr/ojas
           ref: ${{ env.OJAS_REF }}
           path: code/research/ojas
+      - name: Configure local ojas crates patch
+        run: |
+          mkdir -p ../.cargo
+          sed 's|path = "../ojas/|path = "ojas/|g' .cargo/config.local.toml.example > ../.cargo/config.toml
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
@@ -459,6 +471,10 @@ jobs:
           repository: bharathvbcr/ojas
           ref: ${{ env.OJAS_REF }}
           path: code/research/ojas
+      - name: Configure local ojas crates patch
+        run: |
+          mkdir -p ../.cargo
+          sed 's|path = "../ojas/|path = "ojas/|g' .cargo/config.local.toml.example > ../.cargo/config.toml
       - uses: dtolnay/rust-toolchain@stable
       - name: Sibling checkouts resolve (ojas)
         # The first thing in this job that touches cargo, and deliberately
@@ -571,6 +587,10 @@ jobs:
           repository: bharathvbcr/ojas
           ref: ${{ env.OJAS_REF }}
           path: code/research/ojas
+      - name: Configure local ojas crates patch
+        run: |
+          mkdir -p ../.cargo
+          sed 's|path = "../ojas/|path = "ojas/|g' .cargo/config.local.toml.example > ../.cargo/config.toml
       - name: Rust toolchain at the declared rust-version
         # `test -n` so a renamed or reformatted field fails here instead of
         # quietly installing whatever `rustup default ""` would pick.
@@ -642,6 +662,10 @@ jobs:
           repository: bharathvbcr/ojas
           ref: ${{ env.OJAS_REF }}
           path: code/research/ojas
+      - name: Configure local ojas crates patch
+        run: |
+          mkdir -p ../.cargo
+          sed 's|path = "../ojas/|path = "ojas/|g' .cargo/config.local.toml.example > ../.cargo/config.toml
       - uses: dtolnay/rust-toolchain@stable
       - name: Sibling checkouts resolve (ojas)
         run: ./scripts/check_siblings.sh --network
@@ -694,6 +718,10 @@ jobs:
           repository: bharathvbcr/ojas
           ref: ${{ env.OJAS_REF }}
           path: code/research/ojas
+      - name: Configure local ojas crates patch
+        run: |
+          mkdir -p ../.cargo
+          sed 's|path = "../ojas/|path = "ojas/|g' .cargo/config.local.toml.example > ../.cargo/config.toml
       - uses: dtolnay/rust-toolchain@stable
       - name: Sibling checkouts resolve (ojas)
         # The first thing in this job that touches cargo, and deliberately

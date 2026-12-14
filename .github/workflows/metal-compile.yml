@@ -17,6 +17,10 @@ on:
       - "kernels/**"
       - "src/**"
       - "tests/**"
+      - "ojas-metal/**"
+      - "ojas-cluster-metal/**"
+      - "ojas-qwen35-metal/**"
+      - "ojas-test-support/**"
       - "build.rs"
       - "Cargo.toml"
       - "Cargo.lock"
@@ -26,6 +30,10 @@ on:
       - "kernels/**"
       - "src/**"
       - "tests/**"
+      - "ojas-metal/**"
+      - "ojas-cluster-metal/**"
+      - "ojas-qwen35-metal/**"
+      - "ojas-test-support/**"
       - "build.rs"
       - "Cargo.toml"
       - "Cargo.lock"
@@ -93,7 +101,7 @@ jobs:
           TESSL_GEMM_TUNE: "1"
         run: |
           set -o pipefail
-          cargo build --release --all-targets 2>&1 | tee "$RUNNER_TEMP/build.log"
+          cargo build --workspace --release --all-targets 2>&1 | tee "$RUNNER_TEMP/build.log"
 
       - name: No kernel fell back to metal3.2
         run: |
@@ -172,8 +180,8 @@ jobs:
           exit $missing
 
       - name: Clippy
-        run: cargo clippy --release --all-targets -- -D warnings
+        run: cargo clippy --workspace --release --all-targets -- -D warnings
 
       - name: Clippy (quant-prep)
         # `mtl_tensor` is compiled only with `quant-prep`.
-        run: cargo clippy --release --all-targets --features quant-prep -- -D warnings
+        run: cargo clippy --release --all-targets -p tessl --features quant-prep -- -D warnings

@@ -65,6 +65,7 @@ const EMEANS_RS: &str = include_str!("../src/emeans.rs");
 const QWEN35_TRAIN_STORAGE: &str = include_str!("../kernels/qwen35_train_storage.metal");
 const DEQUANT_AFFINE: &str = include_str!("../kernels/dequant_affine.metal");
 const DEQUANT_RS: &str = include_str!("../src/dequant.rs");
+const LINEAR_Q_AFFINE: &str = include_str!("../kernels/linear_q_affine.metal");
 const TIMESFM3: &str = include_str!("../kernels/timesfm3.metal");
 const TIMESFM3_RS: &str = include_str!("../src/timesfm3.rs");
 const WHISPER: &str = include_str!("../kernels/whisper.metal");
@@ -101,6 +102,7 @@ const INSPECTED_KERNELS: &[&str] = &[
     "gqa_decode.metal",
     "i8_w8a8.metal",
     "kv_store.metal",
+    "linear_q_affine.metal",
     "matmul_simdgroup.metal",
     "mtl_tensor.metal",
     "qwen35_attn.metal",
@@ -1746,6 +1748,30 @@ fn vision_qkv_norm_rope_checks_simd_width_before_dispatch() {
         entry[launch..].contains("SIMDGROUPS * SIMD_WIDTH"),
         "the launch must use the same SIMD_WIDTH the check verified"
     );
+}
+
+/// The fused Q4/Q8 linear kernels (forward and backward-input) form every
+/// global offset in 64 bits: the activation and output rows, the packed weight
+/// words, and the per-group scale/bias index.
+#[test]
+fn linear_q_affine_offsets_are_widened() {
+    let label = "linear_q_affine.metal";
+    for fragment in [
+        "const ulong groups = (ulong)(K >> 6);",
+        "const ulong words_per_row = ((ulong)K * (ulong)BITS) >> 5;",
+        "const ulong x_base = (ulong)row_m * (ulong)K + (ulong)(k0 + c_a0);",
+        "const ulong g_idx = (ulong)col_n * groups + (ulong)(k_abs >> 6);",
+        "packed[(ulong)col_n * words_per_row + (ulong)(k_abs >> 3)]",
+        "const ulong w_base = (ulong)col_n * words_per_row + (ulong)(k_abs >> 2);",
+        "const ulong y_row = (ulong)row_m * (ulong)N;",
+        "const ulong gy_row = (ulong)row_m * (ulong)N;",
+        "const ulong g_idx = (ulong)row_n * groups + col_group;",
+        "packed[(ulong)row_n * words_per_row + (ulong)(k_abs >> 3)]",
+        "const ulong w_base = (ulong)row_n * words_per_row + (ulong)(k_abs >> 2);",
+        "const ulong dx_row = (ulong)row_m * (ulong)K;",
+    ] {
+        require(LINEAR_Q_AFFINE, fragment, label);
+    }
 }
 
 /// The emeans kernel forms its row, partition and histogram offsets in 64 bits

@@ -302,11 +302,22 @@ fn recorded_env(envs: &[BTreeMap<String, String>]) -> Vec<(String, Jv)> {
 /// `(workload or key, variant)`; the variant is empty outside `rows`.
 type Id = (String, String);
 
+/// Metadata fields propagated from lanes (or probed from the host) onto every
+/// published `bench_paired --out` JSON artifact.
+const ARTIFACT_METADATA_KEYS: [&str; 5] = [
+    "git_sha",
+    "torch_version",
+    "mlx_version",
+    "macos_version",
+    "device_name",
+];
+
 /// One lane's numbers in one round: id -> field -> value, in print order.
 struct LaneRun {
     fields: BTreeMap<Id, BTreeMap<String, f64>>,
     order: Vec<Id>,
     raw: Jv,
+    metadata: BTreeMap<String, String>,
 }
 
 fn positive(what: &str, lane: &str, v: f64) -> Res<f64> {
@@ -354,6 +365,7 @@ fn parse_workloads(lane: &str, stdout: &str) -> Res<LaneRun> {
         fields,
         order,
         raw: Jv::Raw(raw),
+        metadata: BTreeMap::new(),
     })
 }
 
@@ -388,7 +400,12 @@ fn parse_metrics(lane: &str, stdout: &str) -> Res<LaneRun> {
             .map(|id| (id.0.clone(), Jv::Num(fields[id]["value"])))
             .collect(),
     );
-    Ok(LaneRun { fields, order, raw })
+    Ok(LaneRun {
+        fields,
+        order,
+        raw,
+        metadata: BTreeMap::new(),
+    })
 }
 
 fn scalar_text(v: &Json) -> Option<String> {
@@ -418,7 +435,7 @@ fn parse_rows(
     else {
         return Err(format!("lane {lane}: stdout is not a JSON array"));
     };
-    let (mut fields, mut order) = (BTreeMap::new(), Vec::new());
+    let (mut fields, mut order, mut metadata) = (BTreeMap::new(), Vec::new(), BTreeMap::new());
     for row in &rows {
         let text = |f: &str| {
             row.get(f)
@@ -426,6 +443,14 @@ fn parse_rows(
                 .ok_or_else(|| format!("lane {lane}: a row has no scalar {f:?}"))
         };
         let (k, var) = (text(key)?, text(variant)?);
+        for meta_key in ARTIFACT_METADATA_KEYS {
+            if let Some(Json::Str(v)) = row.get(meta_key) {
+                let v = v.trim();
+                if !v.is_empty() && !matches!(v, "unknown" | "unavailable") {
+                    metadata.entry(meta_key.to_string()).or_insert_with(|| v.to_string());
+                }
+            }
+        }
         let v = match row.get(value) {
             Some(Json::Num { value, .. }) => positive(&format!("{k}/{var} {value:?}"), lane, *value)?,
             _ => return Err(format!("lane {lane}: {k}/{var} has no numeric {value:?}")),
@@ -474,7 +499,12 @@ fn parse_rows(
             })
             .collect(),
     );
-    Ok(LaneRun { fields, order, raw })
+    Ok(LaneRun {
+        fields,
+        order,
+        raw,
+        metadata,
+    })
 }
 
 /// A lane gets this long per run unless `--lane-timeout` says otherwise. One
@@ -1303,6 +1333,83 @@ fn input_hashes(files: &[(String, PathBuf)]) -> Res<Vec<(String, PathBuf, String
         .collect()
 }
 
+fn probe_text(argv: &[&str]) -> Option<String> {
+    let raw = evidence::run_raw(argv, None, Duration::from_secs(10));
+    if raw.error.is_none() && raw.returncode == Some(0) {
+        let s = String::from_utf8_lossy(&raw.stdout).trim().to_string();
+        (!s.is_empty()).then_some(s)
+    } else {
+        None
+    }
+}
+
+fn concrete_lane_meta(runs: &[Vec<LaneRun>], key: &str) -> Option<String> {
+    runs.iter().flatten().find_map(|run| run.metadata.get(key).cloned())
+}
+
+fn python_pkg_from_jv(pkgs: &Jv, name: &str) -> Option<String> {
+    let Jv::Obj(fields) = pkgs else { return None };
+    fields.iter().find_map(|(k, v)| match (k.as_str(), v) {
+        (k, Jv::Str(s)) if k == name && !s.trim().is_empty() => Some(s.trim().to_string()),
+        _ => None,
+    })
+}
+
+fn provenance_git_sha(prov: Option<&Jv>) -> Option<String> {
+    let Jv::Obj(fields) = prov? else { return None };
+    let (_, Jv::Obj(git)) = fields.iter().find(|(k, _)| k == "git")? else {
+        return None;
+    };
+    git.iter().find_map(|(k, v)| match (k.as_str(), v) {
+        ("revision", Jv::Str(s)) if !s.trim().is_empty() => Some(s.trim().to_string()),
+        _ => None,
+    })
+}
+
+/// Top-level provenance metadata stamped on every `bench_paired --out` JSON
+/// artifact, guaranteed to be non-empty strings.
+fn resolve_artifact_metadata(lanes: &[Lane], runs: &[Vec<LaneRun>], prov: Option<&Jv>) -> Vec<(String, Jv)> {
+    let git_sha = concrete_lane_meta(runs, "git_sha")
+        .or_else(|| provenance_git_sha(prov))
+        .or_else(|| probe_text(&["git", "rev-parse", "HEAD"]))
+        .unwrap_or_else(|| "unknown".to_string());
+
+    let mut torch_version = concrete_lane_meta(runs, "torch_version");
+    let mut mlx_version = concrete_lane_meta(runs, "mlx_version");
+    if torch_version.is_none() || mlx_version.is_none() {
+        let py_exe = lanes
+            .iter()
+            .find(|l| l.argv[0].rsplit('/').next().is_some_and(|n| n.starts_with("python")))
+            .map(|l| l.argv[0].as_str())
+            .unwrap_or("python3");
+        let pkgs = evidence::python_packages(py_exe);
+        if torch_version.is_none() {
+            torch_version = python_pkg_from_jv(&pkgs, "torch");
+        }
+        if mlx_version.is_none() {
+            mlx_version = python_pkg_from_jv(&pkgs, "mlx");
+        }
+    }
+    let torch_version = torch_version.unwrap_or_else(|| "unavailable".to_string());
+    let mlx_version = mlx_version.unwrap_or_else(|| "unavailable".to_string());
+
+    let macos_version = concrete_lane_meta(runs, "macos_version")
+        .or_else(|| probe_text(&["sw_vers", "-productVersion"]))
+        .unwrap_or_else(|| std::env::consts::OS.to_string());
+    let device_name = concrete_lane_meta(runs, "device_name")
+        .or_else(|| probe_text(&["sysctl", "-n", "machdep.cpu.brand_string"]))
+        .or_else(|| probe_text(&["sysctl", "-n", "hw.model"]))
+        .unwrap_or_else(|| std::env::consts::ARCH.to_string());
+
+    vec![
+        ("git_sha".to_string(), Jv::str(git_sha)),
+        ("torch_version".to_string(), Jv::str(torch_version)),
+        ("mlx_version".to_string(), Jv::str(mlx_version)),
+        ("macos_version".to_string(), Jv::str(macos_version)),
+        ("device_name".to_string(), Jv::str(device_name)),
+    ]
+}
+
 fn real_main(args: &[String]) -> Result<(), Fail> {
     let o = parse_args(args).map_err(Fail::Usage)?;
     // The marker goes down once the command line is known to be well formed and
@@ -1450,6 +1557,7 @@ fn real_main(args: &[String]) -> Result<(), Fail> {
                 ),
             ),
         ];
+        doc.extend(resolve_artifact_metadata(&o.lanes, &runs, provenance.as_ref()));
         if let Some(label) = &o.label {
             doc.push(("label".into(), Jv::str(label.clone())));
         }

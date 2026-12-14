@@ -260,7 +260,7 @@ and exiting 0.
 |---|---|
 | `bench_gemm_tnnt_tune` | TN / NT / TN-accum kernel A/B against the production baseline. **Interleaved**, with a baseline-drift gate — use this for kernel comparisons. |
 | `bench_gemm_tile_tune` | Broad tile/BK ladder, interleaved the same way since 2026-10-10. |
-| `bench_gemm_sweep` | Cross-runtime timing lane (f32 exact / tf32 / bf16), JSON out. |
+| `bench_gemm_sweep` | Cross-runtime timing lane (f32 exact / tf32 / bf16), JSON out with inline `f64` output parity (outside the timed loop) and pinned `git_sha`, `torch_version`, `mlx_version`, `macos_version`, and `device_name` metadata. |
 | `bench_gemm_sweep --dump-parity DIR` | Separate job, no timing: every lane x `BENCH_PARITY_SEEDS` draws at `BENCH_PARITY_SHAPE`, plus the manifest the scorer validates against. |
 | `gemm_parity score DIR` | The numeric scorer: every dumped lane (and, if `bench/gemm_sweep_mlx.py --external-lanes DIR` ran, MLX and torch) on every seed against one f64 reference, the per-element error budget, and the verdict. |
 | `gemm_parity ladder` | Drives the above across the whole ladder, one shape and distribution at a time, and merges. Use this for the accuracy numbers. |
@@ -270,16 +270,19 @@ and exiting 0.
 | `bench_flash_attn` + `bench_paired` | The attention kernels, prefill and decode, over 14 configs. Historical runs first measured 11x (torch) / 20.5x (MLX) slower, geomean, worst case 271x. The row-parallel and KV-split rewrites, four throughput changes, and a routing fix followed; later schema-v1 snapshots measured 0.90-0.97x MLX prefill and 0.91-0.97x decode kernel-only. See the tessl README and do not treat those snapshots as current evidence. |
 | `bench_paired --format rows:...` | Alternates the tessl and torch/MLX lanes round by round. Aborts rather than reporting a geomean over part of the ladder (`--keys`); `--evidence --out` writes the artifact. Recipes in docs/benchmarking.md. |
 
-The canonical numeric summary and evidence status live in the tessl README's
-[latest checked-in result snapshot](../../README.md#latest-checked-in-result-snapshot).
-Historical rep B measured exact f32 at **1.045× / 0.999×**, relaxed tf32 at
-**2.145× / 1.998×**, and bf16 at **0.979× / 2.631×** against torch MPS / MLX.
-All six comparisons fail the current hard 1.25× paired-spread gate, so those
-values explain tuning decisions but do not establish current-tree speed. The
-honest precision-matched conclusion is exact-f32 and bf16 parity with torch;
-the roughly 2× tf32 result trades accuracy and is not a like-for-like f32
-comparison. Absolute GFLOP/s also moved materially between runs and remains
-same-run context rather than a portable claim.
+The canonical numeric summary and evidence status live in the tessl README
+([Performance vs. PyTorch MPS & MLX](../../README.md#performance-vs-pytorch-mps--mlx))
+and [docs/benchmarking.md](../benchmarking.md). The imported MLSystemsLab GEMM JSONs
+(`bench/results/PROVENANCE.md`) omitted PyTorch and MLX versions, lacked inline output
+parity, and failed the hard 1.25× paired-spread gate across all six historical comparisons,
+so those unverified ratios are no longer published as headline claims. Precision-matched
+comparisons (`bf16` vs `bf16` and exact `f32` vs `f32`) are separated from accuracy-trading
+`tf32-relaxed` comparisons and gated through `scripts/bench_gemm_paired.sh` (A/A control
+gate ≤ 1.25×, paired-round spread gate ≤ 1.25×, and inline `f64` parity on every shape and
+lane). On HEAD, the 2026-11-09 M5 Pro re-measure was refused at the 1.25× noise floor
+(`bench/results/gemm_speed_bf16_vs_torch215_m5pro_verdict.txt`), so no unverified HEAD
+speedup ratio is currently published. Absolute GFLOP/s also moves materially between runs
+and remains same-run context rather than a portable claim.
 
 **Timing protocol matters more than anything else here.** Measuring a baseline
 block and a variant block minutes apart puts all GPU clock drift into the ratio:

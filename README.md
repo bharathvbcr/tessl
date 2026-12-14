@@ -154,40 +154,45 @@ flowchart TD
 
 ## Performance vs. PyTorch MPS & MLX
 
-Apple M5 Pro, `bench_paired --format rows:shape,backend,gflops` (recipe in
-[docs/benchmarking.md](docs/benchmarking.md)) against PyTorch (MPS) and MLX. The
-harness interleaves `tessl` and the baseline round by round so thermal throttling
-and frequency scaling hit both lanes alike — see [Benchmarking](docs/benchmarking.md).
-The torch and MLX versions are not recorded in the result files.
+Cross-runtime GEMM comparisons run through `scripts/bench_gemm_paired.sh` using
+`bench_paired --format rows:shape,backend,gflops --evidence --clean-env --max-spread 1.25`
+(recipe in [docs/benchmarking.md](docs/benchmarking.md)) against PyTorch (MPS) and MLX.
+Every timed lane of `bench_gemm_sweep` reads back matrix `C` outside the timed loop and
+verifies inline `f64` output parity before emitting GFLOP/s, and every JSON output from
+`bench_gemm_sweep`, `bench/gemm_sweep_mlx.py`, and `bench_paired` stamps exact `git_sha`,
+`torch_version`, `mlx_version`, `macos_version`, and `device_name` metadata.
 
-*Geomean of per-shape medians over 5 rounds across an 8-shape ladder, two runs
-(`bench/results/gemm_speed_ladder_m5pro.json` and `..._b.json`), each figure
-rounded down. These two files were imported from the MLSystemsLab copy of this
-crate, so they are that copy's measurements, not a run of this tree's kernels
-(see the provenance note in [docs/benchmarking.md](docs/benchmarking.md)):*
+Unverified external MLSystemsLab imports (`bench/results/PROVENANCE.md`) no longer back
+this table: they omitted PyTorch and MLX versions, mixed `tf32-relaxed` into the same
+table as exact `f32`, skipped inline output parity, and failed the hard 1.25×
+paired-spread gate. On HEAD, the 2026-11-09 M5 Pro re-measure against PyTorch 2.15.0 MPS
+was refused at the 1.25× noise floor (A/A controls spread up to 4.1× on `tessl` and 2.8×
+on PyTorch on the small shapes; see
+`bench/results/gemm_speed_bf16_vs_torch215_m5pro_verdict.txt`). Until a quiet Apple
+Silicon run passes both A/A controls and paired A/B rounds within 1.25× plus inline `f64`
+parity, no unverified HEAD speedup ratio is published.
 
-| Comparison | Geomean (run 1 / run 2) | Worst shape | Best shape | Shapes below 1.0 |
+### Precision-Matched GEMM Comparisons (`bf16` vs `bf16`, exact `f32` vs `f32`)
+
+| Comparison | Precision Match | Inline `f64` Parity | 1.25× Spread Gate | HEAD Status / Artifact |
 |---|---|---|---|---|
-| **bf16 vs. PyTorch MPS bf16** | **0.99× / 0.97×** | 0.89–0.91× | 1.03–1.06× | **3 / 5 of 8** |
-| **f32 exact vs. PyTorch MPS f32** | **1.07× / 1.04×** | 0.90–0.93× | 1.24–1.62× | 4 / 3 of 8 |
-| **tf32-relaxed vs. PyTorch MPS f32** | **2.09× / 2.14×** | 1.60–1.65× | 2.30–2.53× | 0 / 0 of 8 |
-| **bf16 vs. MLX bf16** | **2.66× / 2.63×** | 1.23–1.27× | 3.49–3.94× | 0 / 0 of 8 |
-| **f32 exact vs. MLX f32** | **0.97× / 0.99×** | 0.88–0.92× | 1.04–1.14× | 4 / 4 of 8 |
+| **bf16 vs. PyTorch MPS bf16** | `bf16` vs `bf16` | Required (`bench_gemm_sweep`) | **Refused** (A/A spread up to 4.1× / 2.8×) | No ratio published (`bench/results/gemm_speed_bf16_vs_torch215_m5pro_verdict.txt`) |
+| **f32 exact vs. PyTorch MPS f32** | exact `f32` vs `f32` | Required (`bench_gemm_sweep`) | **Pending quiet HEAD run** (≤ 1.25× gate) | No verified HEAD artifact yet (`scripts/bench_gemm_paired.sh`) |
+| **bf16 vs. MLX bf16** | `bf16` vs `bf16` | Required (`bench_gemm_sweep`) | **Pending quiet HEAD run** (≤ 1.25× gate) | No verified HEAD artifact yet (`scripts/bench_gemm_paired.sh`) |
+| **f32 exact vs. MLX f32** | exact `f32` vs `f32` | Required (`bench_gemm_sweep`) | **Pending quiet HEAD run** (≤ 1.25× gate) | No verified HEAD artifact yet (`scripts/bench_gemm_paired.sh`) |
 
-A separate 9-round bf16-only run (`bench/results/gemm_speed_bf16_confirm_m5pro.json`)
-read 1.02× against PyTorch MPS bf16, worst shape 0.85× (8192×3072×768), best 1.34×,
-4 of 8 below 1.0.
-
-A re-measure of bf16 against torch 2.15.0 MPS with this tree's kernels was attempted twice on 2026-11-09 and was inconclusive: bench_paired refused every series at its 1.25× bound, and the A/A controls (tessl against tessl, torch against torch) already spread up to 4.1× (tessl) and 2.8× (torch) on the small shapes. No ratio is reported; see `bench/results/gemm_speed_bf16_vs_torch215_m5pro_verdict.txt`.
+### Accuracy-Trading GEMM Comparisons (`tf32-relaxed` vs `f32`)
 
 > [!IMPORTANT]
-> **bf16 against MPS is parity, not a win.** An earlier version of this table
-> claimed 1.11× with a worst shape of 1.01×, which reads as "never loses". Re-run
-> with the same harness it is 0.97–1.02× and it loses on 3 to 5 of the 8 shapes,
-> by as much as 0.85× at 8192×3072×768. The number that is worth something is the
-> **tf32 lane at 2.09–2.14×**, which wins on every shape, and the bf16 comparison
-> against MLX at 2.63–2.66×, also clean. Apple's own bf16 GEMM is well tuned;
-> matching it is the honest claim, and exact f32 is at parity with both MPS and MLX.
+> **Precision difference.** `tensorops-tf32` trades mantissa precision relative to
+> full-precision `f32` and is never grouped with exact `f32` comparisons. It is measured
+> in a separate `bench_paired` invocation (`gemm_tf32_relaxed.json`) by
+> `scripts/bench_gemm_paired.sh`.
+
+| Comparison | Precision Pair | Inline `f64` Parity | 1.25× Spread Gate | HEAD Status / Artifact |
+|---|---|---|---|---|
+| **tf32-relaxed vs. PyTorch MPS f32** | `tf32-relaxed` vs full `f32` (accuracy-trading) | Required (`bench_gemm_sweep`, tf32 budget) | **Pending quiet HEAD run** (≤ 1.25× gate) | No verified HEAD artifact yet (`scripts/bench_gemm_paired.sh`) |
+| **tf32-relaxed vs. MLX f32** | `tf32-relaxed` vs MLX `f32` (accuracy-trading) | Required (`bench_gemm_sweep`, tf32 budget) | **Pending quiet HEAD run** (≤ 1.25× gate) | No verified HEAD artifact yet (`scripts/bench_gemm_paired.sh`) |
 
 **End to end, tessl is not the fastest Mac runtime.** Qwen3.5-2B prefill plus
 scoring of 17 answer rows, bf16, M5 Pro, 2026-10-23: paired and interleaved

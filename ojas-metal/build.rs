@@ -24,6 +24,7 @@ const SOURCES: [&str; 8] = [
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=kernels/attn_bwd_tiled.h");
+    println!("cargo:rerun-if-changed=kernels/ojas_ef64.h");
     for name in SOURCES {
         println!("cargo:rerun-if-changed=kernels/{name}");
     }

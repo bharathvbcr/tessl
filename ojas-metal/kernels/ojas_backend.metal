@@ -4390,6 +4390,8 @@ kernel void ojas_reg_loss_partial(
 {
     threadgroup float sh[REG_LOSS_THREADS / 32u];
     const uint start = tg * REG_LOSS_CHUNK;
+    const float inv_n = precise::divide(1.0f, (float)n);
+    const float inv_sqrt_n = precise::divide(1.0f, precise::sqrt((float)n));
     float acc = 0.0f;
     bool bad = false;
     for (uint j = 0u; j < REG_LOSS_CHUNK / REG_LOSS_THREADS; ++j) {
@@ -4402,12 +4404,23 @@ kernel void ojas_reg_loss_partial(
             } else {
                 const float d = pv - tv;
                 if (kind == 0u) {
-                    acc += d * d;
+                    const float s = d * inv_sqrt_n;
+                    acc += s * s;
                 } else if (kind == 1u) {
-                    acc += fabs(d);
+                    acc += isfinite(d)
+                        ? (fabs(d) * inv_n)
+                        : fabs(pv * inv_n - tv * inv_n);
                 } else {
                     const float a = fabs(d);
-                    acc += (a <= delta) ? (0.5f * a * a) : (delta * (a - 0.5f * delta));
+                    if (a <= delta) {
+                        const float s = a * inv_sqrt_n;
+                        acc += 0.5f * s * s;
+                    } else {
+                        const float a_scaled = isfinite(d)
+                            ? (a * inv_n)
+                            : fabs(pv * inv_n - tv * inv_n);
+                        acc += delta * (a_scaled - 0.5f * (delta * inv_n));
+                    }
                 }
             }
         }
@@ -4430,6 +4443,7 @@ kernel void ojas_reg_loss_finish(
     uint sg [[simdgroup_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]])
 {
+    (void)n;
     threadgroup float sh[REG_LOSS_THREADS / 32u];
     float acc = 0.0f;
     for (uint i = tid; i < chunks; i += REG_LOSS_THREADS) {
@@ -4437,9 +4451,8 @@ kernel void ojas_reg_loss_finish(
     }
     const float total = ojas_gn_block_sum(acc, sh, tid, sg, lane);
     if (tid == 0u) {
-        const float mean = precise::divide(total, (float)n);
-        out[0] = mean;
-        if (!isfinite(mean)) ojas_flag(st, ST_OUT);
+        out[0] = total;
+        if (!isfinite(total)) ojas_flag(st, ST_OUT);
     }
 }
 
@@ -4461,7 +4474,8 @@ kernel void ojas_reg_loss_bwd(
     const float d = pv - tv;
     float g = 0.0f;
     if (kind == 0u) {
-        g = (2.0f * inv_n) * d;
+        const float scale = 2.0f * inv_n;
+        g = isfinite(d) ? (scale * d) : (scale * pv - scale * tv);
     } else if (kind == 1u) {
         g = (d > 0.0f) ? inv_n : ((d < 0.0f) ? -inv_n : 0.0f);
     } else {

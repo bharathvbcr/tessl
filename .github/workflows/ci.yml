@@ -556,6 +556,18 @@ jobs:
         with:
           path: code/research/tessl
           persist-credentials: false
+      - name: Check out ojas arch02 kernels for cross-repo stale-copy audit
+        # `tests/audit_gemm_tiles.rs::tessl_arch02_has_no_matmul_tensorops_copy_of_its_own`
+        # verifies that `../ojas/arch02/metal-native/kernels` does not carry a
+        # stale copy of tessl's shaders. Sparse-checking out only that directory
+        # keeps Cargo resolving `ojas-*` crates from crates.io while letting the
+        # full GPU suite run the audit without panicking on a clean runner.
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: bharathvbcr/ojas
+          sparse-checkout: arch02/metal-native/kernels
+          path: code/research/ojas
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - name: Workspace lockfiles resolve (crates.io)
         run: ./scripts/check_siblings.sh --network

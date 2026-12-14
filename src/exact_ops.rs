@@ -10,9 +10,142 @@
 //! flags. Bit-identity against `ojas-cpu` `Numerics::Exact` therefore holds on
 //! all non-subnormal values; see `ojas_core::SubnormalMode::FlushToZero`.
 
+use std::mem::size_of;
+
 use crate::dispatch::{dispatch_1d, set_f32, set_gpu_buf_offset, set_u32};
 use crate::runtime::GpuRuntime;
 use crate::tensor::GpuBuffer;
+
+/// Documented safe-math unary elementwise kernels in `kernels/exact_ops.metal`.
+const UNARY_KERNELS: [&str; 3] = ["exact_silu_fwd_f32", "exact_sigmoid_fwd_f32", "exact_relu_fwd_f32"];
+
+/// Documented safe-math binary elementwise kernels in `kernels/exact_ops.metal`.
+const BINARY_KERNELS: [&str; 5] = [
+    "exact_silu_bwd_f32",
+    "exact_sigmoid_bwd_f32",
+    "exact_relu_bwd_f32",
+    "exact_mul_fwd_f32",
+    "exact_residual_add_fwd_f32",
+];
+
+fn validate_unary_kernel(kernel_name: &str) -> Result<(), String> {
+    if UNARY_KERNELS.contains(&kernel_name) {
+        Ok(())
+    } else {
+        Err(format!(
+            "exact_ops::unary_f32: unsupported kernel '{kernel_name}' (allowed: {:?})",
+            UNARY_KERNELS
+        ))
+    }
+}
+
+fn validate_binary_kernel(kernel_name: &str) -> Result<(), String> {
+    if BINARY_KERNELS.contains(&kernel_name) {
+        Ok(())
+    } else {
+        Err(format!(
+            "exact_ops::binary_f32: unsupported kernel '{kernel_name}' (allowed: {:?})",
+            BINARY_KERNELS
+        ))
+    }
+}
+
+fn checked_byte_len<T>(count: usize, what: &str) -> Result<usize, String> {
+    count
+        .checked_mul(size_of::<T>())
+        .ok_or_else(|| format!("{what}: byte length overflow for {count} elements"))
+}
+
+fn checked_elems_2d(rows: u32, cols: u32, what: &str) -> Result<usize, String> {
+    (rows as usize)
+        .checked_mul(cols as usize)
+        .ok_or_else(|| format!("{what}: element count overflow ({rows} * {cols})"))
+}
+
+fn checked_elems_3d(a: u32, b: u32, c: u32, what: &str) -> Result<usize, String> {
+    (a as usize)
+        .checked_mul(b as usize)
+        .and_then(|ab| ab.checked_mul(c as usize))
+        .ok_or_else(|| format!("{what}: element count overflow ({a} * {b} * {c})"))
+}
+
+fn check_byte_range(nbytes: usize, off: usize, len: usize, what: &str) -> Result<(), String> {
+    let end = off
+        .checked_add(len)
+        .ok_or_else(|| format!("{what}: byte range overflow (off={off}, len={len})"))?;
+    if end > nbytes {
+        return Err(format!(
+            "{what}: byte range [{off}, {end}) exceeds buffer length {nbytes}"
+        ));
+    }
+    Ok(())
+}
+
+fn require_buf_range(rt: &GpuRuntime, buf: &GpuBuffer, off: usize, len: usize, what: &str) -> Result<(), String> {
+    if !buf.belongs_to(rt) {
+        return Err(format!("{what}: buffer belongs to another runtime"));
+    }
+    check_byte_range(buf.nbytes(), off, len, what)
+}
+
+fn ranges_overlap(a_off: usize, a_len: usize, b_off: usize, b_len: usize) -> bool {
+    if a_len == 0 || b_len == 0 {
+        return false;
+    }
+    let a_end = a_off.saturating_add(a_len);
+    let b_end = b_off.saturating_add(b_len);
+    a_off < b_end && b_off < a_end
+}
+
+fn check_no_overlap_ranges(a_off: usize, a_len: usize, b_off: usize, b_len: usize, what: &str) -> Result<(), String> {
+    if ranges_overlap(a_off, a_len, b_off, b_len) {
+        return Err(format!("{what}: overlapping buffer byte ranges"));
+    }
+    Ok(())
+}
+
+fn check_partial_overlap_ranges(
+    a_off: usize,
+    a_len: usize,
+    b_off: usize,
+    b_len: usize,
+    what: &str,
+) -> Result<(), String> {
+    if ranges_overlap(a_off, a_len, b_off, b_len) && !(a_off == b_off && a_len == b_len) {
+        return Err(format!("{what}: shifted or partial buffer overlap is not supported"));
+    }
+    Ok(())
+}
+
+fn reject_overlap(
+    a: &GpuBuffer,
+    a_off: usize,
+    a_len: usize,
+    b: &GpuBuffer,
+    b_off: usize,
+    b_len: usize,
+    what: &str,
+) -> Result<(), String> {
+    if a.aliases(b) {
+        check_no_overlap_ranges(a_off, a_len, b_off, b_len, what)?;
+    }
+    Ok(())
+}
+
+fn reject_partial_overlap(
+    a: &GpuBuffer,
+    a_off: usize,
+    a_len: usize,
+    b: &GpuBuffer,
+    b_off: usize,
+    b_len: usize,
+    what: &str,
+) -> Result<(), String> {
+    if a.aliases(b) {
+        check_partial_overlap_ranges(a_off, a_len, b_off, b_len, what)?;
+    }
+    Ok(())
+}
 
 /// Fixed-order RMSNorm forward: one thread per row.
 #[allow(clippy::too_many_arguments)]
@@ -28,6 +161,18 @@ pub fn rms_norm_fwd_f32(
     dim: u32,
     eps: f32,
 ) -> Result<(), String> {
+    const WHAT: &str = "exact_rms_norm_fwd_f32";
+    if rows == 0 || dim == 0 {
+        return Ok(());
+    }
+    let xy_bytes = checked_byte_len::<f32>(checked_elems_2d(rows, dim, WHAT)?, WHAT)?;
+    let w_bytes = checked_byte_len::<f32>(dim as usize, WHAT)?;
+    require_buf_range(rt, x, x_off, xy_bytes, "exact_rms_norm_fwd_f32 x")?;
+    require_buf_range(rt, w, w_off, w_bytes, "exact_rms_norm_fwd_f32 w")?;
+    require_buf_range(rt, y, y_off, xy_bytes, "exact_rms_norm_fwd_f32 y")?;
+    reject_overlap(y, y_off, xy_bytes, w, w_off, w_bytes, "exact_rms_norm_fwd_f32 y/w")?;
+    reject_partial_overlap(y, y_off, xy_bytes, x, x_off, xy_bytes, "exact_rms_norm_fwd_f32 y/x")?;
+
     let pipe = rt.pipeline("exact_rms_norm_fwd_f32")?;
     dispatch_1d(rt, &pipe, rows as usize, |bnd| {
         set_gpu_buf_offset(bnd, x, x_off, 0);
@@ -56,6 +201,82 @@ pub fn rms_norm_bwd_dx_f32(
     dim: u32,
     eps: f32,
 ) -> Result<(), String> {
+    const WHAT: &str = "exact_rms_norm_bwd_dx_f32";
+    if rows == 0 || dim == 0 {
+        return Ok(());
+    }
+    let data_bytes = checked_byte_len::<f32>(checked_elems_2d(rows, dim, WHAT)?, WHAT)?;
+    let w_bytes = checked_byte_len::<f32>(dim as usize, WHAT)?;
+    let rstd_bytes = checked_byte_len::<f32>(rows as usize, WHAT)?;
+    require_buf_range(rt, x, x_off, data_bytes, "exact_rms_norm_bwd_dx_f32 x")?;
+    require_buf_range(rt, w, w_off, w_bytes, "exact_rms_norm_bwd_dx_f32 w")?;
+    require_buf_range(rt, gy, gy_off, data_bytes, "exact_rms_norm_bwd_dx_f32 gy")?;
+    require_buf_range(rt, gx, gx_off, data_bytes, "exact_rms_norm_bwd_dx_f32 gx")?;
+    require_buf_range(rt, rstd_out, 0, rstd_bytes, "exact_rms_norm_bwd_dx_f32 rstd_out")?;
+    reject_overlap(
+        gx,
+        gx_off,
+        data_bytes,
+        w,
+        w_off,
+        w_bytes,
+        "exact_rms_norm_bwd_dx_f32 gx/w",
+    )?;
+    reject_partial_overlap(
+        gx,
+        gx_off,
+        data_bytes,
+        x,
+        x_off,
+        data_bytes,
+        "exact_rms_norm_bwd_dx_f32 gx/x",
+    )?;
+    reject_partial_overlap(
+        gx,
+        gx_off,
+        data_bytes,
+        gy,
+        gy_off,
+        data_bytes,
+        "exact_rms_norm_bwd_dx_f32 gx/gy",
+    )?;
+    reject_overlap(
+        rstd_out,
+        0,
+        rstd_bytes,
+        x,
+        x_off,
+        data_bytes,
+        "exact_rms_norm_bwd_dx_f32 rstd/x",
+    )?;
+    reject_overlap(
+        rstd_out,
+        0,
+        rstd_bytes,
+        w,
+        w_off,
+        w_bytes,
+        "exact_rms_norm_bwd_dx_f32 rstd/w",
+    )?;
+    reject_overlap(
+        rstd_out,
+        0,
+        rstd_bytes,
+        gy,
+        gy_off,
+        data_bytes,
+        "exact_rms_norm_bwd_dx_f32 rstd/gy",
+    )?;
+    reject_overlap(
+        rstd_out,
+        0,
+        rstd_bytes,
+        gx,
+        gx_off,
+        data_bytes,
+        "exact_rms_norm_bwd_dx_f32 rstd/gx",
+    )?;
+
     let pipe = rt.pipeline("exact_rms_norm_bwd_dx_f32")?;
     dispatch_1d(rt, &pipe, rows as usize, |bnd| {
         set_gpu_buf_offset(bnd, x, x_off, 0);
@@ -83,6 +304,45 @@ pub fn rms_norm_bwd_dw_f32(
     rows: u32,
     dim: u32,
 ) -> Result<(), String> {
+    const WHAT: &str = "exact_rms_norm_bwd_dw_f32";
+    if dim == 0 {
+        return Ok(());
+    }
+    let data_bytes = checked_byte_len::<f32>(checked_elems_2d(rows, dim, WHAT)?, WHAT)?;
+    let rstd_bytes = checked_byte_len::<f32>(rows as usize, WHAT)?;
+    let gw_bytes = checked_byte_len::<f32>(dim as usize, WHAT)?;
+    require_buf_range(rt, x, x_off, data_bytes, "exact_rms_norm_bwd_dw_f32 x")?;
+    require_buf_range(rt, rstd, 0, rstd_bytes, "exact_rms_norm_bwd_dw_f32 rstd")?;
+    require_buf_range(rt, gy, gy_off, data_bytes, "exact_rms_norm_bwd_dw_f32 gy")?;
+    require_buf_range(rt, gw, gw_off, gw_bytes, "exact_rms_norm_bwd_dw_f32 gw")?;
+    reject_overlap(
+        gw,
+        gw_off,
+        gw_bytes,
+        x,
+        x_off,
+        data_bytes,
+        "exact_rms_norm_bwd_dw_f32 gw/x",
+    )?;
+    reject_overlap(
+        gw,
+        gw_off,
+        gw_bytes,
+        rstd,
+        0,
+        rstd_bytes,
+        "exact_rms_norm_bwd_dw_f32 gw/rstd",
+    )?;
+    reject_overlap(
+        gw,
+        gw_off,
+        gw_bytes,
+        gy,
+        gy_off,
+        data_bytes,
+        "exact_rms_norm_bwd_dw_f32 gw/gy",
+    )?;
+
     let pipe = rt.pipeline("exact_rms_norm_bwd_dw_f32")?;
     dispatch_1d(rt, &pipe, dim as usize, |bnd| {
         set_gpu_buf_offset(bnd, x, x_off, 0);
@@ -104,6 +364,15 @@ pub fn softmax_fwd_f32(
     rows: u32,
     dim: u32,
 ) -> Result<(), String> {
+    const WHAT: &str = "exact_softmax_fwd_f32";
+    if rows == 0 || dim == 0 {
+        return Ok(());
+    }
+    let bytes = checked_byte_len::<f32>(checked_elems_2d(rows, dim, WHAT)?, WHAT)?;
+    require_buf_range(rt, x, x_off, bytes, "exact_softmax_fwd_f32 x")?;
+    require_buf_range(rt, y, y_off, bytes, "exact_softmax_fwd_f32 y")?;
+    reject_partial_overlap(y, y_off, bytes, x, x_off, bytes, "exact_softmax_fwd_f32 y/x")?;
+
     let pipe = rt.pipeline("exact_softmax_fwd_f32")?;
     dispatch_1d(rt, &pipe, rows as usize, |bnd| {
         set_gpu_buf_offset(bnd, x, x_off, 0);
@@ -126,6 +395,17 @@ pub fn softmax_bwd_f32(
     rows: u32,
     dim: u32,
 ) -> Result<(), String> {
+    const WHAT: &str = "exact_softmax_bwd_f32";
+    if rows == 0 || dim == 0 {
+        return Ok(());
+    }
+    let bytes = checked_byte_len::<f32>(checked_elems_2d(rows, dim, WHAT)?, WHAT)?;
+    require_buf_range(rt, y, y_off, bytes, "exact_softmax_bwd_f32 y")?;
+    require_buf_range(rt, gy, gy_off, bytes, "exact_softmax_bwd_f32 gy")?;
+    require_buf_range(rt, gx, gx_off, bytes, "exact_softmax_bwd_f32 gx")?;
+    reject_partial_overlap(gx, gx_off, bytes, y, y_off, bytes, "exact_softmax_bwd_f32 gx/y")?;
+    reject_partial_overlap(gx, gx_off, bytes, gy, gy_off, bytes, "exact_softmax_bwd_f32 gx/gy")?;
+
     let pipe = rt.pipeline("exact_softmax_bwd_f32")?;
     dispatch_1d(rt, &pipe, rows as usize, |bnd| {
         set_gpu_buf_offset(bnd, y, y_off, 0);
@@ -148,6 +428,45 @@ pub struct ExactSdpaParams {
     pub window: u32,
 }
 
+fn validate_sdpa_params(params: ExactSdpaParams) -> Result<(usize, usize), String> {
+    const WHAT: &str = "exact_causal_sdpa_fwd_f32";
+    if params.heads == 0 || params.kv_heads == 0 {
+        return Err(format!("{WHAT}: heads and kv_heads must be non-zero"));
+    }
+    if !params.heads.is_multiple_of(params.kv_heads) {
+        return Err(format!(
+            "{WHAT}: heads ({}) must be divisible by kv_heads ({})",
+            params.heads, params.kv_heads
+        ));
+    }
+    if !params.total_heads.is_multiple_of(params.heads) {
+        return Err(format!(
+            "{WHAT}: total_heads ({}) must be divisible by heads ({})",
+            params.total_heads, params.heads
+        ));
+    }
+    let total_rows = (params.total_heads as usize)
+        .checked_mul(params.time as usize)
+        .ok_or_else(|| format!("{WHAT}: row count overflow"))?;
+    let batch = params.total_heads / params.heads;
+    let total_kv_heads = batch
+        .checked_mul(params.kv_heads)
+        .ok_or_else(|| format!("{WHAT}: kv head count overflow"))?;
+    Ok((total_rows, total_kv_heads as usize))
+}
+
+fn sdpa_param_bytes(params: ExactSdpaParams) -> [u8; 28] {
+    let mut bytes = [0u8; 28];
+    bytes[0..4].copy_from_slice(&params.total_heads.to_ne_bytes());
+    bytes[4..8].copy_from_slice(&params.time.to_ne_bytes());
+    bytes[8..12].copy_from_slice(&params.dim.to_ne_bytes());
+    bytes[12..16].copy_from_slice(&params.scale.to_ne_bytes());
+    bytes[16..20].copy_from_slice(&params.kv_heads.to_ne_bytes());
+    bytes[20..24].copy_from_slice(&params.heads.to_ne_bytes());
+    bytes[24..28].copy_from_slice(&params.window.to_ne_bytes());
+    bytes
+}
+
 /// Fixed-order Causal SDPA forward: one thread per `(bh, t)` query row.
 #[allow(clippy::too_many_arguments)]
 pub fn causal_sdpa_fwd_f32(
@@ -164,18 +483,93 @@ pub fn causal_sdpa_fwd_f32(
     lse_off: usize,
     params: ExactSdpaParams,
 ) -> Result<(), String> {
-    let pipe = rt.pipeline("exact_causal_sdpa_fwd_f32")?;
-    let total_rows = (params.total_heads as usize)
+    const WHAT: &str = "exact_causal_sdpa_fwd_f32";
+    if params.total_heads == 0 || params.time == 0 {
+        return Ok(());
+    }
+    let (total_rows, total_kv_heads) = validate_sdpa_params(params)?;
+    let q_bytes = checked_byte_len::<f32>(
+        checked_elems_3d(params.total_heads, params.time, params.dim, WHAT)?,
+        WHAT,
+    )?;
+    let kv_elems = total_kv_heads
         .checked_mul(params.time as usize)
-        .ok_or_else(|| "exact_causal_sdpa_fwd_f32: row count overflow".to_string())?;
-    let mut bytes = [0u8; 28];
-    bytes[0..4].copy_from_slice(&params.total_heads.to_ne_bytes());
-    bytes[4..8].copy_from_slice(&params.time.to_ne_bytes());
-    bytes[8..12].copy_from_slice(&params.dim.to_ne_bytes());
-    bytes[12..16].copy_from_slice(&params.scale.to_ne_bytes());
-    bytes[16..20].copy_from_slice(&params.kv_heads.to_ne_bytes());
-    bytes[20..24].copy_from_slice(&params.heads.to_ne_bytes());
-    bytes[24..28].copy_from_slice(&params.window.to_ne_bytes());
+        .and_then(|n| n.checked_mul(params.dim as usize))
+        .ok_or_else(|| format!("{WHAT}: kv element count overflow"))?;
+    let kv_bytes = checked_byte_len::<f32>(kv_elems, WHAT)?;
+    let lse_bytes = checked_byte_len::<f32>(total_rows, WHAT)?;
+
+    require_buf_range(rt, q, q_off, q_bytes, "exact_causal_sdpa_fwd_f32 q")?;
+    require_buf_range(rt, k, k_off, kv_bytes, "exact_causal_sdpa_fwd_f32 k")?;
+    require_buf_range(rt, v, v_off, kv_bytes, "exact_causal_sdpa_fwd_f32 v")?;
+    require_buf_range(rt, out, out_off, q_bytes, "exact_causal_sdpa_fwd_f32 out")?;
+    require_buf_range(rt, lse, lse_off, lse_bytes, "exact_causal_sdpa_fwd_f32 lse")?;
+    reject_overlap(
+        out,
+        out_off,
+        q_bytes,
+        q,
+        q_off,
+        q_bytes,
+        "exact_causal_sdpa_fwd_f32 out/q",
+    )?;
+    reject_overlap(
+        out,
+        out_off,
+        q_bytes,
+        k,
+        k_off,
+        kv_bytes,
+        "exact_causal_sdpa_fwd_f32 out/k",
+    )?;
+    reject_overlap(
+        out,
+        out_off,
+        q_bytes,
+        v,
+        v_off,
+        kv_bytes,
+        "exact_causal_sdpa_fwd_f32 out/v",
+    )?;
+    reject_overlap(
+        out,
+        out_off,
+        q_bytes,
+        lse,
+        lse_off,
+        lse_bytes,
+        "exact_causal_sdpa_fwd_f32 out/lse",
+    )?;
+    reject_overlap(
+        lse,
+        lse_off,
+        lse_bytes,
+        q,
+        q_off,
+        q_bytes,
+        "exact_causal_sdpa_fwd_f32 lse/q",
+    )?;
+    reject_overlap(
+        lse,
+        lse_off,
+        lse_bytes,
+        k,
+        k_off,
+        kv_bytes,
+        "exact_causal_sdpa_fwd_f32 lse/k",
+    )?;
+    reject_overlap(
+        lse,
+        lse_off,
+        lse_bytes,
+        v,
+        v_off,
+        kv_bytes,
+        "exact_causal_sdpa_fwd_f32 lse/v",
+    )?;
+
+    let pipe = rt.pipeline("exact_causal_sdpa_fwd_f32")?;
+    let bytes = sdpa_param_bytes(params);
     dispatch_1d(rt, &pipe, total_rows, |bnd| {
         set_gpu_buf_offset(bnd, q, q_off, 0);
         set_gpu_buf_offset(bnd, k, k_off, 1);
@@ -217,6 +611,35 @@ pub fn ce_fwd_rows_f32(
     row_loss: &GpuBuffer,
     params: ExactCeParams,
 ) -> Result<(), String> {
+    const WHAT: &str = "exact_ce_fwd_rows_f32";
+    if params.rows == 0 || params.vocab == 0 {
+        return Ok(());
+    }
+    let logits_bytes = checked_byte_len::<f32>(checked_elems_2d(params.rows, params.vocab, WHAT)?, WHAT)?;
+    let targets_bytes = checked_byte_len::<u32>(params.rows as usize, WHAT)?;
+    let loss_bytes = checked_byte_len::<f32>(params.rows as usize, WHAT)?;
+    require_buf_range(rt, logits, logits_off, logits_bytes, "exact_ce_fwd_rows_f32 logits")?;
+    require_buf_range(rt, targets, targets_off, targets_bytes, "exact_ce_fwd_rows_f32 targets")?;
+    require_buf_range(rt, row_loss, 0, loss_bytes, "exact_ce_fwd_rows_f32 row_loss")?;
+    reject_overlap(
+        row_loss,
+        0,
+        loss_bytes,
+        logits,
+        logits_off,
+        logits_bytes,
+        "exact_ce_fwd_rows_f32 row_loss/logits",
+    )?;
+    reject_overlap(
+        row_loss,
+        0,
+        loss_bytes,
+        targets,
+        targets_off,
+        targets_bytes,
+        "exact_ce_fwd_rows_f32 row_loss/targets",
+    )?;
+
     let pipe = rt.pipeline("exact_ce_fwd_rows_f32")?;
     let bytes = ce_param_bytes(params);
     dispatch_1d(rt, &pipe, params.rows as usize, |bnd| {
@@ -236,6 +659,21 @@ pub fn ce_fwd_mean_f32(
     rows: u32,
     denom: f32,
 ) -> Result<(), String> {
+    const WHAT: &str = "exact_ce_fwd_mean_f32";
+    let loss_bytes = checked_byte_len::<f32>(rows as usize, WHAT)?;
+    let out_bytes = size_of::<f32>();
+    require_buf_range(rt, row_loss, 0, loss_bytes, "exact_ce_fwd_mean_f32 row_loss")?;
+    require_buf_range(rt, out_mean, out_off, out_bytes, "exact_ce_fwd_mean_f32 out_mean")?;
+    reject_overlap(
+        out_mean,
+        out_off,
+        out_bytes,
+        row_loss,
+        0,
+        loss_bytes,
+        "exact_ce_fwd_mean_f32 out/row_loss",
+    )?;
+
     let pipe = rt.pipeline("exact_ce_fwd_mean_f32")?;
     dispatch_1d(rt, &pipe, 1, |bnd| {
         set_gpu_buf_offset(bnd, row_loss, 0, 0);
@@ -257,6 +695,34 @@ pub fn ce_bwd_f32(
     grad_off: usize,
     params: ExactCeParams,
 ) -> Result<(), String> {
+    const WHAT: &str = "exact_ce_bwd_f32";
+    if params.rows == 0 || params.vocab == 0 {
+        return Ok(());
+    }
+    let logits_bytes = checked_byte_len::<f32>(checked_elems_2d(params.rows, params.vocab, WHAT)?, WHAT)?;
+    let targets_bytes = checked_byte_len::<u32>(params.rows as usize, WHAT)?;
+    require_buf_range(rt, logits, logits_off, logits_bytes, "exact_ce_bwd_f32 logits")?;
+    require_buf_range(rt, targets, targets_off, targets_bytes, "exact_ce_bwd_f32 targets")?;
+    require_buf_range(rt, grad, grad_off, logits_bytes, "exact_ce_bwd_f32 grad")?;
+    reject_overlap(
+        grad,
+        grad_off,
+        logits_bytes,
+        targets,
+        targets_off,
+        targets_bytes,
+        "exact_ce_bwd_f32 grad/targets",
+    )?;
+    reject_partial_overlap(
+        grad,
+        grad_off,
+        logits_bytes,
+        logits,
+        logits_off,
+        logits_bytes,
+        "exact_ce_bwd_f32 grad/logits",
+    )?;
+
     let pipe = rt.pipeline("exact_ce_bwd_f32")?;
     let bytes = ce_param_bytes(params);
     dispatch_1d(rt, &pipe, params.rows as usize, |bnd| {
@@ -278,6 +744,15 @@ pub fn unary_f32(
     y_off: usize,
     n: u32,
 ) -> Result<(), String> {
+    validate_unary_kernel(kernel_name)?;
+    if n == 0 {
+        return Ok(());
+    }
+    let bytes = checked_byte_len::<f32>(n as usize, kernel_name)?;
+    require_buf_range(rt, x, x_off, bytes, "exact_ops::unary_f32 x")?;
+    require_buf_range(rt, y, y_off, bytes, "exact_ops::unary_f32 y")?;
+    reject_partial_overlap(y, y_off, bytes, x, x_off, bytes, "exact_ops::unary_f32 y/x")?;
+
     let pipe = rt.pipeline(kernel_name)?;
     dispatch_1d(rt, &pipe, n as usize, |bnd| {
         set_gpu_buf_offset(bnd, x, x_off, 0);
@@ -301,6 +776,17 @@ pub fn binary_f32(
     y_off: usize,
     n: u32,
 ) -> Result<(), String> {
+    validate_binary_kernel(kernel_name)?;
+    if n == 0 {
+        return Ok(());
+    }
+    let bytes = checked_byte_len::<f32>(n as usize, kernel_name)?;
+    require_buf_range(rt, a, a_off, bytes, "exact_ops::binary_f32 a")?;
+    require_buf_range(rt, b, b_off, bytes, "exact_ops::binary_f32 b")?;
+    require_buf_range(rt, y, y_off, bytes, "exact_ops::binary_f32 y")?;
+    reject_partial_overlap(y, y_off, bytes, a, a_off, bytes, "exact_ops::binary_f32 y/a")?;
+    reject_partial_overlap(y, y_off, bytes, b, b_off, bytes, "exact_ops::binary_f32 y/b")?;
+
     let pipe = rt.pipeline(kernel_name)?;
     dispatch_1d(rt, &pipe, n as usize, |bnd| {
         set_gpu_buf_offset(bnd, a, a_off, 0);
@@ -321,6 +807,15 @@ pub fn scale_fwd_f32(
     n: u32,
     scale: f32,
 ) -> Result<(), String> {
+    const WHAT: &str = "exact_scale_fwd_f32";
+    if n == 0 {
+        return Ok(());
+    }
+    let bytes = checked_byte_len::<f32>(n as usize, WHAT)?;
+    require_buf_range(rt, x, x_off, bytes, "exact_scale_fwd_f32 x")?;
+    require_buf_range(rt, y, y_off, bytes, "exact_scale_fwd_f32 y")?;
+    reject_partial_overlap(y, y_off, bytes, x, x_off, bytes, "exact_scale_fwd_f32 y/x")?;
+
     let pipe = rt.pipeline("exact_scale_fwd_f32")?;
     dispatch_1d(rt, &pipe, n as usize, |bnd| {
         set_gpu_buf_offset(bnd, x, x_off, 0);
@@ -330,7 +825,25 @@ pub fn scale_fwd_f32(
     })
 }
 
+fn adamw_param_bytes(n: u32, flags: u32, f64_scalars: [f64; 8]) -> [u8; 72] {
+    let mut bytes = [0u8; 72];
+    bytes[0..4].copy_from_slice(&n.to_ne_bytes());
+    bytes[4..8].copy_from_slice(&flags.to_ne_bytes());
+    for (idx, val) in f64_scalars.iter().enumerate() {
+        let bits = val.to_bits();
+        let hi = (bits >> 32) as u32;
+        let lo = bits as u32;
+        bytes[8 + idx * 8..8 + idx * 8 + 4].copy_from_slice(&hi.to_ne_bytes());
+        bytes[8 + idx * 8 + 4..8 + idx * 8 + 8].copy_from_slice(&lo.to_ne_bytes());
+    }
+    bytes
+}
+
 /// Fixed-order transactional f64 AdamW check + apply.
+///
+/// The caller must initialize `bad_flag` (first 4 bytes) to `0u32` before calling,
+/// keep all operand ranges exclusive through completion, and check `bad_flag` after
+/// synchronizing if it needs to distinguish an applied step from a skipped non-finite step.
 #[allow(clippy::too_many_arguments)]
 pub fn adamw_step_f32(
     rt: &GpuRuntime,
@@ -347,16 +860,103 @@ pub fn adamw_step_f32(
     flags: u32,
     f64_scalars: [f64; 8],
 ) -> Result<(), String> {
-    let mut bytes = [0u8; 72];
-    bytes[0..4].copy_from_slice(&n.to_ne_bytes());
-    bytes[4..8].copy_from_slice(&flags.to_ne_bytes());
-    for (idx, val) in f64_scalars.iter().enumerate() {
-        let bits = val.to_bits();
-        let hi = (bits >> 32) as u32;
-        let lo = bits as u32;
-        bytes[8 + idx * 8..8 + idx * 8 + 4].copy_from_slice(&hi.to_ne_bytes());
-        bytes[8 + idx * 8 + 4..8 + idx * 8 + 8].copy_from_slice(&lo.to_ne_bytes());
+    const WHAT: &str = "exact_adamw_step_f32";
+    if n == 0 {
+        return Ok(());
     }
+    let bytes_n = checked_byte_len::<f32>(n as usize, WHAT)?;
+    let flag_bytes = size_of::<u32>();
+    require_buf_range(rt, param, param_off, bytes_n, "exact_adamw_step_f32 param")?;
+    require_buf_range(rt, grad, grad_off, bytes_n, "exact_adamw_step_f32 grad")?;
+    require_buf_range(rt, m1, m1_off, bytes_n, "exact_adamw_step_f32 m1")?;
+    require_buf_range(rt, m2, m2_off, bytes_n, "exact_adamw_step_f32 m2")?;
+    require_buf_range(rt, bad_flag, 0, flag_bytes, "exact_adamw_step_f32 bad_flag")?;
+
+    // Mutable outputs (param, m1, m2, bad_flag) must be mutually disjoint and disjoint from grad.
+    reject_overlap(
+        param,
+        param_off,
+        bytes_n,
+        m1,
+        m1_off,
+        bytes_n,
+        "exact_adamw_step_f32 param/m1",
+    )?;
+    reject_overlap(
+        param,
+        param_off,
+        bytes_n,
+        m2,
+        m2_off,
+        bytes_n,
+        "exact_adamw_step_f32 param/m2",
+    )?;
+    reject_overlap(
+        param,
+        param_off,
+        bytes_n,
+        grad,
+        grad_off,
+        bytes_n,
+        "exact_adamw_step_f32 param/grad",
+    )?;
+    reject_overlap(
+        param,
+        param_off,
+        bytes_n,
+        bad_flag,
+        0,
+        flag_bytes,
+        "exact_adamw_step_f32 param/bad_flag",
+    )?;
+    reject_overlap(m1, m1_off, bytes_n, m2, m2_off, bytes_n, "exact_adamw_step_f32 m1/m2")?;
+    reject_overlap(
+        m1,
+        m1_off,
+        bytes_n,
+        grad,
+        grad_off,
+        bytes_n,
+        "exact_adamw_step_f32 m1/grad",
+    )?;
+    reject_overlap(
+        m1,
+        m1_off,
+        bytes_n,
+        bad_flag,
+        0,
+        flag_bytes,
+        "exact_adamw_step_f32 m1/bad_flag",
+    )?;
+    reject_overlap(
+        m2,
+        m2_off,
+        bytes_n,
+        grad,
+        grad_off,
+        bytes_n,
+        "exact_adamw_step_f32 m2/grad",
+    )?;
+    reject_overlap(
+        m2,
+        m2_off,
+        bytes_n,
+        bad_flag,
+        0,
+        flag_bytes,
+        "exact_adamw_step_f32 m2/bad_flag",
+    )?;
+    reject_overlap(
+        bad_flag,
+        0,
+        flag_bytes,
+        grad,
+        grad_off,
+        bytes_n,
+        "exact_adamw_step_f32 bad_flag/grad",
+    )?;
+
+    let bytes = adamw_param_bytes(n, flags, f64_scalars);
     let check_pipe = rt.pipeline("exact_adamw_check_f32")?;
     dispatch_1d(rt, &check_pipe, n as usize, |bnd| {
         set_gpu_buf_offset(bnd, param, param_off, 0);
@@ -375,4 +975,120 @@ pub fn adamw_step_f32(
         set_gpu_buf_offset(bnd, bad_flag, 0, 4);
         bnd.bind_bytes(&bytes, 5);
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unary_and_binary_allowlists_accept_exact_and_reject_fast_math() {
+        for name in UNARY_KERNELS {
+            assert!(validate_unary_kernel(name).is_ok(), "{name} should be allowed");
+            assert!(
+                validate_binary_kernel(name).is_err(),
+                "unary kernel {name} must not pass binary allowlist"
+            );
+        }
+        for name in BINARY_KERNELS {
+            assert!(validate_binary_kernel(name).is_ok(), "{name} should be allowed");
+            assert!(
+                validate_unary_kernel(name).is_err(),
+                "binary kernel {name} must not pass unary allowlist"
+            );
+        }
+        assert!(validate_unary_kernel("mlp_silu").is_err());
+        assert!(validate_binary_kernel("mlp_silu").is_err());
+        assert!(validate_unary_kernel("exact_adamw_apply_f32").is_err());
+        assert!(validate_binary_kernel("exact_rms_norm_fwd_f32").is_err());
+    }
+
+    #[test]
+    fn param_serialization_matches_metal_struct_layouts() {
+        let sdpa = ExactSdpaParams {
+            total_heads: 4,
+            time: 8,
+            dim: 16,
+            scale: 0.25,
+            kv_heads: 2,
+            heads: 4,
+            window: 0,
+        };
+        let sb = sdpa_param_bytes(sdpa);
+        assert_eq!(u32::from_ne_bytes(sb[0..4].try_into().unwrap()), 4);
+        assert_eq!(u32::from_ne_bytes(sb[4..8].try_into().unwrap()), 8);
+        assert_eq!(u32::from_ne_bytes(sb[8..12].try_into().unwrap()), 16);
+        assert_eq!(f32::from_ne_bytes(sb[12..16].try_into().unwrap()), 0.25);
+        assert_eq!(u32::from_ne_bytes(sb[16..20].try_into().unwrap()), 2);
+        assert_eq!(u32::from_ne_bytes(sb[20..24].try_into().unwrap()), 4);
+        assert_eq!(u32::from_ne_bytes(sb[24..28].try_into().unwrap()), 0);
+
+        let ce = ExactCeParams {
+            rows: 3,
+            vocab: 11,
+            has_ignore: 1,
+            ignore_index: 99,
+            denom: 2.0,
+        };
+        let cb = ce_param_bytes(ce);
+        assert_eq!(u32::from_ne_bytes(cb[0..4].try_into().unwrap()), 3);
+        assert_eq!(u32::from_ne_bytes(cb[4..8].try_into().unwrap()), 11);
+        assert_eq!(u32::from_ne_bytes(cb[8..12].try_into().unwrap()), 1);
+        assert_eq!(u32::from_ne_bytes(cb[12..16].try_into().unwrap()), 99);
+        assert_eq!(f32::from_ne_bytes(cb[16..20].try_into().unwrap()), 2.0);
+
+        let scalars = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 0.999_999_999_999_999_9];
+        let ab = adamw_param_bytes(32, 3, scalars);
+        assert_eq!(u32::from_ne_bytes(ab[0..4].try_into().unwrap()), 32);
+        assert_eq!(u32::from_ne_bytes(ab[4..8].try_into().unwrap()), 3);
+        for (i, &v) in scalars.iter().enumerate() {
+            let hi = u32::from_ne_bytes(ab[8 + i * 8..12 + i * 8].try_into().unwrap());
+            let lo = u32::from_ne_bytes(ab[12 + i * 8..16 + i * 8].try_into().unwrap());
+            let reconstructed = ((hi as u64) << 32) | (lo as u64);
+            assert_eq!(reconstructed, v.to_bits());
+        }
+    }
+
+    #[test]
+    fn byte_range_and_overlap_checks_reject_out_of_bounds_and_shifted_aliases() {
+        assert!(check_byte_range(16, 0, 16, "ok").is_ok());
+        assert!(check_byte_range(16, 12, 4, "ok").is_ok());
+        assert!(check_byte_range(16, 12, 8, "oob").is_err());
+        assert!(check_byte_range(16, usize::MAX, 4, "overflow").is_err());
+
+        // Disjoint slices of the same buffer are allowed.
+        assert!(check_no_overlap_ranges(0, 16, 16, 16, "disjoint").is_ok());
+        assert!(check_partial_overlap_ranges(0, 16, 16, 16, "disjoint").is_ok());
+
+        // Exact same-range in-place is allowed by partial-overlap check, rejected by no-overlap.
+        assert!(check_partial_overlap_ranges(8, 16, 8, 16, "inplace").is_ok());
+        assert!(check_no_overlap_ranges(8, 16, 8, 16, "alias").is_err());
+
+        // Shifted overlap is rejected by both.
+        assert!(check_partial_overlap_ranges(0, 16, 4, 16, "shifted").is_err());
+        assert!(check_no_overlap_ranges(0, 16, 4, 16, "shifted").is_err());
+    }
+
+    #[test]
+    fn sdpa_param_validation_checks_head_divisibility() {
+        let ok = ExactSdpaParams {
+            total_heads: 8,
+            time: 4,
+            dim: 8,
+            scale: 0.5,
+            kv_heads: 2,
+            heads: 4,
+            window: 0,
+        };
+        assert_eq!(validate_sdpa_params(ok).unwrap(), (32, 4));
+
+        let bad_zero = ExactSdpaParams { kv_heads: 0, ..ok };
+        assert!(validate_sdpa_params(bad_zero).is_err());
+
+        let bad_div = ExactSdpaParams { kv_heads: 3, ..ok };
+        assert!(validate_sdpa_params(bad_div).is_err());
+
+        let bad_batch = ExactSdpaParams { total_heads: 6, ..ok };
+        assert!(validate_sdpa_params(bad_batch).is_err());
+    }
 }

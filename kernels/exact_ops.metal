@@ -33,6 +33,12 @@ static inline U64 u64_add(U64 a, U64 b) {
     return U64{a.hi + b.hi + carry, lo};
 }
 
+static inline U64 u64_add_u32(U64 a, uint b) {
+    uint lo = a.lo + b;
+    uint carry = (lo < a.lo) ? 1u : 0u;
+    return U64{a.hi + carry, lo};
+}
+
 static inline U64 u64_sub(U64 a, U64 b) {
     uint borrow = (a.lo < b.lo) ? 1u : 0u;
     return U64{a.hi - b.hi - borrow, a.lo - b.lo};
@@ -132,8 +138,8 @@ static inline float f64_to_f32(F64 a) {
     uint sig24 = 0x00800000u | (frac_hi << 3u) | (a.lo >> 29u);
     uint rem29 = a.lo & 0x1fffffffu;
     if (e32 > 0) {
-        uint half = 0x10000000u;
-        uint inc = (rem29 > half || (rem29 == half && (sig24 & 1u) != 0u)) ? 1u : 0u;
+        uint half_ulp = 0x10000000u;
+        uint inc = (rem29 > half_ulp || (rem29 == half_ulp && (sig24 & 1u) != 0u)) ? 1u : 0u;
         uint m = (sig24 & 0x007fffffu) + inc;
         return as_type<float>(sign | ((uint(e32) << 23u) + m));
     }
@@ -141,8 +147,8 @@ static inline float f64_to_f32(F64 a) {
     if (shift >= 25u) return as_type<float>(sign);
     uint q = sig24 >> shift;
     uint lost = sig24 & ((1u << shift) - 1u);
-    uint half = 1u << (shift - 1u);
-    uint inc = (lost > half || (lost == half && (rem29 != 0u || (q & 1u) != 0u))) ? 1u : 0u;
+    uint half_ulp = 1u << (shift - 1u);
+    uint inc = (lost > half_ulp || (lost == half_ulp && (rem29 != 0u || (q & 1u) != 0u))) ? 1u : 0u;
     return as_type<float>(sign | (q + inc));
 }
 
@@ -239,30 +245,30 @@ static inline F64 f64_mul(F64 a, F64 b) {
     uint b1 = mb.lo >> 16u;
     uint b2 = mb.hi & 0xffffu;
     uint b3 = mb.hi >> 16u;
-    uint c = a0 * b0;
-    uint w0 = c & 0xffffu; c >>= 16u;
-    uint t1 = a0 * b1 + a1 * b0;
-    c += (t1 & 0xffffu); uint w1 = c & 0xffffu; c = (c >> 16u) + (t1 >> 16u);
-    uint t2a = a0 * b2 + a1 * b1;
-    uint t2b = a2 * b0;
-    uint t2 = t2a + t2b;
-    uint c2 = (t2 < t2a) ? 0x10000u : 0u;
-    c += (t2 & 0xffffu); uint w2 = c & 0xffffu; c = (c >> 16u) + (t2 >> 16u) + c2;
-    uint t3a = a0 * b3 + a1 * b2;
-    uint t3b = a2 * b1 + a3 * b0;
-    uint t3 = t3a + t3b;
-    uint c3 = (t3 < t3a) ? 0x10000u : 0u;
-    c += (t3 & 0xffffu); uint w3 = c & 0xffffu; c = (c >> 16u) + (t3 >> 16u) + c3;
-    uint t4a = a1 * b3 + a2 * b2;
-    uint t4b = a3 * b1;
-    uint t4 = t4a + t4b;
-    uint c4 = (t4 < t4a) ? 0x10000u : 0u;
-    c += (t4 & 0xffffu); uint w4 = c & 0xffffu; c = (c >> 16u) + (t4 >> 16u) + c4;
-    uint t5 = a2 * b3 + a3 * b2;
-    c += (t5 & 0xffffu); uint w5 = c & 0xffffu; c = (c >> 16u) + (t5 >> 16u);
-    c += a3 * b3;
-    uint w6 = c & 0xffffu;
-    uint w7 = c >> 16u;
+    U64 col = u64_add_u32(U64{0u, 0u}, a0 * b0);
+    uint w0 = col.lo & 0xffffu; col = u64_shr(col, 16u);
+    col = u64_add_u32(col, a0 * b1);
+    col = u64_add_u32(col, a1 * b0);
+    uint w1 = col.lo & 0xffffu; col = u64_shr(col, 16u);
+    col = u64_add_u32(col, a0 * b2);
+    col = u64_add_u32(col, a1 * b1);
+    col = u64_add_u32(col, a2 * b0);
+    uint w2 = col.lo & 0xffffu; col = u64_shr(col, 16u);
+    col = u64_add_u32(col, a0 * b3);
+    col = u64_add_u32(col, a1 * b2);
+    col = u64_add_u32(col, a2 * b1);
+    col = u64_add_u32(col, a3 * b0);
+    uint w3 = col.lo & 0xffffu; col = u64_shr(col, 16u);
+    col = u64_add_u32(col, a1 * b3);
+    col = u64_add_u32(col, a2 * b2);
+    col = u64_add_u32(col, a3 * b1);
+    uint w4 = col.lo & 0xffffu; col = u64_shr(col, 16u);
+    col = u64_add_u32(col, a2 * b3);
+    col = u64_add_u32(col, a3 * b2);
+    uint w5 = col.lo & 0xffffu; col = u64_shr(col, 16u);
+    col = u64_add_u32(col, a3 * b3);
+    uint w6 = col.lo & 0xffffu;
+    uint w7 = (col.lo >> 16u) | (col.hi << 16u);
     U64 p_lo{(w3 << 16u) | w2, (w1 << 16u) | w0};
     U64 p_hi{(w7 << 16u) | w6, (w5 << 16u) | w4};
     int exp = ea + eb - 1023;
@@ -471,7 +477,7 @@ kernel void exact_rms_norm_fwd_f32(
     constant float &eps [[buffer(5)]],
     uint row [[thread_position_in_grid]])
 {
-    if (row >= rows) return;
+    if (row >= rows || dim == 0u) return;
     ulong base = (ulong)row * (ulong)dim;
     float sum_sq = 0.0f;
     for (uint c = 0u; c < dim; ++c) {
@@ -498,7 +504,7 @@ kernel void exact_rms_norm_bwd_dx_f32(
     constant float &eps [[buffer(7)]],
     uint row [[thread_position_in_grid]])
 {
-    if (row >= rows) return;
+    if (row >= rows || dim == 0u) return;
     ulong base = (ulong)row * (ulong)dim;
     float sum_sq = 0.0f;
     for (uint c = 0u; c < dim; ++c) {
@@ -556,7 +562,7 @@ kernel void exact_softmax_fwd_f32(
     constant uint &dim [[buffer(3)]],
     uint row [[thread_position_in_grid]])
 {
-    if (row >= rows) return;
+    if (row >= rows || dim == 0u) return;
     ulong base = (ulong)row * (ulong)dim;
     float mx = x[base];
     for (uint c = 1u; c < dim; ++c) {
@@ -631,7 +637,7 @@ kernel void exact_causal_sdpa_fwd_f32(
     constant ExactSdpaParams &p [[buffer(5)]],
     uint idx [[thread_position_in_grid]])
 {
-    if (idx >= p.total_heads * p.time) return;
+    if ((ulong)idx >= (ulong)p.total_heads * (ulong)p.time) return;
     uint bh = idx / p.time;
     uint t = idx - bh * p.time;
     uint b = bh / p.heads;
@@ -684,10 +690,14 @@ kernel void exact_ce_fwd_rows_f32(
     constant ExactCeParams &p [[buffer(3)]],
     uint row [[thread_position_in_grid]])
 {
-    if (row >= p.rows) return;
+    if (row >= p.rows || p.vocab == 0u) return;
     uint tgt = targets[row];
     if (p.has_ignore != 0u && tgt == p.ignore_index) {
         row_loss[row] = 0.0f;
+        return;
+    }
+    if (tgt >= p.vocab) {
+        row_loss[row] = f64_to_f32(F64{0x7ff80000u, 0u});
         return;
     }
     ulong base = (ulong)row * (ulong)p.vocab;
@@ -742,12 +752,19 @@ kernel void exact_ce_bwd_f32(
     constant ExactCeParams &p [[buffer(3)]],
     uint row [[thread_position_in_grid]])
 {
-    if (row >= p.rows) return;
+    if (row >= p.rows || p.vocab == 0u) return;
     ulong base = (ulong)row * (ulong)p.vocab;
     uint tgt = targets[row];
     if (p.has_ignore != 0u && tgt == p.ignore_index) {
         for (uint c = 0u; c < p.vocab; ++c) {
             grad[base + c] = 0.0f;
+        }
+        return;
+    }
+    if (tgt >= p.vocab) {
+        float qnan = f64_to_f32(F64{0x7ff80000u, 0u});
+        for (uint c = 0u; c < p.vocab; ++c) {
+            grad[base + c] = qnan;
         }
         return;
     }

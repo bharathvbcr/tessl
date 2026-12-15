@@ -4,6 +4,34 @@ All notable changes to `tessl` are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this crate follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.1](https://github.com/bharathvbcr/tessl/compare/tessl-v0.3.0...tessl-v0.3.1) (2026-12-15)
+
+
+### Features
+
+* **emeans:** add Metal 4 64x64 TensorOps e-means kernels, radix CSR, and OjasBudgetLedger ([72d4795](https://github.com/bharathvbcr/tessl/commit/72d47951b06e2daafba873a68d50bf9fb95fe6e0))
+* **release:** prepare v0.3.0 and automate releases with -dev versions ([4cae678](https://github.com/bharathvbcr/tessl/commit/4cae678dd4398a57f839386568f82c5d0fc1fc91))
+* **whisper:** add Metal 4 GPU Whisper kernels, f16 NT GEMM, and word-timestamp CLI ([9c90b5c](https://github.com/bharathvbcr/tessl/commit/9c90b5c088b7b5c529ddd2fb365fb50eedd4818f))
+
+
+### Bug Fixes
+
+* **bench:** use static absolute-path subprocess calls in gemm_sweep_mlx.py ([756b52d](https://github.com/bharathvbcr/tessl/commit/756b52dd87158258c9c9a454df588707caa85ae1))
+* **ci:** scope TESSL_ABI_VERSION commit-lint check to src/capi.rs ([0b0cc3c](https://github.com/bharathvbcr/tessl/commit/0b0cc3c95b85f93d344ccc69ab60f1f347aca8dd))
+* drop duplicate test import, rustfmt the new assertions ([bdd6182](https://github.com/bharathvbcr/tessl/commit/bdd6182b8585b22db61fcb3ef86b78bc611c456d))
+* **emeans:** bound streaming staging memory, guard zero-mass EMA, and latch streaming faults ([f56bd9d](https://github.com/bharathvbcr/tessl/commit/f56bd9d78dec2db36976e3f7c1973d0748d86399))
+* **emeans:** eliminate intra-threadgroup EMA device race for k=1024 bit-identity ([17471e7](https://github.com/bharathvbcr/tessl/commit/17471e7980e4bc66a5cca1694b43d1d42c85c2d0))
+* **emeans:** guard near-FLT_MAX Euclidean overflow and reclaim upload staging ([5cad173](https://github.com/bharathvbcr/tessl/commit/5cad173ae42577e97479915c27733c17d388ab98))
+* **pool:** release a cached or queued buffer's charge before it leaves its list, so a ledger panic leaks nothing ([f29c63c](https://github.com/bharathvbcr/tessl/commit/f29c63cbe884a3e4b019f3eb73253dffa7f3ac20))
+* **pool:** unregister residency per item after its ledger call; a Drop releases every charge and still resumes the first ledger panic ([14c68f4](https://github.com/bharathvbcr/tessl/commit/14c68f4342a324d8a848326e116149195323b07b))
+* **runtime:** commit_m4 clears cb_open only after event_value covers the submit; document the invariant (ft-f68409c6) ([d5c617f](https://github.com/bharathvbcr/tessl/commit/d5c617fa520a4fcfea6a793f3fa470d2dbb7b3f0))
+* **runtime:** recycle_if_idle recovers a poisoned active_m4; sweeps drop the poison exception (ft-f68409c6) ([dca8b04](https://github.com/bharathvbcr/tessl/commit/dca8b044564c4d2843893035171c8ed786e1202a))
+
+
+### Reverts
+
+* rustfmt drive-by on build.rs and src/lib.rs from the earlier commit ([6eddf1f](https://github.com/bharathvbcr/tessl/commit/6eddf1feed62f0b88f1c526fc8d6fefc7875c4cc))
+
 ## [Unreleased]
 
 ## [0.3.0] — 2026-12-13

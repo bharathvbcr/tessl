@@ -626,11 +626,13 @@ fn the_pad_ratio_bound_and_the_tiled_kernel_split_the_shape_classes() {
                 m.attention_forward_saving(&dq, &dk, &dv, opts(false, dbias.as_ref(), dlens.as_ref())),
             ));
         });
-        // Head dim 32 with no bias or lengths takes the flash kernel (one
-        // dispatch, as the scalar kernel) from `flash_min_groups` threadgroups
-        // of 32 query rows; these are B = 2, H = 2.
-        let flash =
-            d == 32 && !with_bias && !with_lens && (tq.div_ceil(32) * 4) as u64 >= MetalBackend::flash_min_groups();
+        // Head dim 16 or 32 with no bias or lengths takes the flash kernel
+        // (one dispatch, as the scalar kernel) from `flash_min_groups`
+        // threadgroups of 32 query rows; these are B = 2, H = 2.
+        let flash = matches!(d, 16 | 32)
+            && !with_bias
+            && !with_lens
+            && (tq.div_ceil(32) * 4) as u64 >= MetalBackend::flash_min_groups();
         if m.has_tensorops() {
             let ran = if plain == scalar {
                 if flash {

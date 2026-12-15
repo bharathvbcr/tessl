@@ -16,9 +16,7 @@
 //! bench_gemm_tnnt_tune, bench_gemm_variants, bench_nn_kernels, bench_paired,
 //! bench_qwen35_layers, bench_qwen35_train, probe_gdn_scan, probe_gemm_bits,
 //! probe_gemm_parity, probe_load_memory, profile_embedgemma2, bench_embedgemma2_audio,
-//! profile_embedgemma2_audio, profile_embedgemma2_vision (profile_embedgemma2 still
-//! carries its own copy of the gate and the scalar writers, which this module took
-//! from it).
+//! profile_embedgemma2_audio, profile_embedgemma2_vision.
 //!
 //! Not a `src/bin/*.rs` file: cargo would build it as its own binary. A
 //! directory without `main.rs` is not a target, which is the same trick

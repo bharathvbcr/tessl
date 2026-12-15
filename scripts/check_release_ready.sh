@@ -191,9 +191,14 @@ case "$grep_rc" in
     ;;
 esac
 
-if [[ -f Cargo.lock ]]; then
-  "$RUN_DIR/release_check" lock Cargo.lock "$crate" "$version"
-fi
+for lockfile in Cargo.lock go/engine/Cargo.lock; do
+  if [[ -f "$lockfile" ]]; then
+    if ! "$RUN_DIR/release_check" lock "$lockfile" "$crate" "$version"; then
+      echo "error: lockfile drift detected in $lockfile" >&2
+      exit 1
+    fi
+  fi
+done
 
 echo "==> cargo package --locked --list ($crate $version)"
 cargo package --locked --list >"$RUN_DIR/package.list" 2>"$RUN_DIR/package-list.log" ||

@@ -917,3 +917,59 @@ fn planted_missing_or_empty_permissions_is_rejected() {
         );
     }
 }
+
+#[test]
+fn release_workflows_share_lockfile_sync_script() {
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    assert!(
+        manifest.join("scripts/sync_release_lockfiles.sh").is_file(),
+        "scripts/sync_release_lockfiles.sh must exist"
+    );
+    let files = workflow_files();
+    let release = files
+        .iter()
+        .find(|(n, _)| n == "release.yml")
+        .map(|(_, t)| t.as_str())
+        .expect("release.yml must exist");
+    let release_please = files
+        .iter()
+        .find(|(n, _)| n == "release-please.yml")
+        .map(|(_, t)| t.as_str())
+        .expect("release-please.yml must exist");
+
+    assert!(
+        release.contains("./scripts/sync_release_lockfiles.sh"),
+        "release.yml advance-dev must invoke ./scripts/sync_release_lockfiles.sh"
+    );
+    assert!(
+        !release.contains("for lock_path in"),
+        "release.yml must not keep an inline Python lockfile rewrite loop"
+    );
+    assert!(
+        release_please.contains("./scripts/sync_release_lockfiles.sh"),
+        "release-please.yml must invoke ./scripts/sync_release_lockfiles.sh"
+    );
+}
+
+#[test]
+fn release_workflow_guards_dry_run_changelog_staging() {
+    let files = workflow_files();
+    let release = files
+        .iter()
+        .find(|(n, _)| n == "release.yml")
+        .map(|(_, t)| t.as_str())
+        .expect("release.yml must exist");
+
+    assert!(
+        release.contains("changelog-section --dry-run CHANGELOG.md \"$VERSION\""),
+        "release.yml must use changelog-section --dry-run for dry-run staging"
+    );
+    assert!(
+        release.contains("release-notes-dry-run.md"),
+        "release.yml must separate dry-run preview notes from release-notes.md"
+    );
+    assert!(
+        release.contains("changelog-section CHANGELOG.md \"$VERSION\" > \"${STAGE_DIR}/release-notes.md\""),
+        "release.yml must keep strict changelog-section extraction for real releases"
+    );
+}

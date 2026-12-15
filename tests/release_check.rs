@@ -320,3 +320,102 @@ fn dev_prerelease_versions_pass_on_main_and_fail_under_release_flag() {
     assert_eq!(r.code, Some(0));
     assert_eq!(r.out, "0.3.0\n");
 }
+
+#[test]
+fn sync_lock_updates_only_the_target_crate_and_fails_if_missing() {
+    let lock = "[[package]]\nname = \"objc2\"\nversion = \"0.6.1\"\n\n\
+[[package]]\nname = \"tessl-extra\"\nversion = \"9.9.9\"\n\n\
+[[package]]\nname = \"tessl\"\nversion = \"0.3.0\"\ndependencies = [\"objc2\"]\n\n\
+[[package]]\nname = \"tessl-go-engine\"\nversion = \"0.1.0\"\n";
+    let p = fixture("sync_lock_ok", "Cargo.lock", lock);
+    let ps = p.to_str().unwrap();
+
+    passes(&run(&["sync-lock", ps, "tessl", "0.3.1-dev"]));
+    passes(&run(&["lock", ps, "tessl", "0.3.1-dev"]));
+    passes(&run(&["lock", ps, "tessl-extra", "9.9.9"]));
+    passes(&run(&["lock", ps, "tessl-go-engine", "0.1.0"]));
+    passes(&run(&["lock", ps, "objc2", "0.6.1"]));
+
+    // Idempotent when already at the target version, and supports exact release versions.
+    passes(&run(&["sync-lock", ps, "tessl", "0.3.1-dev"]));
+    passes(&run(&["sync-lock", ps, "tessl", "0.3.1"]));
+    passes(&run(&["lock", ps, "tessl", "0.3.1"]));
+
+    // Preserves CRLF line endings.
+    let crlf = fixture(
+        "sync_lock_crlf",
+        "Cargo.lock",
+        "[[package]]\r\nname = \"tessl\"\r\nversion = \"0.3.0\"\r\n",
+    );
+    passes(&run(&["sync-lock", crlf.to_str().unwrap(), "tessl", "0.3.1"]));
+    assert_eq!(
+        fs::read_to_string(&crlf).unwrap(),
+        "[[package]]\r\nname = \"tessl\"\r\nversion = \"0.3.1\"\r\n"
+    );
+
+    // Fails closed if the crate is absent or the version is invalid.
+    let missing = run(&["sync-lock", ps, "absent", "0.3.1"]);
+    assert_eq!(missing.code, Some(1));
+    assert!(
+        missing.err.contains("has no package entry for absent"),
+        "{}",
+        missing.err
+    );
+    for bad in ["", "0.3.1\"bad", "0.3.1\nbad"] {
+        let r = run(&["sync-lock", ps, "tessl", bad]);
+        assert_eq!(r.code, Some(1));
+        assert!(r.err.contains("invalid version"), "{}", r.err);
+    }
+}
+
+#[test]
+fn changelog_section_dry_run_falls_back_for_dev_and_stays_strict_for_releases() {
+    let p = fixture("dry_run_changelog", "CHANGELOG.md", CHANGELOG);
+    let ps = p.to_str().unwrap();
+
+    // Without --dry-run, -dev fails closed.
+    fails_with(
+        &run(&["changelog-section", ps, "0.2.1-dev"]),
+        "CHANGELOG section for 0.2.1-dev not found",
+    );
+
+    // With --dry-run, -dev falls back to the latest released section with a clear preview banner.
+    let r = run(&["changelog-section", "--dry-run", ps, "0.2.1-dev"]);
+    assert_eq!(r.code, Some(0), "stderr: {}", r.err);
+    assert!(r.out.contains("Dry-run preview"), "stdout: {}", r.out);
+    assert!(r.out.contains("`0.2.1-dev`"), "stdout: {}", r.out);
+    assert!(r.out.contains("`0.2.0`"), "stdout: {}", r.out);
+    assert!(
+        r.out
+            .contains("### Added\n\n- the new thing\n\n### Fixed\n\n- the old thing\n"),
+        "stdout: {}",
+        r.out
+    );
+
+    // Exact match returns the section directly without a fallback banner.
+    let exact = run(&["changelog-section", "--dry-run", ps, "0.2.0"]);
+    assert_eq!(exact.code, Some(0), "stderr: {}", exact.err);
+    assert!(!exact.out.contains("Dry-run preview"), "stdout: {}", exact.out);
+    assert_eq!(
+        exact.out,
+        "### Added\n\n- the new thing\n\n### Fixed\n\n- the old thing\n"
+    );
+
+    // Non-dev missing release versions still fail closed even with --dry-run.
+    fails_with(
+        &run(&["changelog-section", "--dry-run", ps, "0.2.1"]),
+        "CHANGELOG section for 0.2.1 not found",
+    );
+
+    // --release and --dry-run cannot be combined.
+    fails_with(
+        &run(&["--release", "changelog-section", "--dry-run", ps, "0.2.1-dev"]),
+        "error: --dry-run cannot be combined with --release",
+    );
+
+    // A changelog with no released sections fails closed for -dev dry runs too.
+    let empty = fixture("dry_run_empty", "CHANGELOG.md", "## [Unreleased]\n\n- wip\n");
+    let r = run(&["changelog-section", "--dry-run", empty.to_str().unwrap(), "0.2.1-dev"]);
+    assert_eq!(r.code, Some(1));
+    assert!(r.err.contains("no fallback release section"), "{}", r.err);
+}

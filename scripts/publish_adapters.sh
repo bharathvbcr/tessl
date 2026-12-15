@@ -3,8 +3,11 @@
 # hosted in tessl (`ojas-metal`, `ojas-cluster-metal`, `ojas-qwen35-metal`).
 #
 # Modes:
+#   --list-only      Verify manifests and package file lists via `cargo package --list`
+#                    for all three adapter crates (safe even before `ojas` removes its
+#                    legacy path dependency on `tessl`).
 #   --package-only   Verify manifests and package lists via `cargo package --list`
-#                    and `cargo package --no-verify` for all three adapter crates.
+#                    and `cargo package --workspace --no-verify` for all three adapter crates.
 #   --dry-run        Run `cargo publish --dry-run --no-verify` for all three crates.
 #   --publish        Publish each adapter crate in order (requires `tessl` and
 #                    `ojas-*` dependencies to be live on crates.io).
@@ -19,7 +22,7 @@ EXTRA_ARGS=()
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --package-only|--dry-run|--publish)
+    --list-only|--package-only|--dry-run|--publish)
       MODE="$1"
       shift
       ;;
@@ -33,14 +36,14 @@ while [ $# -gt 0 ]; do
       break
       ;;
     *)
-      echo "usage: $0 [--package-only | --dry-run | --publish] [--allow-dirty] [-- <cargo args>]" >&2
+      echo "usage: $0 [--list-only | --package-only | --dry-run | --publish] [--allow-dirty] [-- <cargo args>]" >&2
       exit 2
       ;;
   esac
 done
 
 if [ -z "$MODE" ]; then
-  echo "ERROR: specify one of --package-only, --dry-run, or --publish" >&2
+  echo "ERROR: specify one of --list-only, --package-only, --dry-run, or --publish" >&2
   exit 2
 fi
 
@@ -53,6 +56,14 @@ ADAPTERS=(
 echo "==> tessl ojas-adapter crates helper (mode=${MODE}, crates=${#ADAPTERS[@]})"
 
 case "$MODE" in
+  --list-only)
+    for crate in "${ADAPTERS[@]}"; do
+      echo "--> [$crate] cargo package --list"
+      cargo package --list -p "$crate" $ALLOW_DIRTY "${EXTRA_ARGS[@]}" >/dev/null
+    done
+    echo "==> all ${#ADAPTERS[@]} adapter crate package lists verified"
+    ;;
+
   --package-only)
     for crate in "${ADAPTERS[@]}"; do
       echo "--> [$crate] cargo package --list"

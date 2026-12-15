@@ -106,6 +106,7 @@ version = "0.1.0"
 dependencies = [
  "ojas-core",
  "ojas-simd",
+ "tessl",
 ]
 
 [[package]]
@@ -199,6 +200,7 @@ dependencies = [
  "ojas-core",
  "ojas-io",
  "ojas-model",
+ "tessl",
 ]
 
 [[package]]
@@ -230,6 +232,7 @@ name = "ojas-train"
 version = "0.1.0"
 dependencies = [
  "ojas-core",
+ "ojas-device",
  "ojas-io",
 ]
 

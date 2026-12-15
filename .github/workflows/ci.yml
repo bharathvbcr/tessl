@@ -403,11 +403,16 @@ jobs:
         # never sees it.
         run: cargo clippy --release --all-targets --features quant-prep -- -D warnings
 
+      - name: Docs parity
+        run: python3 scripts/check_docs_parity.py
+
       - name: Rustdoc
         # `[package.metadata.docs.rs]` renders this crate for
         # aarch64-apple-darwin, so the configuration readers see is the one
         # checked here.
-        run: cargo doc --no-deps
+        run: |
+          cargo doc --no-deps
+          cargo doc --no-deps --features quant-prep
         env:
           RUSTDOCFLAGS: -D warnings
 

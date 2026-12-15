@@ -1250,18 +1250,25 @@ not in this one) therefore lets the device allocate well past
 it; `currentAllocatedSize` is the figure the working set is measured
 against.
 
-### From torch: `tessl_torch.Qwen35`
+### From torch: `tessl_torch.Qwen35` (parameter I/O; ABI 13 training exports retired in ABI 14)
 
-`src/qwen35_params.rs` exposes the model's parameters and gradients under
-transformers' names and values (norms as `w`, which is also what is stored; each
-linear weight as its `[in, out]` window of the packed projection) and copies
-them between the model and caller tensors on the GPU. The C ABI (version 9)
-adds a model handle (`tessl_qwen35_load`, `_train_step`, `_param_count`,
-`_param_info`, `_copy`, `_free`, and `_adamw_init`, `_adamw_step`,
-`_adamw_step_count`, `_adamw_set_step_count`, `_adamw_free`, `_grad_sq_norm`,
-`_train_forward`, `_hidden`, `_train_backward`, `_train_discard`; `_copy`
-directions 3-6 read and write both moments, for checkpoints), and
-`tessl_torch.Qwen35` wraps it (see `python/README.md`).
+> **Archived (ABI 14, owner decision D5):** The whole-model training and AdamW
+> C-ABI exports (`tessl_qwen35_train_step`, `_train_step_ragged`, `_train_forward`,
+> `_train_backward`, `_train_discard`, `_hidden`, `_grad_sq_norm`, `_adamw_init`,
+> `_adamw_step`, `_adamw_step_count`, `_adamw_set_step_count`, `_adamw_free`, and
+> `_copy` gradient/moment directions) were removed in ABI 14; `ojas` (`Tape` over
+> `ojas-metal`) owns Metal training. The live ABI 14 model handle exposes
+> `tessl_qwen35_load`, `_free`, `_param_count`, `_param_info`, `_copy` (parameter
+> read/write), `_read_parameter_host`, `_write_parameter_host`, and `_describe`
+> (see `python/README.md`). The notes below are retained as historical context for
+> the retired ABI 13 path.
+
+`src/qwen35_params.rs` exposes the model's parameters under transformers' names
+and values (norms as `w`, which is also what is stored; each linear weight as
+its `[in, out]` window of the packed projection) and copies them between the
+model and caller tensors on the GPU. Historically, C ABI 9–13 also exposed a
+whole-model training and AdamW surface on the model handle; `tessl_torch.Qwen35`
+now wraps the parameter I/O surface (see `python/README.md`).
 
 `tessl::qwen35_adamw` runs AdamW on the model's own parameters, so a
 training loop needs no torch copy of the parameters or gradients: on the 2B
@@ -1368,7 +1375,15 @@ seed are printed so a failure reproduces. 500 draws per sweep (seed 2026,
 about 16 s) all pass, the worst at 2.7e-5 of the reference's largest
 magnitude (attention dK at T = 3, where the few key gradients nearly cancel).
 
-### A training step: `Qwen35Model::train_step`
+### Historical training step: `Qwen35Model::train_step` (retired in ABI 14)
+
+> **Archived (ABI 14, owner decision D5):** `Qwen35Model::train_step`,
+> `train_step_ragged_into`, `train_forward`, `train_backward`, and the
+> model-level `tessl::qwen35_train` orchestrator have been removed. Metal
+> training now runs through `ojas` (`Tape` over `ojas-metal`) using the
+> individual kernels that remain in `tessl` (`gdn_train`, `qwen35_bwd`,
+> `attn_train`, `cross_entropy`, `qwen35_adamw::adamw_step`). The design and
+> parity record below is preserved for historical reference.
 
 `train_step(ids)` is one sequence through the model with transformers'
 `ForCausalLMLoss` (position t predicts `ids[t + 1]`, mean over `T - 1`
@@ -1731,17 +1746,14 @@ span ±8% on this machine under load.
 
 - **Training, remaining gaps.** The LM-head cross-entropy and its gradients
   exist (`tessl::cross_entropy`, over the supervised rows only, in vocabulary
-  chunks), and every layer has a backward, so `train_step` runs the whole
-  forward and backward on the GPU (torch sees it through
-  `tessl_torch.Qwen35`). Cross-entropy evaluates loss as `softplus(-margin)`
-  with the target excluded from the log-sum-exp (Barron arXiv:2610.31642),
-  preventing target gradient collapse past margin 16.6 in f32, with raw bit-pattern
-  classification for `-inf` and 0 to avoid fast-math `-FLT_MAX` compare issues.
-  Multiple sequences in one step are supported via ragged training
-  (`Qwen35Model::train_step_ragged_into`, C ABI 13 `tessl_qwen35_train_step_ragged`,
-  Python `Qwen35.train_step_ragged`), accepting packed token ids and `cu_seqlens`
-  and returning token-mean loss and per-sequence loss without padding waste.
-  Single sequences can also run row by row with gradients accumulated into a bank.
+  chunks), and the per-layer backward kernels (`gdn_train`, `qwen35_bwd`,
+  `attn_train`) remain available for `ojas-metal`. Cross-entropy evaluates loss
+  as `softplus(-margin)` with the target excluded from the log-sum-exp (Barron
+  arXiv:2610.31642), preventing target gradient collapse past margin 16.6 in
+  f32, with raw bit-pattern classification for `-inf` and 0 to avoid fast-math
+  `-FLT_MAX` compare issues. The whole-model `Qwen35Model::train_step*` and
+  C-ABI 13 training exports were retired in ABI 14 (owner decision D5) in favor
+  of `ojas`'s autograd `Tape` over `ojas-metal`.
 - **Exact f32 at the MLP up/gate shape: the split-K route.** The 4.1 vs
   5.7 TFLOP/s gap at 2048 x 6144 x 2048 (`bench/results/f32_exact_coop_m5pro.txt`)
   was the row-major tile walk re-reading B (50 MB of f32) once per tile

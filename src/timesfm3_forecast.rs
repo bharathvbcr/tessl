@@ -62,10 +62,15 @@ pub enum CovariatePadding {
 pub struct PredictOptions {
     /// Queries per `decode()` call (upstream's `per_core_batch_size`).
     pub per_core_batch_size: usize,
+    /// Average predictions from the original series and its sign-negated counterpart.
     pub use_symmetric_averaging: bool,
+    /// Clamp negative forecast values to zero (for non-negative series).
     pub make_positive: bool,
+    /// Enforce monotonic non-decreasing quantile forecasts at each horizon step.
     pub sort_quantiles: bool,
+    /// Apply z-score normalization to input series before model inference.
     pub use_znorm: bool,
+    /// Padding strategy applied to past/future covariates when lengths differ.
     pub padding: CovariatePadding,
 }
 
@@ -86,7 +91,9 @@ impl Default for PredictOptions {
 /// missing point.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Rows {
+    /// Number of rows (variates) stored in `values`.
     pub rows: usize,
+    /// Row-major flattened `f32` matrix of shape `[rows, cols]`.
     pub values: Vec<f32>,
 }
 
@@ -111,17 +118,24 @@ impl Rows {
 /// (the context plus the horizon).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Series {
+    /// Target time-series history matrix of shape `[variates, history_len]`.
     pub target: Rows,
+    /// Optional past-only dynamic covariates aligned with `target`.
     pub past_only: Option<Rows>,
+    /// Optional dynamic covariates known over both history and forecast horizon.
     pub past_future: Option<Rows>,
 }
 
 /// One series' forecast: `[variates, horizon, quantiles]`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SeriesForecast {
+    /// Number of target variates forecasted.
     pub variates: usize,
+    /// Number of forecast horizon steps per variate.
     pub horizon: usize,
+    /// Number of quantile predictions per horizon step.
     pub quantiles: usize,
+    /// Row-major flattened forecast tensor of shape `[variates, horizon, quantiles]`.
     pub values: Vec<f32>,
 }
 
@@ -506,8 +520,11 @@ fn group_call(
 /// A slice of one plan call: batch elements `start..end` of `calls[call]`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Piece {
+    /// Index of the batched model call that produced this slice.
     pub call: usize,
+    /// Inclusive start index within the call's output batch.
     pub start: usize,
+    /// Exclusive end index within the call's output batch.
     pub end: usize,
 }
 

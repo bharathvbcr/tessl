@@ -10,6 +10,7 @@
 //! so the `4ε√N` formula has one body.
 
 #![forbid(unsafe_code)]
+#![deny(missing_docs)]
 
 use std::fmt;
 
@@ -31,15 +32,20 @@ pub enum Plant {
 /// For [`compare_oracle`], left is the f32 result and right is the fp64 oracle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {
+    /// Left-hand operand (typically the `f32` value under test).
     Left,
+    /// Right-hand operand (typically the reference or `f64` oracle).
     Right,
 }
 
 /// Why a planted or compared value is not a finite f32 result.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NonFinite {
+    /// IEEE-754 Not-a-Number (`NaN`).
     Nan,
+    /// Positive infinity (`+inf`).
     PosInf,
+    /// Negative infinity (`-inf`).
     NegInf,
 }
 
@@ -49,15 +55,38 @@ pub enum CheckError {
     /// An empty slice is not a passing comparison.
     Empty,
     /// The two slices have different lengths.
-    LenMismatch { left: usize, right: usize },
+    LenMismatch {
+        /// Length of the left-hand slice.
+        left: usize,
+        /// Length of the right-hand slice.
+        right: usize,
+    },
     /// [`plant_at`] was given an index outside the buffer.
-    OutOfRange { index: usize, len: usize },
+    OutOfRange {
+        /// Requested element index.
+        index: usize,
+        /// Actual buffer length.
+        len: usize,
+    },
     /// A NaN or an infinity. Those never pass a tolerance or a bitwise check.
-    NonFinite { index: usize, kind: NonFinite, side: Side },
+    NonFinite {
+        /// Element index where the non-finite value occurred.
+        index: usize,
+        /// Classification of the non-finite value (`Nan`, `PosInf`, or `NegInf`).
+        kind: NonFinite,
+        /// Which operand slice contained the non-finite value.
+        side: Side,
+    },
     /// `|got - oracle|` is greater than [`reduction_tolerance`].
-    OutsideTolerance { index: usize },
+    OutsideTolerance {
+        /// Element index where the error exceeded tolerance.
+        index: usize,
+    },
     /// Finite values whose f32 bit patterns differ.
-    BitsDiffer { index: usize },
+    BitsDiffer {
+        /// Element index where the two `f32` bit patterns diverged.
+        index: usize,
+    },
     /// The tolerance was negative or non-finite, so nothing may pass.
     ToleranceNotUsable,
     /// [`check_subnormal`] saw a finite value that is not subnormal.

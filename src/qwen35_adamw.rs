@@ -31,8 +31,11 @@ use crate::tensor::{DType, Tensor};
 /// and the step's gradient scale.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AdamWHyper {
+    /// Step size (learning rate) for the parameter update.
     pub lr: f64,
+    /// Exponential decay rate for the first-moment estimate (`m`), in `[0, 1)`.
     pub beta1: f64,
+    /// Exponential decay rate for the second-moment estimate (`v`), in `[0, 1)`.
     pub beta2: f64,
     /// Added to the denominator. Must be finite and, as an f32, a normal number
     /// (at least `f32::MIN_POSITIVE`, about 1.2e-38): the device flushes f32

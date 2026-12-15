@@ -56,21 +56,59 @@ pub use video::{decode_video_file, preprocess_decoded_video, DecodedVideo, Video
 #[derive(Debug)]
 pub enum MediaError {
     /// The file could not be read.
-    Io { path: PathBuf, source: std::io::Error },
+    Io {
+        /// Filesystem path that failed to open or read.
+        path: PathBuf,
+        /// Underlying OS I/O error.
+        source: std::io::Error,
+    },
     /// There were no bytes.
-    Empty { what: &'static str },
+    Empty {
+        /// Medium or input label (`"image"`, `"audio"`, `"video"`).
+        what: &'static str,
+    },
     /// The system does not recognize the bytes as this kind of media.
-    Unrecognized { what: &'static str, detail: String },
+    Unrecognized {
+        /// Medium or input label.
+        what: &'static str,
+        /// Diagnostic detail from container or header sniffing.
+        detail: String,
+    },
     /// The system recognizes the container but not what is inside it.
-    Unsupported { what: &'static str, detail: String },
+    Unsupported {
+        /// Medium or feature label.
+        what: &'static str,
+        /// Diagnostic detail explaining why the codec or format is unsupported.
+        detail: String,
+    },
     /// The data is damaged or truncated.
-    Decode { what: &'static str, detail: String },
+    Decode {
+        /// Medium or stage label.
+        what: &'static str,
+        /// Diagnostic detail from the decoder.
+        detail: String,
+    },
     /// An input is larger than a bound allows.
-    Limit { what: &'static str, detail: String },
+    Limit {
+        /// Name of the exceeded resource limit (pixels, frames, bytes, etc.).
+        what: &'static str,
+        /// Diagnostic detail stating the observed value and bound.
+        detail: String,
+    },
     /// An argument is unusable.
-    Invalid { what: &'static str, detail: String },
+    Invalid {
+        /// Name of the invalid option or parameter.
+        what: &'static str,
+        /// Diagnostic detail explaining the violated constraint.
+        detail: String,
+    },
     /// A framework call failed in a way none of the above names.
-    Framework { api: &'static str, detail: String },
+    Framework {
+        /// Apple framework API name that returned the failure.
+        api: &'static str,
+        /// Formatted `OSStatus` or `NSError` description.
+        detail: String,
+    },
     /// The decoded media was refused by preprocessing.
     Preprocess(String),
 }

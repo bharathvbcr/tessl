@@ -126,17 +126,25 @@ pub enum LayerKind {
 /// The text model's shape (a checkpoint's `text_config`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Qwen35Config {
+    /// Model hidden dimension (`hidden_size`).
     pub hidden: u32,
+    /// SwiGLU feed-forward intermediate width (`intermediate_size`).
     pub intermediate: u32,
+    /// Vocabulary size (`vocab_size`).
     pub vocab: u32,
+    /// Per-layer architecture schedule (`LinearAttention` vs `FullAttention`).
     pub layers: Vec<LayerKind>,
+    /// Gated DeltaNet linear-attention projection geometry.
     pub gdn: GdnProjLayout,
     /// `linear_conv_kernel_dim`.
     pub conv_kernel: u32,
+    /// Full-attention Q/K/V/O projection geometry.
     pub attn: AttnProjLayout,
     /// `head_dim * partial_rotary_factor`.
     pub rotary_dim: u32,
+    /// RoPE base frequency (`rope_theta`).
     pub rope_theta: f32,
+    /// RMSNorm epsilon constant (`rms_norm_eps`).
     pub rms_norm_eps: f32,
     /// `tie_word_embeddings`: the LM head is the embedding (Qwen3.5-0.8B to
     /// 4B). `false` (the 9B and up) gives the model its own `lm_head.weight`,
@@ -420,7 +428,9 @@ impl Qwen35Config {
 /// Weight and activation precision of the forward (see the module docs).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Precision {
+    /// Store weights and run activations in `bfloat16`.
     Bf16,
+    /// Store weights and run activations in `f32`.
     F32,
 }
 
@@ -1189,10 +1199,12 @@ impl Qwen35Model {
         self.gdn_prefill
     }
 
+    /// Parsed Qwen3.5 architecture configuration.
     pub fn config(&self) -> &Qwen35Config {
         &self.cfg
     }
 
+    /// Active weight/activation precision (`Bf16` or `F32`).
     pub fn precision(&self) -> Precision {
         self.precision
     }
@@ -2019,7 +2031,9 @@ impl LayerPart {
 ///   GEMM's, so equal to f32 rounding of the two sums.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DecodeFusion {
+    /// Enable fused residual-add + RMSNorm decode kernel.
     pub add_norm: bool,
+    /// Enable fused gate+up projection + SwiGLU decode kernel.
     pub gate_up: bool,
 }
 

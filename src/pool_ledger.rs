@@ -53,8 +53,11 @@ pub enum LedgerClass {
 /// caller deciding "over budget" never matches message fragments of its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LedgerRefused {
+    /// Allocation size in bytes that exceeded the ledger cap.
     pub requested: u64,
+    /// Configured maximum byte budget enforced by the ledger.
     pub cap: u64,
+    /// Bytes currently live in the ledger prior to the refused request.
     pub live: u64,
 }
 

@@ -191,9 +191,13 @@ pub enum Gray16 {
 /// Options for [`decode_image`] and [`decode_image_file`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ImageOptions {
+    /// Output pixel channel layout (`Rgb` or `Rgba`).
     pub layout: ImageLayout,
+    /// Whether to apply EXIF orientation transforms during decoding.
     pub orientation: ExifOrientation,
+    /// Color-space conversion policy for non-sRGB images.
     pub color: ColorHandling,
+    /// Policy for down-converting 16-bit grayscale images to 8-bit.
     pub gray16: Gray16,
     /// Refuse images with more pixels than this, before decoding them.
     pub max_pixels: usize,
@@ -228,10 +232,15 @@ pub enum DecodePath {
 /// The colour model of the decoded image.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ColorModel {
+    /// Single-channel grayscale color model.
     Gray,
+    /// Red-Green-Blue additive color model.
     Rgb,
+    /// Cyan-Magenta-Yellow-Key subtractive color model.
     Cmyk,
+    /// Palette-indexed color model.
     Indexed,
+    /// Any other color model reported by CoreGraphics.
     Other,
 }
 
@@ -242,6 +251,7 @@ pub struct ImageInfo {
     pub format: String,
     /// Bits per component of the decoded `CGImage`.
     pub bits_per_component: usize,
+    /// Color model reported for the decoded `CGImage`.
     pub color_model: ColorModel,
     /// The colour space's name when it has one (`kCGColorSpaceSRGB` ...).
     pub color_space: Option<String>,
@@ -249,17 +259,22 @@ pub struct ImageInfo {
     pub exif_orientation: u32,
     /// Whether the image carried an alpha channel (premultiplied or not).
     pub has_alpha: bool,
+    /// Decode path taken to produce the final RGB/RGBA byte buffer.
     pub path: DecodePath,
 }
 
 /// A decoded image: `height * width * channels` bytes, row-major HWC.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DecodedImage {
+    /// Decoded image width in pixels.
     pub width: usize,
+    /// Decoded image height in pixels.
     pub height: usize,
     /// 3 ([`ImageLayout::Rgb`]) or 4 ([`ImageLayout::Rgba`]).
     pub channels: usize,
+    /// Row-major HWC pixel buffer (`height * width * channels` bytes).
     pub data: Vec<u8>,
+    /// Metadata and decode-path details reported by ImageIO.
     pub info: ImageInfo,
 }
 

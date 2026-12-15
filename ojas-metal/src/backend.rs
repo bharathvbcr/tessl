@@ -405,6 +405,7 @@ impl MetalBackend {
         }
     }
 
+    /// Human-readable name of the underlying Metal GPU device.
     pub fn device_name(&self) -> &str {
         self.link.device_name()
     }

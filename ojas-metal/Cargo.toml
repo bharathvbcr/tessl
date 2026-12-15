@@ -5,7 +5,11 @@ edition = "2021"
 license = "MIT OR Apache-2.0"
 rust-version = "1.100"
 repository = "https://github.com/bharathvbcr/tessl"
+homepage = "https://ojas.vbcr.dev"
+readme = "README.md"
 description = "Device-resident Metal 4 backend for ojas on tessl. GPU code is macOS-only."
+keywords = ["metal", "gpu", "apple-silicon", "ml", "ojas"]
+categories = ["science", "hardware-support"]
 
 [features]
 default = ["metal"]

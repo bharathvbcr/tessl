@@ -98,7 +98,6 @@ version = "0.1.0"
 dependencies = [
  "ojas-core",
  "ojas-cpu",
- "ojas-kernels",
 ]
 
 [[package]]
@@ -107,7 +106,6 @@ version = "0.1.0"
 dependencies = [
  "ojas-core",
  "ojas-simd",
- "tessl",
 ]
 
 [[package]]
@@ -138,7 +136,6 @@ version = "0.1.0"
 dependencies = [
  "ojas-core",
  "ojas-io",
- "ojas-kernels",
 ]
 
 [[package]]
@@ -154,13 +151,7 @@ name = "ojas-io"
 version = "0.1.0"
 dependencies = [
  "ojas-core",
-]
-
-[[package]]
-name = "ojas-kernels"
-version = "0.1.0"
-dependencies = [
- "ojas-core",
+ "ojas-simd",
 ]
 
 [[package]]
@@ -190,7 +181,6 @@ dependencies = [
  "ojas-data",
  "ojas-device",
  "ojas-io",
- "ojas-kernels",
  "ojas-train",
 ]
 
@@ -209,7 +199,6 @@ dependencies = [
  "ojas-core",
  "ojas-io",
  "ojas-model",
- "tessl",
 ]
 
 [[package]]
@@ -258,3 +247,7 @@ dependencies = [
  "ojas-core",
  "ojas-io",
 ]
+
+[[patch.unused]]
+name = "ojas-kernels"
+version = "0.1.0"

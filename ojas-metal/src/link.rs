@@ -217,13 +217,18 @@ impl Waits {
 /// addition to its route.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct UploadCounts {
+    /// Small uploads copied inline inside the command message (`(calls, bytes)`).
     pub inline: (u64, u64),
+    /// Uploads written directly into a host-mapped shared buffer (`(calls, bytes)`).
     pub mapped_write: (u64, u64),
+    /// Uploads that allocated a fresh buffer for integer index tensors (`(calls, bytes)`).
     pub fresh_ids: (u64, u64),
+    /// Zero-copy uploads that adopted an existing `SharedBuf` allocation (`(calls, bytes)`).
     pub adopted: (u64, u64),
     /// Written once by a source (`ojas_core::upload_from`) into the new
     /// buffer: nothing copied from a host tensor.
     pub sourced: (u64, u64),
+    /// Host-side copies of `U32` index uploads retained for bounds validation (`(calls, bytes)`).
     pub id_snapshots: (u64, u64),
 }
 
@@ -258,20 +263,32 @@ impl UploadCounts {
 /// wait and is not counted.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WaitCounts {
+    /// Waits triggered by host-to-device uploads.
     pub upload: u64,
+    /// Waits triggered by device-to-host reads.
     pub read: u64,
+    /// Waits triggered by explicit `sync` calls.
     pub sync: u64,
+    /// Waits triggered by gradient norm clipping readbacks.
     pub clip_norm: u64,
+    /// Waits triggered when the device memory cap was reached.
     pub mem_cap: u64,
+    /// Waits triggered by working-set pressure.
     pub working_set: u64,
+    /// Waits triggered when a bump/slab allocator filled up.
     pub slab_full: u64,
+    /// Waits triggered to drain the deferred fault ring.
     pub fault_ring: u64,
+    /// Waits triggered while recycling pooled buffers.
     pub recycle: u64,
+    /// Waits triggered to reclaim freed buffer memory.
     pub freed: u64,
+    /// Waits triggered before lending a shared buffer to the host.
     pub lend: u64,
 }
 
 impl WaitCounts {
+    /// Total number of waited GPU commits summed across all trigger categories.
     pub fn total(&self) -> u64 {
         self.upload
             + self.read
@@ -683,8 +700,11 @@ pub(crate) struct AxisTable {
 /// a backend opens, unless `OJAS_METAL_CONV2D_TENSOROPS` is `f32` or `f16`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Conv2dTensorOps {
+    /// Always use the im2col convolution path.
     Off,
+    /// Route eligible 3x3 convolutions to TensorOps with `f32` operands and `f32` accumulation.
     F32,
+    /// Route eligible 3x3 convolutions to TensorOps with `f16` operands and `f32` accumulation.
     F16,
 }
 

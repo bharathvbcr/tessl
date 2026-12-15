@@ -17,9 +17,12 @@ use std::thread::ThreadId;
 use crate::runtime::{BufferKind, GpuRuntime};
 use crate::shared_buf::BufferFence;
 
+/// Element data type stored in a GPU [`Tensor`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DType {
+    /// 32-bit IEEE-754 single-precision floating point (4 bytes).
     F32,
+    /// 16-bit Brain Floating Point (2 bytes: 1 sign, 8 exponent, 7 mantissa bits).
     BF16,
     /// IEEE binary16. Two bytes like [`DType::BF16`], but the bits are spent
     /// differently: 10 mantissa against bf16's 7, and 5 exponent against 8. It
@@ -30,6 +33,7 @@ pub enum DType {
 }
 
 impl DType {
+    /// Storage size in bytes of one element of this data type (`4` for `F32`, `2` for `BF16`/`F16`).
     pub fn size_of(self) -> usize {
         match self {
             DType::F32 => 4,
@@ -437,10 +441,12 @@ impl GpuBuffer {
         })
     }
 
+    /// Logical allocation size of this buffer in bytes.
     pub fn nbytes(&self) -> usize {
         self.inner.nbytes
     }
 
+    /// Borrow the underlying Metal `MTLBuffer` object.
     pub fn metal(&self) -> &ProtocolObject<dyn MTLBuffer> {
         &self.inner.buffer
     }
@@ -472,6 +478,7 @@ impl GpuBuffer {
         self.contents_expect::<f32>()
     }
 
+    /// Acquire a read-only host mapping of the buffer contents as a `&[u16]` slice.
     pub fn try_contents_u16(&self) -> Result<HostMapping<'_, u16>, String> {
         self.map_host::<u16>()
     }
@@ -551,6 +558,7 @@ impl GpuBuffer {
         self.try_write_bf16_bits(data).expect("write_f16_bits");
     }
 
+    /// Acquire a read-only host mapping of the buffer contents as a `&[u8]` slice.
     pub fn try_contents_u8(&self) -> Result<HostMapping<'_, u8>, String> {
         self.map_host::<u8>()
     }
@@ -581,6 +589,7 @@ impl GpuBuffer {
         Ok(())
     }
 
+    /// Acquire a read-only host mapping of the buffer contents as a `&[u32]` slice.
     pub fn try_contents_u32(&self) -> Result<HostMapping<'_, u32>, String> {
         self.map_host::<u32>()
     }
@@ -619,6 +628,7 @@ impl GpuBuffer {
         m.copy_out(0..m.len())
     }
 
+    /// Zero-fill the entire buffer via an exclusive host mapping, panicking if mapping fails.
     pub fn zero(&self) {
         self.try_zero().expect("exclusive host zero failed");
     }
@@ -689,10 +699,12 @@ impl GpuBuffer {
 /// `cast_*` had to write `.map(|_| ()).unwrap_err()`.
 #[derive(Clone)]
 pub struct Tensor {
+    /// Backing GPU buffer holding the tensor's elements.
     pub buffer: GpuBuffer,
     /// Logical shape. Not publicly mutable: construct via [`Self::from_buffer`]
     /// / allocators / [`Self::try_view`]. Read with [`Self::shape`].
     pub(crate) shape: Vec<usize>,
+    /// Element data type of the tensor.
     pub dtype: DType,
     /// Byte offset into `buffer` for bank / slice views. Read with
     /// [`Self::byte_offset`].
@@ -778,6 +790,7 @@ impl Tensor {
             .expect("Tensor::nbytes_logical: tensor byte size overflow")
     }
 
+    /// Shared [`GpuRuntime`] that owns this tensor's backing buffer.
     pub fn runtime(&self) -> &Arc<GpuRuntime> {
         &self.runtime
     }
@@ -1046,10 +1059,12 @@ pub fn f32_to_bf16_bits_gpu(x: f32) -> u16 {
     }
 }
 
+/// Widen a raw `bfloat16` bit pattern (`u16`) into an `f32` by zero-extending the low 16 bits.
 pub fn bf16_bits_to_f32(b: u16) -> f32 {
     f32::from_bits((b as u32) << 16)
 }
 
+/// Round a slice of `f32` values to raw `bfloat16` (`u16`) bit patterns (round-to-nearest-even).
 pub fn f32_slice_to_bf16(data: &[f32]) -> Vec<u16> {
     data.iter().copied().map(f32_to_bf16_bits).collect()
 }

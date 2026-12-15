@@ -150,6 +150,12 @@ jobs:
         run: cargo clippy --manifest-path ojas-test-support/Cargo.toml --all-targets -- -D warnings
       - name: Test (ojas-test-support)
         run: cargo test --manifest-path ojas-test-support/Cargo.toml
+      - name: Rustdoc (ojas-test-support, numcheck)
+        run: |
+          cargo doc --manifest-path ojas-test-support/Cargo.toml --no-deps
+          cargo doc --manifest-path numcheck/Cargo.toml --no-deps
+        env:
+          RUSTDOCFLAGS: -D warnings
       - name: Check non-macOS stubs (ojas-metal, ojas-cluster-metal)
         run: cargo check --no-default-features -p ojas-metal -p ojas-cluster-metal
 
@@ -535,6 +541,11 @@ jobs:
 
       - name: Engine, gofmt, go vet and the Go unit tests
         run: make -C go unit
+
+      - name: Rustdoc (go/engine)
+        run: cargo doc --manifest-path go/engine/Cargo.toml --no-deps
+        env:
+          RUSTDOCFLAGS: -D warnings
 
   # ---------------------------------------------------------------------------
   # The GPU suite. Answered by running it, on 2026-08-31.

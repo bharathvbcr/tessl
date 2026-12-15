@@ -131,7 +131,12 @@ pub enum HostAccessError {
     /// buffer: `needed` is its timeline value, `submitted` the last value any
     /// commit has been made for. Flush (`GpuRuntime::commit(false)`) on the
     /// thread that owns the runtime, then retry. Nothing waited.
-    NotSubmitted { needed: u64, submitted: u64 },
+    NotSubmitted {
+        /// Timeline stamp that must complete before host access is safe.
+        needed: u64,
+        /// Highest timeline stamp submitted to the GPU queue so far.
+        submitted: u64,
+    },
     /// A conflicting lease is live (or, for a GPU bind, a conflicting host
     /// lease). The message says which.
     Busy(String),

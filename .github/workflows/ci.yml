@@ -872,6 +872,62 @@ jobs:
         run: cargo check --locked --features quant-prep
 
   # ---------------------------------------------------------------------------
+  # SemVer, C-ABI, and MSRV drift gate against the latest stable vX.Y.Z tag.
+  # Fails closed when breaking Rust public API, TESSL_ABI_VERSION, or
+  # rust-version floor changes land without a breaking-capable SemVer bump
+  # (including while main sits at an X.Y.Z-dev patch prerelease).
+  # Runs on macos-26 because tessl depends unconditionally on objc2-metal.
+  # ---------------------------------------------------------------------------
+  semver-gate:
+    name: SemVer, C-ABI, and MSRV drift gate
+    if: ${{ github.event_name != 'schedule' }}
+    runs-on: macos-26
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: code/research/tessl
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          path: code/research/tessl
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: bharathvbcr/ojas
+          ref: ${{ env.OJAS_REF }}
+          path: code/research/ojas
+          persist-credentials: false
+      - name: Configure sibling ojas patch overrides
+        run: |
+          mkdir -p ../.cargo
+          sed 's|"\.\./ojas/|"ojas/|g' .cargo/config.local.toml.example > ../.cargo/config.toml
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - name: Sibling checkouts resolve (ojas)
+        run: ./scripts/check_siblings.sh --network
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: code/research/tessl
+      - name: Install the Metal Toolchain
+        run: |
+          if xcrun --find metal >/dev/null 2>&1; then
+            echo "Metal compiler already present"
+          else
+            xcodebuild -downloadComponent MetalToolchain
+          fi
+          xcrun metal --version
+      - name: Install pinned cargo-semver-checks
+        env:
+          CARGO_SEMVER_CHECKS_VERSION: '0.52.0'
+        run: |
+          if ! command -v cargo-semver-checks >/dev/null 2>&1 || [[ "$(cargo-semver-checks --version)" != "cargo-semver-checks ${CARGO_SEMVER_CHECKS_VERSION}" ]]; then
+            cargo install --locked --version "$CARGO_SEMVER_CHECKS_VERSION" cargo-semver-checks
+          fi
+          cargo-semver-checks --version
+      - name: Check SemVer, C-ABI, and MSRV drift against latest stable tag
+        run: ./scripts/check_semver_drift.sh
+
+  # ---------------------------------------------------------------------------
   # Bare-metal measurement, for numbers rather than coverage.
   #
   # A hosted runner is virtualised and shared, so timings from one describe the

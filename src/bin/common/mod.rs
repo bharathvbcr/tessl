@@ -26,6 +26,10 @@
 
 #![allow(dead_code)] // Each binary uses a subset; the module is the union.
 
+pub mod json;
+pub mod parity;
+pub mod pyjson;
+
 /// Operand distribution for the parity dump, selected by `BENCH_PARITY_DIST`.
 ///
 /// One distribution is not a characterisation. Uniform operands are the
@@ -213,6 +217,51 @@ pub fn env_usize(name: &str, default: usize, min: usize) -> Result<usize, String
         Ok(v) => parse_count(name, &v, min),
         Err(std::env::VarError::NotPresent) => Ok(default),
         Err(e) => Err(format!("{name}: {e}")),
+    }
+}
+
+/// A parsed `MxNxK` GEMM shape: `(M, N, K, label)`.
+pub type MxNxKShape = (usize, usize, usize, String);
+
+/// Parse a comma-separated list of `MxNxK` shapes (e.g. `"512x512x512, 1024x2048x256"`)
+/// into `(m, n, k, label)` tuples.
+///
+/// Every rejection names the offending entry so callers share one `BENCH_SHAPES`
+/// validation contract.
+pub fn parse_mxnxk_shapes(raw: &str) -> Result<Vec<MxNxKShape>, String> {
+    let mut out = Vec::new();
+    for spec in raw.split(',').filter(|s| !s.trim().is_empty()) {
+        let spec = spec.trim();
+        let parts: Vec<&str> = spec.split('x').collect();
+        if parts.len() != 3 {
+            return Err(format!("BENCH_SHAPES entry must be MxNxK, got {spec:?}"));
+        }
+        let mut dims = [0usize; 3];
+        for (slot, text) in dims.iter_mut().zip(parts.iter()) {
+            *slot = text
+                .trim()
+                .parse()
+                .map_err(|_| format!("BENCH_SHAPES entry {spec:?}: {text:?} is not an integer"))?;
+            if *slot == 0 {
+                return Err(format!("BENCH_SHAPES entry {spec:?} has a zero dimension"));
+            }
+        }
+        let (m, n, k) = (dims[0], dims[1], dims[2]);
+        out.push((m, n, k, format!("{m}x{n}x{k}")));
+    }
+    if out.is_empty() {
+        return Err("BENCH_SHAPES is set but parsed to no shapes".to_string());
+    }
+    Ok(out)
+}
+
+/// Read `BENCH_SHAPES` from the environment through [`parse_mxnxk_shapes`].
+/// Returns `Ok(None)` when `BENCH_SHAPES` is unset.
+pub fn env_mxnxk_shapes() -> Result<Option<Vec<MxNxKShape>>, String> {
+    match std::env::var("BENCH_SHAPES") {
+        Ok(v) => parse_mxnxk_shapes(&v).map(Some),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(e) => Err(format!("BENCH_SHAPES: {e}")),
     }
 }
 
@@ -753,14 +802,30 @@ pub fn jbools(v: &[bool]) -> String {
 }
 
 pub fn jstr(s: &str) -> String {
-    format!("{s:?}")
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\x08' => out.push_str("\\b"),
+            '\x0c' => out.push_str("\\f"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        check_against, fill, fill_affine, incomplete_line, max_rel_diff, median, parse_count, ratio_stats, round_order,
-        run_paired, self_spread, Arm, UNBOUNDED,
+        check_against, fill, fill_affine, incomplete_line, jstr, max_rel_diff, median, parse_count, parse_mxnxk_shapes,
+        ratio_stats, round_order, run_paired, self_spread, Arm, UNBOUNDED,
     };
 
     /// An empty reference: `&[]` alone does not say which element type.
@@ -940,5 +1005,25 @@ mod tests {
         assert!(parse_count("N", "0", 1).unwrap_err().contains("minimum"));
         assert!(parse_count("N", "999999", 1).is_ok());
         assert!(parse_count("N", "1000000", 1).unwrap_err().contains("maximum"));
+    }
+
+    #[test]
+    fn parse_mxnxk_shapes_validates_format_and_zero_dims() {
+        let shapes = parse_mxnxk_shapes("512x512x512, 1024x2048x256").unwrap();
+        assert_eq!(shapes.len(), 2);
+        assert_eq!(shapes[0], (512, 512, 512, "512x512x512".to_string()));
+        assert_eq!(shapes[1], (1024, 2048, 256, "1024x2048x256".to_string()));
+        assert!(parse_mxnxk_shapes("").unwrap_err().contains("parsed to no shapes"));
+        assert!(parse_mxnxk_shapes("512x512").unwrap_err().contains("must be MxNxK"));
+        assert!(parse_mxnxk_shapes("0x512x512").unwrap_err().contains("zero dimension"));
+        assert!(parse_mxnxk_shapes("512xabx512").unwrap_err().contains("not an integer"));
+    }
+
+    #[test]
+    fn jstr_escapes_rfc8259_characters() {
+        assert_eq!(jstr("Apple \"M5\" Pro"), "\"Apple \\\"M5\\\" Pro\"");
+        assert_eq!(jstr("a\\b\nc\rd\te"), "\"a\\\\b\\nc\\rd\\te\"");
+        assert_eq!(jstr("it's ok"), "\"it's ok\"");
+        assert_eq!(jstr("\x00\x08\x0c\x1f"), "\"\\u0000\\b\\f\\u001f\"");
     }
 }

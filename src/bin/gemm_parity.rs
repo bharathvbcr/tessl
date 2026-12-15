@@ -28,15 +28,10 @@
 //! The scorer is `common/parity.rs`; `tests/gemm_parity.rs` holds its contract.
 //! Exit status: 0 clean, 1 a check failed or could not run, 2 usage.
 
-#[path = "common/json.rs"]
-mod json;
-#[path = "common/parity.rs"]
-mod parity;
-#[path = "common/pyjson.rs"]
-mod pyjson;
+mod common;
 
-use parity::{CellRow, LaneMerge, Precision, Scratch};
-use pyjson::{fmt_e, obj, Doc};
+use common::parity::{self, CellRow, LaneMerge, Precision, Scratch};
+use common::pyjson::{self, fmt_e, obj, Doc};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 

@@ -1,11 +1,26 @@
-//! A C ABI over the parts of tessl a Python training loop calls, so torch can
-//! use tessl through `ctypes` without a C++ extension.
+//! A C ABI over the parts of tessl a Python caller invokes through `ctypes`
+//! without a C++ extension.
 //!
 //! The crate builds a `cdylib` (`libtessl.dylib`) exporting the `tessl_*`
-//! functions below; `python/tessl_torch` loads it. Everything crosses the
-//! boundary as plain C: an opaque runtime handle, `#[repr(C)]` tensor
-//! descriptors naming an `id<MTLBuffer>` plus a byte offset, and an `i32`
-//! status with the message written into a caller buffer.
+//! functions below; `python/tessl_torch` loads it and requires
+//! [`TESSL_ABI_VERSION`] (`14`) to match. Everything crosses the boundary as
+//! plain C: an opaque runtime handle, `#[repr(C)]` tensor descriptors naming an
+//! `id<MTLBuffer>` plus a byte offset, and an `i32` status with the message
+//! written into a caller buffer.
+//!
+//! # ABI 14 surface
+//!
+//! | Area | Entry points |
+//! |---|---|
+//! | Version & scalars | [`tessl_abi_version`], [`tessl_clip_coef`], [`tessl_mtl_buffer_length`] |
+//! | Runtime lifecycle | [`tessl_runtime_new`], [`tessl_runtime_free`], [`tessl_synchronize`], [`tessl_runtime_set_async_encode`], [`tessl_runtime_poisoned`] |
+//! | Cross-entropy | [`tessl_cross_entropy_rows`] |
+//! | Qwen3.5 checkpoint & parameter I/O | [`tessl_qwen35_load`], [`tessl_qwen35_free`], [`tessl_qwen35_param_count`], [`tessl_qwen35_param_info`], [`tessl_qwen35_copy`], [`tessl_qwen35_read_parameter_host`], [`tessl_qwen35_write_parameter_host`], [`tessl_qwen35_describe`] |
+//!
+//! Whole-model Qwen3.5 training steps, gradient banks, and host AdamW retired
+//! in [`TESSL_ABI_VERSION`] 14 to `ojas` (`TapeStepProvider` in `ojas-model`
+//! over `ojas-metal`). EmbeddingGemma 2 C ABI entry points live in
+//! [`crate::capi_embedgemma2`].
 //!
 //! # The contract a caller upholds
 //!

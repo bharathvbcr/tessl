@@ -1,8 +1,20 @@
 # Qwen3.5 kernels
 
+> **ABI 14 scope (`TESSL_ABI_VERSION = 14`):** Whole-model Qwen3.5 training
+> steps, gradient banks, and host AdamW (`Qwen35Model::train_step`,
+> `train_forward`, `train_backward_into`, `train_step_ragged_into`,
+> `Qwen35Grads`, `PendingStep`, host `AdamW`, and the corresponding ABI 13 C
+> and Python symbols) retired to `ojas` (`TapeStepProvider` in
+> `ojas-model/src/qwen35/step_provider.rs` over `ojas-metal`). `tessl` retains
+> Qwen3.5 inference (`tessl::qwen35`, `tessl::qwen35_model`), checkpoint
+> parameter I/O (`tessl::capi`), and per-op training kernels
+> (`tessl::qwen35_bwd`, `tessl::gdn_train`, `tessl::attn_train`,
+> `tessl::cross_entropy`, `tessl::qwen35_adamw`). For authoritative API
+> signatures, run `cargo doc --no-deps`.
+
 `tessl::qwen35` holds the Metal kernels for Qwen3.5's layers that transformers
 has no fast Mac path for, forward and backward. Sources: `kernels/qwen35_*.metal`,
-with the training ops in `kernels/gdn_train.metal` and
+with the per-op training kernels in `kernels/gdn_train.metal` and
 `kernels/cross_entropy.metal`.
 
 > **Status: run and timed on a GPU (M5 Pro).** The full
@@ -562,12 +574,8 @@ forward and decode, loaded straight from the Hugging Face `.safetensors` checkpo
 (`tessl::safetensors`, a strict reader; no conversion step). It is where
 inference's layer order, the norms' `1 + w` (formed in their kernels), the weight layouts and the
 tied LM head are written down: one `layer` function that the prefill, the
-staged prefill and decode all run. Training composes its own layer forward
-on the training kernels (`train_layer_forward`, which keeps what the
-backward reads); `train_forward_hidden_states_are_the_inference_forwards`
-in `tests/qwen35_train.rs` pins its final-norm output to `forward`'s at
-every position (1.3e-6 relative on the tiny fixture, 1.7e-6 on the grouped
-one, bound 1e-5). `Precision::Bf16` is the production numerics
+staged prefill and decode all run. Whole-model training moved to `ojas`'s
+`TapeStepProvider` in ABI 14 (`src/qwen35_model.rs` rustdoc). `Precision::Bf16` is the production numerics
 (bf16 GEMM inputs, f32 everywhere else); `Precision::F32` keeps every
 activation f32 with exact-f32 GEMMs, which makes it the same computation as
 transformers' fp32 forward up to operation order.
@@ -684,8 +692,7 @@ suffix length stuck at 1 each fail it (the last only at the second step).
 The full-vocabulary head is 1 MB of f32 per position at the 2B's 248,320
 tokens, so `forward_rows(ids, rows, trace)` and `Staged::logits(rows)` run
 it for `LogitRows::All`, `Last` or chosen positions only: the chosen rows
-of the residual stream are gathered (the cross-entropy's row gather, shared
-with `PendingStep::hidden`), normed and multiplied, and nothing
+of the residual stream are gathered (via the cross-entropy row gather), normed and multiplied, and nothing
 `[tokens, vocab]` is allocated. `Staged::score_answers(rows, answers)`
 wires `score_answer_rows` into the model: the answer tokens' logits at
 chosen positions and their log-softmax over the answers, with no logits row
@@ -1100,14 +1107,9 @@ acceptance allows.
 Decision: the split is kept. The best case is one GEMM of eight, about a tenth
 of a percent of a step, against a doubled accumulator that may spill.
 
-### Training-path timing
+### Per-op training-path timing
 
-`cargo run --release --bin bench_qwen35_train` times each training op at
-Qwen3.5-2B's shapes (random bounded f32 inputs, one NaN-poisoned run per op
-first: every output must come back finite, and the embedding backward's rows
-must move), and `--step=N` a whole `train_step` on the real checkpoint. On
-the M5 Pro at T = 2048, nothing else of ours on the GPU, display kept awake
-with `caffeinate -d` (ms per call, median of 7):
+Per-op training kernel timings on the M5 Pro at T = 2048 (ms per call, median of 7):
 
 | op | ms |
 |---|---:|
@@ -1122,238 +1124,16 @@ with `caffeinate -d` (ms per call, median of 7):
 | `gated_rms_norm_bwd` | 0.8 |
 | `rms_norm_bwd`, `gdn_gates_bwd`, `embed_rows_bwd` | 0.2-0.5 each |
 
-The GDN rows are a later paired run (`bench_paired --evidence`, 10 rounds, at
-c2c1612) than the others: the sequential kernels took 6.33 ms forward and
-19.55 ms backward in the same run, so chunking is 0.498x [0.491, 0.509] and
-0.604x [0.593, 0.615]. The GDN core is 14.95 ms per layer forward and backward
-(25.88 ms sequential), attention's 17 ms. On the whole 2B step (real checkpoint,
-T = 2048, 4 rounds, production routed to the sequential kernel against the
-chunked one) the chunked kernels take it from 5.343 to 5.095 s, 0.953x
-[0.951, 0.954], and the device peak from 15.68 to 15.57 GiB
-(`bench/results/gdn_train_chunked_m5pro.txt`). The cross-entropy is four
-`[2047, 2048] x [2048, 248320]` products (two logit walks, then dh and dW),
-about 8.3 TFLOP, so its 1.8 s is 4.5 TFLOP/s against the 6.4 TFLOP/s the
-exact-f32 GEMM reaches. A whole `train_step` at T = 2048 takes 7.2 s (284
-tokens/s, median of 3, allocations included): the projections' forward and
-backward GEMMs are about 25 TFLOP (3.8 s at that rate), the cross-entropy
-1.8 s, the GDN and attention cores 0.6 s with the sequential GDN kernels
-(the chunked kernels take 0.25 s off the whole step: 5.343 to 5.095 s, same
-results file).
+### Whole-model training & C ABI 14 API reference
 
-Activation recomputation was measured against keeping every layer's
-intermediates, on the same machine and T, one mode per process under
-`/usr/bin/time -l` (median of 3, at 3aa7e97, when both modes existed). The
-saving mode was then removed as a losing branch: its gradients were
-bit-identical, and it bought 10% speed for 22x the activation memory, which
-does not fit at T = 8192 (~34 GiB):
+Whole-model Qwen3.5 training steps, gradient banks, and host AdamW retired in
+`TESSL_ABI_VERSION = 14` to `ojas` (`TapeStepProvider` in
+`ojas-model/src/qwen35/step_provider.rs` over `ojas-metal`). For the live
+API surface in `tessl`, generate rustdoc (`cargo doc --no-deps`):
 
-| activations | s / step | activations kept | peak footprint |
-|---|---:|---:|---:|
-| every layer's (removed) | 7.23 | 8.54 GiB | 34.4 GB |
-| layer inputs, recomputed | 7.94 | 0.38 GiB | 30.7 GB |
-
-Recomputing costs 10% (one more forward of every layer, without its `down`
-projection). The peak drops by 3.7 GB, not the whole 8.2 GiB of
-activations. Where the peak falls was not profiled; the likely reason is
-that it is mostly memory both modes hold (the f32 weights and their packed
-LM head, and the f32 gradients, which grow as the backward frees
-activations), and `/usr/bin/time`'s footprint also counts the loader's
-transient host buffers. Swap did not grow in either run. A first
-measurement read 40.9 / 43.1 GB because the bench kept its warm-up step's
-gradients alive; it now keeps only the loss.
-
-Both footprints predate `d0fe70e`, which replaced the f32 model's bf16
-gather table and separate f32 `[2048, 248320]` head (1.0 + 2.0 GB) with one
-f32 table (2.0 GB). The recomputing step's peak should now be about 1 GB
-lower; that is arithmetic, not a re-measurement.
-
-### Device memory: tables at their size, and a step that cannot fit refused
-
-The buffer pool used to round every request up to a power of two, Hot
-buffers included, which never return to the freelist. The 2.03 GB embedding
-took 4.29 GB, and each f32 table of the 2B (weights, a gradient bank, each
-AdamW moment) 10.20 GB for 7.53 GB of values. Hot buffers, and Cold ones over
-1 MiB, are now made at their size rounded to Metal's 16 KiB allocation
-granule; small temporaries keep power-of-two buckets
-(`runtime::audit_tests::persistent_and_large_buffers_are_page_rounded_not_power_of_two`).
-`MTLDevice::currentAllocatedSize` on the 2B in f32, M5 Pro 64 GB (recommended
-working set 51.54 GB), `probe_train_memory`:
-
-| after | before the change | now |
-|---|---:|---:|
-| `Qwen35Model::load` | 10.22 GB | 7.55 GB |
-| `Qwen35Grads::zeros_like` (bank) | 20.42 GB | 15.07 GB |
-| `AdamW::new` (both moments) | 40.83 GB | 30.13 GB |
-| one exact-f32 step at T = 128 into the bank | 43.59 GB | 32.61 GB |
-| its waited commit (freed buffers recycled) | 41.44 GB | 30.58 GB |
-| one f32 table staged for a gradient read-back | 50.20 GB | 37.94 GB |
-
-That is the "~11.3 GB unattributed" beyond weights, bank and moments in
-ojas-qwen35's read-back: 2.67 GB of rounding per table. The "before" column
-up to the recycle is this probe on the old pool, and matches ojas-qwen35's
-README to the hundredth; its 50.20 GB staging is ojas-qwen35's measurement,
-not re-run on the old pool (it left 1.34 GB of headroom). The same staging
-now leaves 13.60 GB.
-
-`Qwen35Model::train_step_bytes(t, operands)` bounds what one step allocates
-on top of what is allocated when it starts, and `train_forward` (so
-`train_step` and `train_step_into`) refuses a step, before any GPU work, when
-that bound plus the device's current allocation exceeds the recommended
-working set. The bound is what the step holds throughout (each layer's
-input, the final norm's output and gradient, the `[vocab, hidden]` head
-gradient, the step's one `AttnTrainWorkspace`, the backward's scratch with
-`GdnTrainWorkspace`'s split-K parts),
-plus the most it allocates between two waited commits (a freed buffer is
-only recycled at one; an allocation that finds the GPU idle also recycles,
-which the bound does not count, so it stays an upper bound), plus the
-freelist cap. Every buffer counts at its
-pool size (`GpuRuntime::allocated_bytes_for`), and each workspace and GEMM
-gives its own (`allocated_bytes_for` on `GdnTrainWorkspace`, `CeWorkspace`,
-`AttnTrainWorkspace` and `EmbedBwdWorkspace`; `GemmOperands` for its bf16
-operand copies and split-K scratch). Without async encode every dispatch waits, so
-two adjacent layers bound a window; with it, a step waits only at each
-attention layer, and the window is every layer from one attention layer to
-the next (a deliberate wait there, where a fresh workspace's host writes
-used to drain). `train_step_into` never holds the head gradient whole: into
-an f32 bank the cross-entropy's GEMMs write it into the bank's embedding,
-and into a bf16 bank it goes a `[8192, hidden]` chunk at a time, each
-element rounded once, with the step's token rows held in f32 until the
-embedding gather has added to them. Its pre-flight counts that chunk and
-those rows instead; `train_step_bytes`, which also bounds `train_forward`
-followed by `train_backward_into`, still counts the whole tensor. Against the measured peak (`GpuRuntime::peak_allocated_bytes`,
-sampled at every buffer the pool creates) from an empty freelist, bank
-resident, no moments:
-
-| T | operands | encode | peak over start | bound | bound − peak |
-|---:|---|---|---:|---:|---:|
-| 128 | exact f32 | per dispatch | 2.49 GB | 4.85 GB | 2.36 GB |
-| 2048 | exact f32 | per dispatch | 4.11 GB | 6.82 GB | 2.71 GB |
-| 8192 | exact f32 | per dispatch | 9.31 GB | 13.13 GB | 3.82 GB |
-| 128 | exact f32 | async | 3.20 GB | 5.57 GB | 2.37 GB |
-| 2048 | exact f32 | async | 6.01 GB | 8.52 GB | 2.51 GB |
-| 8192 | exact f32 | async | 14.72 GB | 17.95 GB | 3.23 GB |
-| 2048 | bf16 | per dispatch | 4.41 GB | 7.83 GB | 3.42 GB |
-
-The bound never fell below the peak, and exceeded it by at most the
-freelist cap (2.15 GB) plus 30% of the peak. Every peak was in the
-backward. `tests/qwen35_train.rs`
-(`a_step_over_the_working_set_is_refused_before_it_runs`) holds the
-refusal (it fails with the check removed: the step runs) and the bound
-against the tiny model's measured peak at three lengths.
-
-`ps` RSS is not a device-memory cap. It counts a Metal shared buffer's pages
-only while they are resident and uncompressed: zeroing the 7.53 GB bank on
-the host raised it by 7.53 GB, but the 15.05 GB of moments by 6.9 GB, and
-after a step it read 7.84 GB with 15.07 GB allocated. A cap on RSS (the 32 GiB
-limit in Lappi-decision's `tools/mac_heavy.sh`, a script in that repository and
-not in this one) therefore lets the device allocate well past
-it; `currentAllocatedSize` is the figure the working set is measured
-against.
-
-### From torch: `tessl_torch.Qwen35`
-
-`src/qwen35_params.rs` exposes the model's parameters and gradients under
-transformers' names and values (norms as `w`, which is also what is stored; each
-linear weight as its `[in, out]` window of the packed projection) and copies
-them between the model and caller tensors on the GPU. The C ABI (version 9)
-adds a model handle (`tessl_qwen35_load`, `_train_step`, `_param_count`,
-`_param_info`, `_copy`, `_free`, and `_adamw_init`, `_adamw_step`,
-`_adamw_step_count`, `_adamw_set_step_count`, `_adamw_free`, `_grad_sq_norm`,
-`_train_forward`, `_hidden`, `_train_backward`, `_train_discard`; `_copy`
-directions 3-6 read and write both moments, for checkpoints), and
-`tessl_torch.Qwen35` wraps it (see `python/README.md`).
-
-`tessl::qwen35_adamw` runs AdamW on the model's own parameters, so a
-training loop needs no torch copy of the parameters or gradients: on the 2B
-that is params 8 + gradients 8 + moments 16 GB plus the step's scratch,
-against about 55 GB with torch's optimizer (estimated, not measured). The
-update is `torch.optim.AdamW`'s single-tensor path in its order (the moments and
-denominator as torch forms them; the final `w*decay + (-lr)*(m/denom)` can differ
-from torch's `addcdiv_` by up to 1 ulp per parameter, so it is not bit-identical),
-per
-parameter-table entry, every parameter (the norms' `w` included) as stored;
-weight decay is per entry, and the default excludes what transformers'
-Trainer excludes (every norm and `linear_attn.dt_bias`). Against an f64
-reference of torch's formula over five steps on the tiny model the worst
-error is 1.3e-7 (bound 2e-6), and against `torch.optim.AdamW` itself over
-three steps it is within 1e-6 (`tests/qwen35_adamw.rs`,
-`python/tests/test_qwen35.py`). `adamw_step_scaled` takes one learning-rate
-scale per parameter-table entry, as torch's one param group per entry does:
-the scaled rate forms both the decoupled decay factor and the step size, and
-a scale of 0 keeps the entry's bits while its moments still update.
-Clipping is the caller's: `grad_sq_norm`
-gives the square of the global gradient norm (`tessl::sq_norm` over the
-gradients: deterministic, the exact sum rounded once, finite for any finite
-gradients), and `grad_scale` multiplies
-every gradient by `clip_grad_norm_`'s coefficient inside the update, with
-no pass over the gradients and the stored ones left unscaled; the caller
-forms the coefficient so gradients outside tessl join the norm.
-
-`adamw_step_scaled` is Rust-only: the C API and `tessl_torch` do not expose it
-(a recorded decision, not a gap).
-
-Parameters, gradients and both AdamW moments also copy one entry at a time on
-the host, so a caller need not allocate a table of GPU tensors the size of the
-model: `read_parameter_host(index, dst)`, `read_gradient_host(grads, index,
-dst)`, `read_adamw_moment_host(state, which, index, dst)` into a `&mut [f32]`,
-and `write_parameter_host(index, src)` and `write_adamw_moment_host(state,
-which, index, src)` from a `&[f32]`. `index` is the position in
-`parameter_table()` and the slice is the entry's `storage_shape` in row-major
-order, the layout the whole-table copies give that entry (a bf16 matrix
-widens exactly on read and rounds to nearest on write). Each call maps only
-that entry's buffer, honouring its window offset and leading dimension, under
-the runtime's exclusive host lease: it waits for earlier GPU work, and while
-another host mapping, encoder or submit is live it fails with the existing
-`runtime busy` error. An f32 or bf16 moment is copied with no GPU dispatch;
-an 8-bit (`Block8`) moment is decoded or encoded by its kernel through a
-scratch tensor of that one entry's size. Index and length are checked first
-(the error names the entry), and `write_parameter_host` bumps the parameter
-generation once the mapping is held and before the first byte lands, so a
-`Decode`, `Staged` or pending training step from before the write refuses to
-continue, naming the write; a moment write changes no forward and does not
-bump it. A packed-head bf16 model refuses `write_parameter_host` as
-`write_parameters` does (`load_tower`).
-
-A step also runs in two halves for a loss outside tessl (a head of the
-caller's own): `train_forward` scores chosen positions against given tokens
-(`Supervise::Rows`: the sum, its gradients scaled by the caller, so a batch
-mean split across rows is `1 / N` on each) or takes the causal-LM loss,
-`PendingStep::hidden` gives the final norm's output at chosen rows, and
-`train_backward_into` adds that loss's gradient there before the backward.
-Gradients accumulate across a batch's rows in a bank
-(`Qwen35Grads::zeros_like`). Against transformers on a right-padded two-row
-batch (a letter row through the tied head, a span row through a pointer head
-in torch), run row by row and accumulated, the losses, the summed gradients
-and the global norm agree (`python/tests/test_qwen35.py`).
-
-In `Precision::F32` the tied embedding is one f32
-`[vocab, hidden]` table: the gather reads it by row
-(`qwen35_embed_rows_f32`), the training step's cross-entropy as its weight,
-and the inference forward's head as the transposed operand of one NT GEMM,
-so a write is exact and moves all three. (It was a bf16 gather table plus an
-f32 `[hidden, vocab]` head, 1 GB more, and a write had to round.) The bf16
-forward keeps its packed `[hidden, vocab]` head beside the table: an NN GEMM
-over it measured 0.035-0.038 ms per row against 0.047 for the NT GEMM over
-the table (`bench_qwen35_layers`, 1024 rows, two runs each), and its logits
-are unchanged (the parity numbers above re-ran identical). A tile sweep of
-the NT kernel at the head's shape (`bench_gemm_tnnt_tune`,
-`bench/results/bf16_nt_lm_head_m5pro.txt`) closed most of the gap but not
-all of it: 256x64 on 8 simdgroups (fewer passes over the 1 GB table) ran at
-35.9 / 37.1 ms against the NN head's 34.2 / 33.4, taller tiles were slower,
-and that tile runs the bf16 NT dx shape `gemm_nt_train` serves under
-`PrecisionMode::Bf16` (4096 x 128 x 384) at half the production kernel's
-speed (0.260 against 0.133 ms; the sweep's "0.51x" is throughput), so it
-could only be a head-only kernel. `train_step` on bf16 operands runs that
-production NT kernel (`gemm_nt_bf16`), which the tile would have slowed; on
-exact f32 it runs `gemm_nt_f32`. Neither that 5-11% nor the 1 GB saved
-matters much here, since nothing in production runs the bf16 full-vocabulary
-head (Lappi scores answer rows through `score_answer_rows`), so the bf16
-model keeps the faster, existing head and no kernel was added. `tests/qwen35_params.rs`, `tests/capi.rs` and
-`python/tests/test_qwen35.py` check that the values are the checkpoint's,
-that the gradients are transformers' autograd's (the Python test computes its
-own oracle), that a byte offset is honoured, that a bad tensor stops a write
-before anything is written, and that an AdamW step written back gives
-transformers' loss and gradients after the same step.
+- `tessl::qwen35` and `tessl::qwen35_model` — inference prefill, decode, staged scoring, and parameter-table I/O (`parameter_table`, `read_parameter_host`, `write_parameter_host`).
+- `tessl::qwen35_bwd`, `tessl::gdn_train`, `tessl::attn_train`, `tessl::cross_entropy`, `tessl::qwen35_adamw` — per-op training kernels and f32 AdamW launcher.
+- `tessl::capi` and [`python/README.md`](../python/README.md) — C ABI 14 (`libtessl.dylib`) and `tessl_torch` bindings (`cross_entropy`, `clip_coef`, `Qwen35` checkpoint/parameter I/O).
 
 ### Stress: randomized shapes
 
@@ -1367,177 +1147,6 @@ window, the same bits on a rerun. CI runs four draws per kernel;
 seed are printed so a failure reproduces. 500 draws per sweep (seed 2026,
 about 16 s) all pass, the worst at 2.7e-5 of the reference's largest
 magnitude (attention dK at T = 3, where the few key gradients nearly cancel).
-
-### A training step: `Qwen35Model::train_step`
-
-`train_step(ids)` is one sequence through the model with transformers'
-`ForCausalLMLoss` (position t predicts `ids[t + 1]`, mean over `T - 1`
-positions) and every parameter's gradient of it. It runs in f32
-(`Precision::F32`), or on bf16 storage (see "Training on bf16 storage"). A
-GDN with more value heads than key heads (the 4B's 32 over 16) repeats each
-key head's q and k across its value heads before `gdn_train`, as transformers'
-`repeat_interleave` does, and sums their gradients back over the group
-(`tiny_grouped_gdn_step_matches_transformers_autograd`: two key heads over
-four value heads, every gradient within 3.6e-6 of transformers' in exact
-f32). The forward is the inference
-forward's except where a backward needs more: `gdn_gates` + `gdn_train`
-(checkpointed state) for the gated delta rule and `attn_train` (log-sum-exp)
-for attention. The forward keeps only the residual stream into each layer
-(`T x hidden` f32) and reruns one layer's forward just before its backward,
-skipping that rerun's `down` projection, whose output the backward never
-reads. The kernels are deterministic, so the rebuilt intermediates are the
-forward's bits. The backward walks the layers in reverse (MLP, post norm, mixer, input norm, the residual stream's
-gradient accumulating through both norms), then adds the embedding's
-gradient onto the tied head's `[vocab, hidden]` gradient that the
-cross-entropy wrote. Every fused projection's gradient is filled by disjoint
-writers (for GDN: the conv's q, k, v columns, the gated norm's z, the gates'
-a and b; for attention: the Q/K backward's q, k, v and the output gate's
-gate columns) and multiplied out once. Gradients are the same bits on every
-run.
-
-`train_step(ids, operands)` takes the GEMMs' operand precision
-(`gemm::GemmOperands`): `ExactF32`, or `Bf16`, which rounds each GEMM's
-operands to bf16 and accumulates in f32 (the `gemm_bf16` / `gemm_tn_bf16` /
-`gemm_nt_bf16` lane, the one `PrecisionMode::Bf16` selects for the
-`*_train` GEMMs, chosen per call instead of runtime-wide). Everything else
-stays f32: the weights, the activations kept and rebuilt, the gradients, and
-every non-GEMM kernel; the cross-entropy's four GEMMs take the same choice.
-On the tiny model, `Bf16` gives a loss within 7.3e-5 of transformers' f32 and
-gradients within 1.4e-2 (matrices) and 2.3e-2 (the 1-D norms, `A_log`,
-`dt_bias`, each one sum over every token) of each parameter's largest
-(bounds 2^-8 and 2^-5, set before the first run for this two-layer, 70-token
-fixture only: the f32 step already drifts with depth, so a 24-layer or
-T = 2048 check sets its own bound before it runs); two runs are the same
-bits, and neither is the `ExactF32` step's. At the 2B's shapes and
-T = 2048, the cross-entropy with gradients takes 561 ms on bf16 operands
-against 1768 ms exact (`bench_qwen35_train --bf16`, two runs each, 3.15x);
-the whole 2B step takes 5.94 s on bf16 operands against 14.51 s exact
-(2.44x; 345 against 141 tokens/s; peak footprint 25.8 / 25.5 GB), measured
-back to back on battery in low-power mode, which made both about 2x slower
-than the plugged-in 7.2 s above (`bench/results/qwen35_train_step_bf16_m5pro.txt`).
-The weights are still cast to bf16 at every GEMM; a per-step bf16 copy was
-to be built only if the ratio came out below ~1.7x, and it did not. Against transformers' float32 2B reference (the ignored
-`real_2b_step_on_bf16_operands_stays_near_transformers`, the 128 tokens and
-149 tensors of the f32 check) it gives a loss within 1.33e-4 and gradients
-within 2.2e-2 (matrices) and 3.6e-2 (1-D norms, `A_log`) of each
-parameter's largest, under bounds of 2^-7 and 2^-4 written before the run;
-the exact step's gap there is 3.9e-3. Its process peaked at 22.3 GB
-resident (`/usr/bin/time -l`).
-
-`tests/qwen35_train.rs` checks it against transformers' own autograd on a
-committed tiny `Qwen3_5ForCausalLM` of the 2B's shape family (one GDN and one
-attention layer, T = 70 across a GDN chunk and attention blocks; bf16
-weights, f32 arithmetic on both sides): the loss within 4.3e-8 relative,
-and all 27 parameter gradients within 3.1e-6 of each parameter's largest
-magnitude (bound 1e-4). The training forward's loss equals the loss of the
-inference forward's logits. Fourteen of fifteen injected composition
-defects (dropped accumulations, swapped gradient windows, a skipped
-embedding add, wrong norm inputs, the loss shift, the layer order) fail it;
-the fifteenth, accumulating the final norm's gradient into the freshly
-zeroed residual gradient, cannot change it.
-On Qwen3.5-2B-Base (`make_train_fixture.py 2b`, then the ignored
-`real_2b_step_matches_transformers`; 128 tokens of the parity prompt, every
-1-D and conv parameter, layers 0 and 3 in full, 149 tensors and the used
-embedding rows): the training loss equals the inference forward's to 1.7e-7
-and transformers' to 4.6e-5, and the gradients agree with transformers' to
-at most 3.9e-3 of a parameter's largest (median about 5e-4). That is well
-above transformers' own run-to-run disagreement (3.7e-5 worst, SDPA against
-eager attention and another thread count, `tools/qwen35_ref/train_noise_floor.py`),
-so it was not waved through as float32 noise. It is the forward's: tessl's
-and transformers' f32 forwards differ (logits by 1.9e-6 of the largest,
-above), and the gradients of two slightly different functions differ by
-more. The unit test `real_2b_gradients_are_those_of_tessls_forward` shows
-which side each disagreement is on: along `v = (g_tessl - g_torch) / |d|`,
-where the two gradients predict slopes `|d|` apart, a Richardson-extrapolated
-central difference of tessl's own loss lands on tessl's gradient for every
-direction it can resolve: within 0.04-0.21 |d| for layer 20's conv weight,
-layer 0's MLP gate and down projections and layer 3's attention output
-projection (0.79-1.04 |d| from transformers'), and within 0.03-0.24 |d| for
-the final norm and four of the worst layer norms (layers 6, 8, 22, 23;
-0.86-1.2 |d| from transformers'), which take steps of 0.05-0.4 along the unit
-direction since they act as `1 + w` around 1. Three stay unresolved and are
-not claimed either way: `A_log` and `dt_bias` (|d| ~1e-5, at the loss's
-rounding), and the GDN gated norm's 128 weights, whose two step scales
-extrapolate further apart than its |d|. The 2B test's bounds (loss 1e-4,
-gradients 1e-2) were set after that first run, for those reasons.
-
-Depth alone, in a setting with nothing else different
-(`make_train_fixture.py tiny --layers 24`, the ignored
-`deep_tiny_step_matches_transformers`): the tiny model 24 layers deep, in the
-2B's layer pattern, agrees with transformers to 2.7e-5 on every tensor of
-more than one element (up from ~3e-6 at two layers) and to 9.6e-4 on the
-one-head model's single-element `A_log` / `dt_bias` sums. So depth grows
-the disagreement tenfold but not to the 2B's 4e-3, whose remaining factor
-comes with the real model's scale (hidden 2048, trained weights); the finite
-differences above are what place it in the forward.
-
-### Training on bf16 storage
-
-A `Precision::Bf16` model (`load_tower`) trains on `GemmOperands::Bf16`
-with its matrices, its gradient bank's matrices and each layer's saved input
-in bf16; every accumulation, the GDN state, the softmax and the log-sum-exp
-stay f32, as do the norms, conv and gate parameters. The forward runs on the
-f32 residual stream and keeps a bf16 copy of each layer's input; the backward
-rebuilds each layer from that copy. (Running the forward on the stream
-rounded at every boundary instead compounded the rounding through the layers
-above: on the 2B it put layer 0's `dt_bias` gradient 1.1e-1 from the f32
-step's, against 2.7e-2 now.) `AdamWConfig` picks the update rule
-(`F32Master`, `Bf16Kahan`, `Bf16Stochastic { seed }`) and the moments
-(`F32`, `Bf16`, `Block8`); `AdamW::describe` records both. The documented
-default update rule for bf16 storage is stochastic rounding
-(`UpdateRule::bf16_default(seed)`). Moment storage stays a separate choice.
-The per-step evidence is the loss curve below: stochastic rounding is the
-only rule inside the 2% bound.
-
-Parity, bounds written before each first run:
-`tiny_step_on_bf16_storage_stays_near_transformers` and
-`tiny_grouped_gdn_step_matches_transformers_autograd` (loss 2^-7, gradients
-2^-4 of their peak, against transformers' f32 autograd) pass;
-`real_2b_step_on_bf16_storage_stays_near_the_f32_step` passes (loss 2.1e-4,
-worst gradient 4.5e-2 against tessl's exact-f32 step on 512 natural-text
-tokens). `real_2b_loss_curve_tracks_the_f32_step` (three seeds, 30 steps
-each on a fresh 128-token chunk, four chunks held out) was run once, on
-2026-10-08. Every stored precision's held-out loss was within 1% of f32's
-at every scoring (worst 0.98%), and stochastic rounding's training loss
-within 0.74% at every step. The round-to-nearest rules' training loss
-exceeded the 2% per-step bound on 15–16 of 90 steps (worst 4.6%): their
-forward runs on rounded weights, which hold back updates under half a bf16
-ulp, as an f32 model on bf16 GEMM operands does. The fall bound failed
-because the f32 run's own held-out loss rose on seed 2 (+0.033; it fell
-0.080 and 0.155 on seeds 1 and 3). That fall bound is replaced. The
-criterion written before the next run: the default rule's training loss
-stays within 2% of the same seed's f32 run at every step, and every stored
-precision's held-out mean stays within 1% of f32's at the same scoring.
-The held-out check does not require the f32 mean to fall. The first run
-already met both of those. It has not been re-run under the new criterion.
-Two earlier designs that repeated their data measured overfitting instead
-and were replaced; the test's comment records them.
-
-Memory at Qwen3.5-4B's shapes (`probe_storage_memory`, random weights;
-`bench/results/qwen35_4b_storage_memory_m5pro.txt`), against the M5 Pro's
-48 GiB recommended working set, every buffer at its allocated size. This is
-a shape measurement. The real 4B checkpoint is not in it: the checkpoint is
-sharded, and the tree has no multi-file safetensors loader yet.
-
-| Weights + bank | Update | Moments | Resident | Fits |
-|---|---|---|---|---|
-| f32 | f32 | f32 | 62.67 GiB (computed) | no |
-| bf16 | f32 master | f32 | 62.67 GiB (computed) | no |
-| bf16 | f32 master | 8-bit | 39.29 GiB | yes |
-| bf16 | Kahan | bf16 | 39.17 GiB | yes |
-| bf16 | Kahan | 8-bit | 31.46 GiB | yes |
-| bf16 | stochastic | 8-bit | 23.63 GiB | yes |
-
-With Kahan and 8-bit moments resident, one training step plus one AdamW step
-on the 4B peaks at 35.28 GiB at T = 512 and 37.35 GiB at T = 2048 (the
-steps' own peaks 3.82 and 5.88 GiB, under their bounds of 6.29 and
-9.16 GiB). Since a bf16 bank takes the head gradient a chunk at a time rather than
-through an f32 `[vocab, hidden]` tensor, the step's own peak over what is
-resident is 1.40 GiB at T = 512 and 3.35 GiB at T = 2048 (was 3.78 and
-5.76 GiB measured the same way; `probe_storage_memory --no-optimizer`,
-`bench/results/qwen35_4b_storage_memory_wave2_m5pro.txt`), so with the
-Kahan and 8-bit state resident about 32.9 and 34.8 GiB (computed: this
-machine's 32 GiB per-process cap no longer lets the probe hold both).
 
 ## Performance
 
@@ -1729,19 +1338,14 @@ span ±8% on this machine under load.
 
 ## Not done
 
-- **Training, remaining gaps.** The LM-head cross-entropy and its gradients
-  exist (`tessl::cross_entropy`, over the supervised rows only, in vocabulary
-  chunks), and every layer has a backward, so `train_step` runs the whole
-  forward and backward on the GPU (torch sees it through
-  `tessl_torch.Qwen35`). Cross-entropy evaluates loss as `softplus(-margin)`
-  with the target excluded from the log-sum-exp (Barron arXiv:2610.31642),
-  preventing target gradient collapse past margin 16.6 in f32, with raw bit-pattern
-  classification for `-inf` and 0 to avoid fast-math `-FLT_MAX` compare issues.
-  Multiple sequences in one step are supported via ragged training
-  (`Qwen35Model::train_step_ragged_into`, C ABI 13 `tessl_qwen35_train_step_ragged`,
-  Python `Qwen35.train_step_ragged`), accepting packed token ids and `cu_seqlens`
-  and returning token-mean loss and per-sequence loss without padding waste.
-  Single sequences can also run row by row with gradients accumulated into a bank.
+- **Training, ownership boundary (ABI 14).** `tessl` keeps the per-op training
+  kernels (`tessl::cross_entropy`, `tessl::qwen35_bwd`, `tessl::gdn_train`,
+  `tessl::attn_train`, `tessl::qwen35_adamw`). Cross-entropy evaluates loss as
+  `softplus(-margin)` with the target excluded from the log-sum-exp (Barron
+  arXiv:2610.31642), preventing target gradient collapse past margin 16.6 in
+  f32, with raw bit-pattern classification for `-inf` and 0 to avoid fast-math
+  `-FLT_MAX` compare issues. Whole-model Qwen3.5 training steps retired in
+  ABI 14 to `ojas` (`TapeStepProvider` in `ojas-model`).
 - **Exact f32 at the MLP up/gate shape: the split-K route.** The 4.1 vs
   5.7 TFLOP/s gap at 2048 x 6144 x 2048 (`bench/results/f32_exact_coop_m5pro.txt`)
   was the row-major tile walk re-reading B (50 MB of f32) once per tile

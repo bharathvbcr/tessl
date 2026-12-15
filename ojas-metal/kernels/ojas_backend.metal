@@ -4159,8 +4159,16 @@ kernel void ojas_div_bwd(
         gb[i] = 0.0f;
         return;
     }
+    // Reuse `ra = gv / bv` so `rb = -ra * (av / bv)` avoids squaring `bv`
+    // (which overflows for `|b| > sqrt(FLT_MAX)` and silently zeros `rb`) and
+    // avoids `-gv * av` numerator overflow. Guard zero operands so `0 * inf`
+    // cannot raise a spurious NaN when `av / bv` overflows.
+    // Known limitation of pure f32 reformulation: if `ra = gv / bv` underflows
+    // to `0.0f` while `av` is very large (e.g. `g = 1e-30, b = 1e20, a = 1e38`),
+    // `-ra * (av / bv)` still underflows to `-0.0f` instead of `-1e-32`, and
+    // two f32 roundings can differ from the CPU f64 reference by up to 1-2 ULP.
     const float ra = precise::divide(gv, bv);
-    const float rb = precise::divide(-gv * av, bv * bv);
+    const float rb = (gv == 0.0f || av == 0.0f) ? 0.0f : (-ra * precise::divide(av, bv));
     ga[i] = ra;
     gb[i] = rb;
     if (!isfinite(ra) || !isfinite(rb)) ojas_flag(st, ST_OUT);
@@ -4227,9 +4235,30 @@ kernel void ojas_pow_bwd(
     } else if (exponent == 1.0f) {
         r = gv;
     } else if (exponent == 2.0f) {
-        r = 2.0f * xv * gv;
+        if (xv == 0.0f || gv == 0.0f) {
+            r = 0.0f;
+        } else {
+            int ex = 0;
+            int eg = 0;
+            const float mx = frexp(xv, ex);
+            const float mg = frexp(gv, eg);
+            r = ldexp(mx * mg, ex + eg + 1);
+        }
     } else {
-        r = gv * exponent * ojas_pow_scalar(xv, exponent - 1.0f, st);
+        const float base = ojas_pow_scalar(xv, exponent - 1.0f, st);
+        if (!isfinite(exponent) || !isfinite(base)) {
+            r = gv * exponent * base;
+        } else if (gv == 0.0f || base == 0.0f) {
+            r = 0.0f;
+        } else {
+            int eg = 0;
+            int ee = 0;
+            int eb = 0;
+            const float mg = frexp(gv, eg);
+            const float me = frexp(exponent, ee);
+            const float mb = frexp(base, eb);
+            r = ldexp((mg * me) * mb, eg + ee + eb);
+        }
     }
     out[i] = r;
     if (!isfinite(r)) ojas_flag(st, ST_OUT);
@@ -4264,7 +4293,9 @@ kernel void ojas_sqrt_bwd(
     const float gv = g[i];
     if (!isfinite(yv) || !isfinite(gv)) { ojas_flag(st, ST_IN); out[i] = 0.0f; return; }
     if (yv <= 0.0f) { ojas_flag(st, ST_OUT); out[i] = 0.0f; return; }
-    const float r = precise::divide(gv, 2.0f * yv);
+    // Split on `yv >= 1.0f` to avoid `2.0f * yv` overflow (silent zero) for
+    // large `yv` and `gv / yv` overflow for small `yv`.
+    const float r = (yv >= 1.0f) ? (0.5f * precise::divide(gv, yv)) : precise::divide(gv, 2.0f * yv);
     out[i] = r;
     if (!isfinite(r)) ojas_flag(st, ST_OUT);
 }

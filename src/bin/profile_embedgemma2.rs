@@ -84,6 +84,8 @@
 //! `PROFILE_JSON` names the output file. Nothing here changes library code.
 
 mod common;
+#[path = "common/embedgemma2_profile.rs"]
+mod embedgemma2_profile;
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -102,7 +104,13 @@ use tessl::safetensors::SafeTensors;
 use tessl::tensor::{gpu_copy, DType, GpuBuffer, Tensor};
 use tessl::{BufferKind, GpuRuntime};
 
-use common::{env_usize, gpu_utilization, others_running, round_order};
+use common::{
+    clean_or_all, env_usize, gated, gpu_utilization, jarr, jbools, jnum, jstr, median_of, min_of, round_order,
+};
+use embedgemma2_profile::{
+    cost_json, gemm_cost, norm_buf, pack_linear, print_report, run_stage_profile, timed_reps, var_json, view, Cost,
+    ExtraVariant, ReportConfig, StageProfileConfig,
+};
 
 const BACKEND: GemmBackend = GemmBackend::TensorOps;
 const MIB: f64 = (1u64 << 20) as f64;
@@ -204,65 +212,6 @@ struct Weights {
     layers: Vec<LayerW>,
 }
 
-fn norm_buf(rt: &Arc<GpuRuntime>, st: &SafeTensors, name: &str, dim: usize) -> Result<GpuBuffer, String> {
-    let (shape, data) = st.read_f32_widened(&format!("{PREFIX}{name}"))?;
-    if shape != [dim as u64] {
-        return Err(format!("{name}: shape {shape:?}, expected [{dim}]"));
-    }
-    let b = rt.alloc_buffer_hot(dim.max(1) * 4)?;
-    b.try_write_f32(&data)?;
-    Ok(b)
-}
-
-/// `nn.Linear` weights `[out_i, in]` packed side by side into `[in, sum(out_i)]`:
-/// f32 (widened from the checkpoint's bf16), or with `bf16` the checkpoint's own
-/// bits, as `Loader::linear` packs them under each `GemmOperands`.
-fn pack_linear(
-    rt: &Arc<GpuRuntime>,
-    st: &SafeTensors,
-    parts: &[(String, usize)],
-    inf: usize,
-    bf16: bool,
-) -> Result<Tensor, String> {
-    let total: usize = parts.iter().map(|p| p.1).sum();
-    if bf16 {
-        let t = rt.alloc_tensor_bf16_hot(&[inf, total])?;
-        let mut dst = t.buffer.try_contents_u16()?;
-        let mut col0 = 0;
-        for (name, out) in parts {
-            let (shape, w) = st.read_bf16_bits(&format!("{PREFIX}{name}"))?;
-            if shape != [*out as u64, inf as u64] {
-                return Err(format!("{name}: shape {shape:?}, expected [{out}, {inf}]"));
-            }
-            for o in 0..*out {
-                for i in 0..inf {
-                    dst[i * total + col0 + o] = w[o * inf + i];
-                }
-            }
-            col0 += out;
-        }
-        drop(dst);
-        return Ok(t);
-    }
-    let t = rt.alloc_tensor_f32_hot(&[inf, total])?;
-    let mut dst = t.buffer.try_contents_f32()?;
-    let mut col0 = 0;
-    for (name, out) in parts {
-        let (shape, w) = st.read_f32_widened(&format!("{PREFIX}{name}"))?;
-        if shape != [*out as u64, inf as u64] {
-            return Err(format!("{name}: shape {shape:?}, expected [{out}, {inf}]"));
-        }
-        for o in 0..*out {
-            for i in 0..inf {
-                dst[i * total + col0 + o] = w[o * inf + i];
-            }
-        }
-        col0 += out;
-    }
-    drop(dst);
-    Ok(t)
-}
-
 impl Weights {
     fn load(rt: &Arc<GpuRuntime>, st: &SafeTensors, cfg: &EmbedGemma2Config, bf16: bool) -> Result<Self, String> {
         let (h, ple, inter, vocab) = (
@@ -297,11 +246,12 @@ impl Weights {
             t.buffer.try_contents_f32()?.copy_from_slice(&data);
             t
         };
-        let ple_norm = norm_buf(rt, st, "ple.per_layer_projection_norm.weight", ple)?;
-        let final_norm = norm_buf(rt, st, "norm.weight", h)?;
+        let ple_norm = norm_buf(rt, st, PREFIX, "ple.per_layer_projection_norm.weight", ple)?;
+        let final_norm = norm_buf(rt, st, PREFIX, "norm.weight", h)?;
         let projection = pack_linear(
             rt,
             st,
+            PREFIX,
             &[("embedding_projection.weight".to_string(), cfg.embedding_dim as usize)],
             h,
             bf16,
@@ -316,13 +266,14 @@ impl Weights {
             }
             layers.push(LayerW {
                 spec,
-                input_norm: norm_buf(rt, st, &p("input_layernorm.weight"), h)?,
-                post_attn_norm: norm_buf(rt, st, &p("post_attention_layernorm.weight"), h)?,
-                pre_ffn_norm: norm_buf(rt, st, &p("pre_feedforward_layernorm.weight"), h)?,
-                post_ffn_norm: norm_buf(rt, st, &p("post_feedforward_layernorm.weight"), h)?,
+                input_norm: norm_buf(rt, st, PREFIX, &p("input_layernorm.weight"), h)?,
+                post_attn_norm: norm_buf(rt, st, PREFIX, &p("post_attention_layernorm.weight"), h)?,
+                pre_ffn_norm: norm_buf(rt, st, PREFIX, &p("pre_feedforward_layernorm.weight"), h)?,
+                post_ffn_norm: norm_buf(rt, st, PREFIX, &p("post_feedforward_layernorm.weight"), h)?,
                 w_qkv: pack_linear(
                     rt,
                     st,
+                    PREFIX,
                     &[
                         (p("self_attn.q_proj.weight"), q * d),
                         (p("self_attn.k_proj.weight"), kv * d),
@@ -331,20 +282,35 @@ impl Weights {
                     h,
                     bf16,
                 )?,
-                w_o: pack_linear(rt, st, &[(p("self_attn.o_proj.weight"), h)], q * d, bf16)?,
-                q_norm: norm_buf(rt, st, &p("self_attn.q_norm.weight"), d)?,
-                k_norm: norm_buf(rt, st, &p("self_attn.k_norm.weight"), d)?,
+                w_o: pack_linear(rt, st, PREFIX, &[(p("self_attn.o_proj.weight"), h)], q * d, bf16)?,
+                q_norm: norm_buf(rt, st, PREFIX, &p("self_attn.q_norm.weight"), d)?,
+                k_norm: norm_buf(rt, st, PREFIX, &p("self_attn.k_norm.weight"), d)?,
                 gate_up: pack_linear(
                     rt,
                     st,
+                    PREFIX,
                     &[(p("mlp.gate_proj.weight"), inter), (p("mlp.up_proj.weight"), inter)],
                     h,
                     bf16,
                 )?,
-                down: pack_linear(rt, st, &[(p("mlp.down_proj.weight"), h)], inter, bf16)?,
-                ple_gate: pack_linear(rt, st, &[(p("ple_block.per_layer_input_gate.weight"), ple)], h, bf16)?,
-                ple_out: pack_linear(rt, st, &[(p("ple_block.per_layer_projection.weight"), h)], ple, bf16)?,
-                post_ple_norm: norm_buf(rt, st, &p("ple_block.post_per_layer_input_norm.weight"), h)?,
+                down: pack_linear(rt, st, PREFIX, &[(p("mlp.down_proj.weight"), h)], inter, bf16)?,
+                ple_gate: pack_linear(
+                    rt,
+                    st,
+                    PREFIX,
+                    &[(p("ple_block.per_layer_input_gate.weight"), ple)],
+                    h,
+                    bf16,
+                )?,
+                ple_out: pack_linear(
+                    rt,
+                    st,
+                    PREFIX,
+                    &[(p("ple_block.per_layer_projection.weight"), h)],
+                    ple,
+                    bf16,
+                )?,
+                post_ple_norm: norm_buf(rt, st, PREFIX, &p("ple_block.post_per_layer_input_norm.weight"), h)?,
                 layer_scalar: scalar[0],
             });
         }
@@ -691,10 +657,6 @@ fn cx_copy<'a>(cx: &Cx<'a>) -> Cx<'a> {
         seq: cx.seq,
         ledger: None,
     }
-}
-
-fn view(t: &Tensor, rows: u32, cols: u32) -> Result<Tensor, String> {
-    t.try_view(&[rows as usize, cols as usize], 0)
 }
 
 /// Queue one forward over the classes in `mask`; does not wait. With
@@ -1076,20 +1038,6 @@ fn forward(cx: &Cx<'_>, mask: u32) -> Result<(), String> {
 // Work estimates per class and forward (for achieved GB/s and TFLOP/s)
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Copy, Default)]
-struct Cost {
-    flops: f64,
-    /// A lower bound on bytes moved: each operand read or written once.
-    bytes: f64,
-}
-
-fn gemm_cost(m: usize, k: usize, n: usize, count: usize) -> Cost {
-    Cost {
-        flops: 2.0 * m as f64 * k as f64 * n as f64 * count as f64,
-        bytes: 4.0 * (k * n + m * k + m * n) as f64 * count as f64,
-    }
-}
-
 /// Query-key pairs one sequence of `seq` tokens visits per head: all of them
 /// (`window == 0`), or `|i - j| <= window`.
 fn pairs(seq: usize, window: usize) -> f64 {
@@ -1133,8 +1081,8 @@ fn class_costs(cfg: &EmbedGemma2Config, nb: usize, seq: usize, run: usize, mode:
             dst.flops += x.flops;
             dst.bytes += x.bytes;
         };
-        add(&mut c[ci_qkv as usize], gemm_cost(rows, h, (q + 2 * kv) * d, 1));
-        add(&mut c[ci_o as usize], gemm_cost(rows, q * d, h, 1));
+        add(&mut c[ci_qkv as usize], gemm_cost(rows, h, (q + 2 * kv) * d, 1, 4.0));
+        add(&mut c[ci_o as usize], gemm_cost(rows, q * d, h, 1, 4.0));
         add(
             &mut c[C::QkNormRope as usize],
             Cost {
@@ -1158,12 +1106,12 @@ fn class_costs(cfg: &EmbedGemma2Config, nb: usize, seq: usize, run: usize, mode:
         flops: 0.0,
         bytes: l as f64 * el(add_rows * rows * h),
     };
-    c[C::GateUp as usize] = gemm_cost(rows, h, 2 * inter, l);
+    c[C::GateUp as usize] = gemm_cost(rows, h, 2 * inter, l, 4.0);
     c[C::GeluMlp as usize] = Cost {
         flops: 0.0,
         bytes: l as f64 * el(rows * 3 * inter),
     };
-    c[C::Down as usize] = gemm_cost(rows, inter, h, l);
+    c[C::Down as usize] = gemm_cost(rows, inter, h, l, 4.0);
     // The feed-forward add stays 3 rows (at bf16 fused it also writes the rounded
     // copy, half a row more).
     c[C::NormResidFfn as usize] = Cost {
@@ -1187,12 +1135,12 @@ fn class_costs(cfg: &EmbedGemma2Config, nb: usize, seq: usize, run: usize, mode:
         flops: 0.0,
         bytes: el(if mode.fused { 2 } else { 4 } * rows * l * pd),
     };
-    c[C::PleGate as usize] = gemm_cost(rows, h, pd, l);
+    c[C::PleGate as usize] = gemm_cost(rows, h, pd, l, 4.0);
     c[C::PleGelu as usize] = Cost {
         flops: 0.0,
         bytes: l as f64 * el(rows * 3 * pd),
     };
-    c[C::PleOut as usize] = gemm_cost(rows, pd, h, l);
+    c[C::PleOut as usize] = gemm_cost(rows, pd, h, l, 4.0);
     c[C::NormResidPle as usize] = c[C::NormResidAttn as usize];
     // The final norm (2 rows) is the tail's only when unfused.
     c[C::Tail as usize] = Cost {
@@ -1253,130 +1201,9 @@ fn snapshot() -> Result<PathBuf, String> {
         .map_err(|_| "EMBEDGEMMA2_SNAPSHOT must name the snapshot directory".to_string())
 }
 
-fn jnum(x: f64) -> String {
-    if x.is_finite() {
-        format!("{x:.6}")
-    } else {
-        "null".to_string()
-    }
-}
-
-fn jarr(v: &[f64]) -> String {
-    format!("[{}]", v.iter().map(|&x| jnum(x)).collect::<Vec<_>>().join(","))
-}
-
-fn jbools(v: &[bool]) -> String {
-    format!("[{}]", v.iter().map(|b| b.to_string()).collect::<Vec<_>>().join(","))
-}
-
-fn jstr(s: &str) -> String {
-    format!("{s:?}")
-}
-
-fn min_of(v: &[f64]) -> f64 {
-    v.iter().copied().fold(f64::INFINITY, f64::min)
-}
-
-fn median_of(v: &[f64]) -> f64 {
-    let mut s = v.to_vec();
-    s.sort_by(f64::total_cmp);
-    s[s.len() / 2]
-}
-
-fn write_json(path: &str, body: &str) -> Result<(), String> {
-    common::atomic_write(std::path::Path::new(path), body.as_bytes())
-}
-
 // ---------------------------------------------------------------------------
 // Mode: stages
 // ---------------------------------------------------------------------------
-
-struct Variant {
-    name: String,
-    /// Class index for `only:`/`skip:` variants.
-    class: Option<usize>,
-    kind: &'static str,
-    mask: u32,
-    /// The samples the statistics use: those taken with no other tessl GPU
-    /// process running (every kept sample when none was clean).
-    samples_ms: Vec<f64>,
-    enc_ms: Vec<f64>,
-    /// Every kept sample, with whether another tessl GPU process was seen
-    /// before or after it (see [`others_running`]).
-    raw_ms: Vec<f64>,
-    raw_enc_ms: Vec<f64>,
-    contended: Vec<bool>,
-    /// Samples thrown away and retaken because another process appeared.
-    resampled: usize,
-    dispatches: usize,
-}
-
-/// Milliseconds this process has spent waiting for a quiet machine.
-static WAITED_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// Wait for [`others_running`] to be empty, for at most `PROFILE_WAIT_S`
-/// seconds (default 1800) in total over the whole run; false if it was not
-/// empty when the budget ran out.
-fn wait_quiet() -> bool {
-    use std::sync::atomic::Ordering::Relaxed;
-    let budget_ms = 1000
-        * std::env::var("PROFILE_WAIT_S")
-            .ok()
-            .and_then(|v| v.parse::<u64>().ok())
-            .unwrap_or(1800);
-    while !others_running().is_empty() {
-        if WAITED_MS.load(Relaxed) >= budget_ms {
-            return false;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(1000));
-        WAITED_MS.fetch_add(1000, Relaxed);
-    }
-    true
-}
-
-/// `run` once the machine is quiet, retaken (up to 3 times) when another tessl
-/// GPU process appears during it: (result, contended, retakes).
-fn gated<T>(mut run: impl FnMut() -> Result<T, String>) -> Result<(T, bool, usize), String> {
-    let mut retakes = 0;
-    loop {
-        let quiet = wait_quiet();
-        let r = run()?;
-        let seen_after = !others_running().is_empty();
-        if !seen_after && quiet {
-            return Ok((r, false, retakes));
-        }
-        if retakes >= 3 || !quiet {
-            return Ok((r, true, retakes));
-        }
-        retakes += 1;
-    }
-}
-
-/// The samples of `v` taken while the machine was quiet, or all of them when
-/// none was.
-fn clean_or_all(v: &[f64], contended: &[bool]) -> Vec<f64> {
-    let clean: Vec<f64> = v.iter().zip(contended).filter(|(_, &c)| !c).map(|(&x, _)| x).collect();
-    if clean.is_empty() {
-        v.to_vec()
-    } else {
-        clean
-    }
-}
-
-/// `reps` forwards queued, one wait: (total ms per forward, encode ms per forward).
-fn timed_reps(rt: &Arc<GpuRuntime>, cx: &Cx<'_>, mask: u32, reps: usize) -> Result<(f64, f64), String> {
-    let t0 = Instant::now();
-    for _ in 0..reps {
-        forward(cx, mask)?;
-    }
-    let enc = t0.elapsed();
-    rt.synchronize()?;
-    let tot = t0.elapsed();
-    Ok((
-        tot.as_secs_f64() * 1e3 / reps as f64,
-        enc.as_secs_f64() * 1e3 / reps as f64,
-    ))
-}
 
 fn mode_stages() -> Result<(), String> {
     let snap = snapshot()?;
@@ -1421,7 +1248,7 @@ fn mode_stages() -> Result<(), String> {
 
         // Validation: the replica reproduces the library's embeddings.
         let lib = model.encode(&batch, None, false)?;
-        timed_reps(&rt, &cx, ALL, 1)?;
+        timed_reps(&rt, 1, || forward(&cx, ALL))?;
         let dim = cfg.embedding_dim as usize;
         let mine: Vec<f32> = io.out.buffer.try_contents_f32()?[..b * dim].to_vec();
         let bit_equal = mine
@@ -1440,245 +1267,110 @@ fn mode_stages() -> Result<(), String> {
             ));
         }
 
-        // Dispatches per class and per forward.
-        let mut variants: Vec<Variant> = Vec::new();
-        let mut mk = |name: String, class: Option<usize>, kind: &'static str, mask: u32| -> Result<(), String> {
-            rt.synchronize()?;
-            rt.take_dispatch_count();
-            forward(&cx, mask)?;
-            rt.synchronize()?;
-            let dispatches = rt.take_dispatch_count();
-            variants.push(Variant {
-                name,
-                class,
-                kind,
-                mask,
-                samples_ms: Vec::new(),
-                enc_ms: Vec::new(),
-                raw_ms: Vec::new(),
-                raw_enc_ms: Vec::new(),
-                contended: Vec::new(),
-                resampled: 0,
-                dispatches,
-            });
-            Ok(())
-        };
-        mk("full".into(), None, "full", ALL)?;
-        mk("none".into(), None, "none", 0)?;
-        mk(
-            "full, fresh unzeroed activations per call (as encode)".into(),
-            None,
-            "fresh_unzeroed",
-            ALL,
+        let extra_variants = [
+            ExtraVariant {
+                name: "full, fresh unzeroed activations per call (as encode)",
+                kind: "fresh_unzeroed",
+                mask: ALL,
+            },
+            ExtraVariant {
+                name: "full, fresh zeroed activations per call",
+                kind: "fresh_zeroed",
+                mask: ALL,
+            },
+        ];
+        let profile = run_stage_profile(
+            &rt,
+            &StageProfileConfig {
+                class_names: &NAMES,
+                with_skip,
+                rounds,
+                probe_target_ms: 80.0,
+                max_reps: 16,
+                extra_variants: &extra_variants,
+            },
+            |dispatch_full, reps, probe| {
+                eprintln!(
+                    "{name}: {dispatch_full} dispatches per forward, {reps} forward(s) per wait, probe {probe:.2} ms"
+                );
+            },
+            |mask| forward(&cx, mask),
+            |kind| {
+                // One forward on a new activation set, as `encode` makes.
+                let t0 = Instant::now();
+                let a2 = ActsR::new(
+                    &rt,
+                    &cfg,
+                    b,
+                    rows,
+                    tessl::embedgemma2::PLE_RUN_BYTES,
+                    kind == "fresh_zeroed",
+                    mode.bf16(),
+                )?;
+                let cx2 = Cx { a: &a2, ..cx_copy(&cx) };
+                forward(&cx2, ALL)?;
+                let enc = t0.elapsed();
+                rt.synchronize()?;
+                let tot = t0.elapsed();
+                drop(cx2);
+                drop(a2);
+                Ok((tot.as_secs_f64() * 1e3, enc.as_secs_f64() * 1e3))
+            },
+            || {
+                model.encode(&batch, None, false)?;
+                Ok(())
+            },
         )?;
-        mk(
-            "full, fresh zeroed activations per call".into(),
-            None,
-            "fresh_zeroed",
-            ALL,
-        )?;
-        for (c, nm) in NAMES.iter().enumerate() {
-            mk(format!("only:{nm}"), Some(c), "only", 1 << c)?;
-            if with_skip {
-                mk(format!("skip:{nm}"), Some(c), "skip", ALL & !(1 << c))?;
-            }
-        }
-        let dispatch_full = variants[0].dispatches;
-
-        // Forwards queued per wait: enough that the wait is a small part of a
-        // sample, few enough that the constant arena never forces a host wait.
-        let probe = {
-            timed_reps(&rt, &cx, ALL, 1)?;
-            timed_reps(&rt, &cx, ALL, 1)?.0
-        };
-        let reps = ((80.0 / probe).ceil() as usize)
-            .clamp(1, 16)
-            .min((8000 / dispatch_full.max(1)).max(1));
-        eprintln!("{name}: {dispatch_full} dispatches per forward, {reps} forward(s) per wait, probe {probe:.2} ms");
-
-        let n_var = variants.len() + 1; // + encode
-        for v in &variants {
-            timed_reps(&rt, &cx, v.mask, reps.min(2))?; // warm-up
-        }
-        model.encode(&batch, None, false)?;
-        let mut encode_raw = Vec::with_capacity(rounds);
-        let mut encode_contended = Vec::with_capacity(rounds);
-        for round in 0..rounds {
-            for i in round_order(round, n_var) {
-                if i == variants.len() {
-                    let (ms, contended, _) = gated(|| {
-                        let t0 = Instant::now();
-                        model.encode(&batch, None, false)?;
-                        Ok(t0.elapsed().as_secs_f64() * 1e3)
-                    })?;
-                    encode_raw.push(ms);
-                    encode_contended.push(contended);
-                } else {
-                    let (mask, kind) = (variants[i].mask, variants[i].kind);
-                    let ((tot, enc), contended, retakes) = gated(|| match kind {
-                        "fresh_unzeroed" | "fresh_zeroed" => {
-                            // One forward on a new activation set, as `encode` makes.
-                            let t0 = Instant::now();
-                            let a2 = ActsR::new(
-                                &rt,
-                                &cfg,
-                                b,
-                                rows,
-                                tessl::embedgemma2::PLE_RUN_BYTES,
-                                kind == "fresh_zeroed",
-                                mode.bf16(),
-                            )?;
-                            let cx2 = Cx { a: &a2, ..cx_copy(&cx) };
-                            forward(&cx2, ALL)?;
-                            let enc = t0.elapsed();
-                            rt.synchronize()?;
-                            let tot = t0.elapsed();
-                            drop(cx2);
-                            drop(a2);
-                            Ok((tot.as_secs_f64() * 1e3, enc.as_secs_f64() * 1e3))
-                        }
-                        _ => timed_reps(&rt, &cx, mask, reps),
-                    })?;
-                    let v = &mut variants[i];
-                    v.raw_ms.push(tot);
-                    v.raw_enc_ms.push(enc);
-                    v.contended.push(contended);
-                    v.resampled += retakes;
-                }
-            }
-        }
-        for v in &mut variants {
-            v.samples_ms = clean_or_all(&v.raw_ms, &v.contended);
-            v.enc_ms = clean_or_all(&v.raw_enc_ms, &v.contended);
-        }
-        let encode_samples = clean_or_all(&encode_raw, &encode_contended);
-        let n_contended: usize = variants
-            .iter()
-            .map(|v| v.contended.iter().filter(|&&c| c).count())
-            .sum();
-        let n_samples: usize = variants.iter().map(|v| v.contended.len()).sum();
-        let n_resampled: usize = variants.iter().map(|v| v.resampled).sum();
-        let util1 = gpu_utilization();
 
         // ---- report ----
-        let full = min_of(&variants[0].samples_ms);
-        let none = min_of(&variants[1].samples_ms);
-        let enc_min = min_of(&encode_samples);
-        println!("== workload {name} ({rows} rows, replica {}, {dispatch_full} dispatches/forward, {reps} forwards per wait, {rounds} rounds)", mode.label());
-        println!(
-            "   full replica {full:.3} ms (min) / {:.3} (median); encode() {enc_min:.3} ms (min); empty wait {none:.3} ms; host encode time of full {:.3} ms",
-            median_of(&variants[0].samples_ms),
-            min_of(&variants[0].enc_ms)
-        );
-        for v in variants.iter().filter(|v| v.kind.starts_with("fresh")) {
-            println!("   {}: {:.3} ms (min)", v.name, min_of(&v.samples_ms));
-        }
-        println!(
-            "   {:<34} {:>5} {:>9} {:>6} {:>10} {:>6} {:>9} {:>8} {:>8}",
-            "class", "disp", "only ms", "%full", "full-skip", "%full", "us/disp", "GB/s", "TFLOP/s"
-        );
-        let mut order: Vec<usize> = (0..N_CLASSES).collect();
-        let only_ms = |c: usize| {
-            min_of(
-                &variants
-                    .iter()
-                    .find(|v| v.kind == "only" && v.class == Some(c))
-                    .unwrap()
-                    .samples_ms,
-            )
-        };
-        let skip_ms = |c: usize| {
-            variants
-                .iter()
-                .find(|v| v.kind == "skip" && v.class == Some(c))
-                .map(|v| min_of(&v.samples_ms))
-        };
-        order.sort_by(|&x, &y| only_ms(y).total_cmp(&only_ms(x)));
-        let (mut sum_only, mut sum_marg) = (0.0, 0.0);
-        for &c in &order {
-            let o = only_ms(c);
-            let v = variants
-                .iter()
-                .find(|v| v.kind == "only" && v.class == Some(c))
-                .unwrap();
-            sum_only += o;
-            let marg = skip_ms(c).map(|s| full - s);
-            sum_marg += marg.unwrap_or(0.0);
-            let work = costs[c];
-            let gbs = if o > 0.0 { work.bytes / (o * 1e-3) / 1e9 } else { 0.0 };
-            let tf = if work.flops > 0.0 {
-                work.flops / (o * 1e-3) / 1e12
-            } else {
-                0.0
-            };
-            println!(
-                "   {:<34} {:>5} {:>9.3} {:>5.1}% {:>10} {:>6} {:>9.2} {:>8.0} {:>8}",
-                NAMES[c],
-                v.dispatches,
-                o,
-                100.0 * o / full,
-                marg.map_or("-".to_string(), |m| format!("{m:.3}")),
-                marg.map_or("-".to_string(), |m| format!("{:.1}%", 100.0 * m / full)),
-                1e3 * o / v.dispatches.max(1) as f64,
-                gbs,
-                if tf > 0.0 { format!("{tf:.2}") } else { "-".into() }
-            );
-        }
-        let marg_note = if variants.iter().any(|v| v.kind == "skip") {
+        let mut header_lines = vec![
             format!(
-                "sum(full-skip) {sum_marg:.3} ms = {:.1}% of full",
-                100.0 * sum_marg / full
-            )
-        } else {
-            "no skip variants (PROFILE_SKIP=0)".to_string()
-        };
-        println!(
-            "   sum(only) {sum_only:.3} ms = {:.1}% of full; {marg_note}; gpu util {util0}% -> {util1}%",
-            100.0 * sum_only / full
-        );
-        println!(
-            "   samples: {n_samples} kept, {n_contended} with another tessl GPU process seen (statistics use the clean ones), {n_resampled} retaken"
+                "== workload {name} ({rows} rows, replica {}, {} dispatches/forward, {} forwards per wait, {rounds} rounds)",
+                mode.label(),
+                profile.dispatch_full,
+                profile.reps
+            ),
+            format!(
+                "   full replica {:.3} ms (min) / {:.3} (median); encode() {:.3} ms (min); empty wait {:.3} ms; host encode time of full {:.3} ms",
+                profile.full_min(),
+                profile.full_median(),
+                profile.encode_min(),
+                profile.none_min(),
+                profile.full_enc_min()
+            ),
+        ];
+        for v in profile.variants.iter().filter(|v| v.kind.starts_with("fresh")) {
+            header_lines.push(format!("   {}: {:.3} ms (min)", v.name, min_of(&v.samples_ms)));
+        }
+        print_report(
+            &profile,
+            &NAMES,
+            &costs,
+            &ReportConfig {
+                header_lines: &header_lines,
+                class_width: 34,
+                filter_zero_dispatch: false,
+                util_start: &util0,
+            },
         );
 
         // ---- json ----
-        let var_json: Vec<String> = variants
-            .iter()
-            .map(|v| {
-                format!(
-                    "{{\"name\":{},\"kind\":{},\"class\":{},\"mask\":{},\"dispatches\":{},\"ms_per_forward\":{},\"host_encode_ms_per_forward\":{},\"ms_min\":{},\"raw_ms_per_forward\":{},\"contended\":{},\"resampled\":{}}}",
-                    jstr(&v.name),
-                    jstr(v.kind),
-                    v.class.map_or("null".to_string(), |c| c.to_string()),
-                    v.mask,
-                    v.dispatches,
-                    jarr(&v.samples_ms),
-                    jarr(&v.enc_ms),
-                    jnum(min_of(&v.samples_ms)),
-                    jarr(&v.raw_ms),
-                    jbools(&v.contended),
-                    v.resampled
-                )
-            })
-            .collect();
-        let cost_json: Vec<String> = (0..N_CLASSES)
-            .map(|c| {
-                format!(
-                    "{{\"class\":{},\"flops\":{:.0},\"bytes_min\":{:.0}}}",
-                    jstr(NAMES[c]),
-                    costs[c].flops,
-                    costs[c].bytes
-                )
-            })
-            .collect();
+        let var_json = var_json(&profile.variants, "per_forward");
+        let cost_json = cost_json(&NAMES, &costs);
         json_wl.push(format!(
-            "{{\"workload\":{},\"rows\":{rows},\"batch\":{b},\"seq\":{t},\"reps_per_wait\":{reps},\"rounds\":{rounds},\"dispatches_full\":{dispatch_full},\"ple_run_layers\":{run},\"replica_vs_encode\":{{\"values\":{},\"bit_equal\":{bit_equal},\"max_abs_diff\":{max_abs:e}}},\"encode_ms\":{},\"encode_raw_ms\":{},\"encode_contended\":{},\"samples_contended\":{n_contended},\"samples_total\":{n_samples},\"samples_resampled\":{n_resampled},\"gpu_util_start_pct\":{},\"gpu_util_end_pct\":{},\"costs\":[{}],\"variants\":[{}]}}",
+            "{{\"workload\":{},\"rows\":{rows},\"batch\":{b},\"seq\":{t},\"reps_per_wait\":{},\"rounds\":{rounds},\"dispatches_full\":{},\"ple_run_layers\":{run},\"replica_vs_encode\":{{\"values\":{},\"bit_equal\":{bit_equal},\"max_abs_diff\":{max_abs:e}}},\"encode_ms\":{},\"encode_raw_ms\":{},\"encode_contended\":{},\"samples_contended\":{},\"samples_total\":{},\"samples_resampled\":{},\"gpu_util_start_pct\":{},\"gpu_util_end_pct\":{},\"costs\":[{}],\"variants\":[{}]}}",
             jstr(&name),
+            profile.reps,
+            profile.dispatch_full,
             mine.len(),
-            jarr(&encode_samples),
-            jarr(&encode_raw),
-            jbools(&encode_contended),
+            jarr(&profile.encode_samples),
+            jarr(&profile.encode_raw),
+            jbools(&profile.encode_contended),
+            profile.n_contended,
+            profile.n_samples,
+            profile.n_resampled,
             jstr(&util0),
-            jstr(&util1),
+            jstr(&profile.util_end),
             cost_json.join(","),
             var_json.join(",")
         ));
@@ -1689,7 +1381,7 @@ fn mode_stages() -> Result<(), String> {
         NAMES.iter().map(|n| jstr(n)).collect::<Vec<_>>().join(","),
         json_wl.join(",")
     );
-    write_json(&out_path, &body)?;
+    common::atomic_write(std::path::Path::new(&out_path), body.as_bytes())?;
     eprintln!("wrote {out_path}");
     Ok(())
 }
@@ -1888,7 +1580,7 @@ fn mode_gemm() -> Result<(), String> {
         jstr(&util),
         json.join(",")
     );
-    write_json(&out_path, &body)?;
+    common::atomic_write(std::path::Path::new(&out_path), body.as_bytes())?;
     eprintln!("wrote {out_path}");
     Ok(())
 }
@@ -2036,10 +1728,8 @@ fn mode_memory_sweep() -> Result<(), String> {
             results.push(format!("{{\"label\":{},\"result\":{line}}}", jstr(label)));
         }
     }
-    write_json(
-        &out_path,
-        &format!("{{\"mode\":\"memory-sweep\",\"runs\":[{}]}}", results.join(",")),
-    )?;
+    let body = format!("{{\"mode\":\"memory-sweep\",\"runs\":[{}]}}", results.join(","));
+    common::atomic_write(std::path::Path::new(&out_path), body.as_bytes())?;
     Ok(())
 }
 
@@ -2089,10 +1779,8 @@ fn mode_memory_table() -> Result<(), String> {
             }
         }
     }
-    write_json(
-        &out_path,
-        &format!("{{\"mode\":\"memory-table\",\"runs\":[{}]}}", results.join(",")),
-    )?;
+    let body = format!("{{\"mode\":\"memory-table\",\"runs\":[{}]}}", results.join(","));
+    common::atomic_write(std::path::Path::new(&out_path), body.as_bytes())?;
     Ok(())
 }
 
@@ -2149,14 +1837,12 @@ fn mode_ledger() -> Result<(), String> {
         (rt.current_allocated_bytes() as f64 - before as f64) / MIB
     );
     if let Ok(path) = std::env::var("PROFILE_JSON") {
-        write_json(
-            &path,
-            &format!(
-                "{{\"mode\":\"ledger\",\"workload\":{},\"stages\":[{}]}}",
-                jstr(&wl),
-                json.join(",")
-            ),
-        )?;
+        let body = format!(
+            "{{\"mode\":\"ledger\",\"workload\":{},\"stages\":[{}]}}",
+            jstr(&wl),
+            json.join(",")
+        );
+        common::atomic_write(std::path::Path::new(&path), body.as_bytes())?;
     }
     Ok(())
 }
@@ -2213,10 +1899,8 @@ fn mode_layout() -> Result<(), String> {
         ));
     }
     if let Ok(path) = std::env::var("PROFILE_JSON") {
-        write_json(
-            &path,
-            &format!("{{\"mode\":\"layout\",\"workloads\":[{}]}}", json.join(",")),
-        )?;
+        let body = format!("{{\"mode\":\"layout\",\"workloads\":[{}]}}", json.join(","));
+        common::atomic_write(std::path::Path::new(&path), body.as_bytes())?;
     }
     Ok(())
 }
@@ -2294,10 +1978,8 @@ fn mode_alloc() -> Result<(), String> {
         ));
     }
     if let Ok(path) = std::env::var("PROFILE_JSON") {
-        write_json(
-            &path,
-            &format!("{{\"mode\":\"alloc\",\"workloads\":[{}]}}", json.join(",")),
-        )?;
+        let body = format!("{{\"mode\":\"alloc\",\"workloads\":[{}]}}", json.join(","));
+        common::atomic_write(std::path::Path::new(&path), body.as_bytes())?;
     }
     Ok(())
 }
@@ -2370,10 +2052,8 @@ fn mode_ple() -> Result<(), String> {
         ));
     }
     if let Ok(path) = std::env::var("PROFILE_JSON") {
-        write_json(
-            &path,
-            &format!("{{\"mode\":\"ple\",\"workloads\":[{}]}}", json.join(",")),
-        )?;
+        let body = format!("{{\"mode\":\"ple\",\"workloads\":[{}]}}", json.join(","));
+        common::atomic_write(std::path::Path::new(&path), body.as_bytes())?;
     }
     Ok(())
 }

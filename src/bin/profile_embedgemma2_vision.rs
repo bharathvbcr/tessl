@@ -46,6 +46,8 @@
 //! library code.
 
 mod common;
+#[path = "common/embedgemma2_profile.rs"]
+mod embedgemma2_profile;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -64,8 +66,10 @@ use tessl::safetensors::SafeTensors;
 use tessl::tensor::{f32_to_bf16_bits_gpu, DType, GpuBuffer, Tensor};
 use tessl::GpuRuntime;
 
-use common::{
-    clean_or_all, env_usize, gated, gpu_utilization, jarr, jbools, jnum, jstr, median_of, min_of, round_order,
+use common::{env_usize, gpu_utilization, jarr, jbools, jnum, jstr};
+use embedgemma2_profile::{
+    cost_json, gemm_cost, norm_buf, pack_linear, print_report, run_stage_profile, timed_reps, var_json, view, Cost,
+    ReportConfig, StageProfileConfig,
 };
 
 const BACKEND: GemmBackend = GemmBackend::TensorOps;
@@ -147,63 +151,6 @@ struct Weights {
     ones: GpuBuffer,
 }
 
-fn norm_buf(rt: &Arc<GpuRuntime>, st: &SafeTensors, name: &str, dim: usize) -> Result<GpuBuffer, String> {
-    let (shape, data) = st.read_f32_widened(&format!("{TOWER}{name}"))?;
-    if shape != [dim as u64] {
-        return Err(format!("{name}: shape {shape:?}, expected [{dim}]"));
-    }
-    let b = rt.alloc_buffer_hot(dim.max(1) * 4)?;
-    b.try_write_f32(&data)?;
-    Ok(b)
-}
-
-/// `nn.Linear` weights `[out_i, in]` packed side by side into `[in, sum(out_i)]`,
-/// widened to f32, or kept as the checkpoint stores them (bf16) with `bf16`.
-fn pack_linear(
-    rt: &Arc<GpuRuntime>,
-    st: &SafeTensors,
-    prefix: &str,
-    parts: &[(String, usize)],
-    inf: usize,
-    bf16: bool,
-) -> Result<Tensor, String> {
-    let total: usize = parts.iter().map(|p| p.1).sum();
-    let t = if bf16 {
-        rt.alloc_tensor_bf16_hot(&[inf, total])?
-    } else {
-        rt.alloc_tensor_f32_hot(&[inf, total])?
-    };
-    let mut col0 = 0;
-    for (name, out) in parts {
-        let full = format!("{prefix}{name}");
-        if bf16 {
-            let (shape, w) = st.read_bf16_bits(&full)?;
-            if shape != [*out as u64, inf as u64] {
-                return Err(format!("{name}: shape {shape:?}, expected [{out}, {inf}]"));
-            }
-            let mut dst = t.buffer.try_contents_u16()?;
-            for o in 0..*out {
-                for i in 0..inf {
-                    dst[i * total + col0 + o] = w[o * inf + i];
-                }
-            }
-        } else {
-            let (shape, w) = st.read_f32_widened(&full)?;
-            if shape != [*out as u64, inf as u64] {
-                return Err(format!("{name}: shape {shape:?}, expected [{out}, {inf}]"));
-            }
-            let mut dst = t.buffer.try_contents_f32()?;
-            for o in 0..*out {
-                for i in 0..inf {
-                    dst[i * total + col0 + o] = w[o * inf + i];
-                }
-            }
-        }
-        col0 += out;
-    }
-    Ok(t)
-}
-
 impl Weights {
     fn load(rt: &Arc<GpuRuntime>, st: &SafeTensors, cfg: &VisionConfig, bf16: bool) -> Result<Self, String> {
         let (h, inter, pd, text_h) = (
@@ -231,10 +178,10 @@ impl Weights {
                 pack_linear(rt, st, TOWER, &parts, inf, bf16)
             };
             layers.push(LayerW {
-                input_norm: norm_buf(rt, st, &p("input_layernorm.weight"), h)?,
-                post_attn_norm: norm_buf(rt, st, &p("post_attention_layernorm.weight"), h)?,
-                pre_ffn_norm: norm_buf(rt, st, &p("pre_feedforward_layernorm.weight"), h)?,
-                post_ffn_norm: norm_buf(rt, st, &p("post_feedforward_layernorm.weight"), h)?,
+                input_norm: norm_buf(rt, st, TOWER, &p("input_layernorm.weight"), h)?,
+                post_attn_norm: norm_buf(rt, st, TOWER, &p("post_attention_layernorm.weight"), h)?,
+                pre_ffn_norm: norm_buf(rt, st, TOWER, &p("pre_feedforward_layernorm.weight"), h)?,
+                post_ffn_norm: norm_buf(rt, st, TOWER, &p("post_feedforward_layernorm.weight"), h)?,
                 w_qkv: lin(
                     &[
                         ("self_attn.q_proj.linear.weight", qw),
@@ -244,8 +191,8 @@ impl Weights {
                     h,
                 )?,
                 w_o: lin(&[("self_attn.o_proj.linear.weight", h)], qw)?,
-                q_norm: norm_buf(rt, st, &p("self_attn.q_norm.weight"), d)?,
-                k_norm: norm_buf(rt, st, &p("self_attn.k_norm.weight"), d)?,
+                q_norm: norm_buf(rt, st, TOWER, &p("self_attn.q_norm.weight"), d)?,
+                k_norm: norm_buf(rt, st, TOWER, &p("self_attn.k_norm.weight"), d)?,
                 gate_up: lin(
                     &[
                         ("mlp.gate_proj.linear.weight", inter),
@@ -465,10 +412,6 @@ impl Acts {
     }
 }
 
-fn view(t: &Tensor, rows: u32, cols: u32) -> Result<Tensor, String> {
-    t.try_view(&[rows as usize, cols as usize], 0)
-}
-
 struct Cx<'a> {
     rt: &'a Arc<GpuRuntime>,
     cfg: &'a VisionConfig,
@@ -676,21 +619,6 @@ fn call(cx: &Cx<'_>, mask: u32) -> Result<(), String> {
 // Costs
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Copy, Default)]
-struct Cost {
-    flops: f64,
-    /// A lower bound on bytes moved: each operand read or written once.
-    bytes: f64,
-}
-
-/// `eb`: bytes an operand element takes (4, or 2 under bf16); the output is f32.
-fn gemm_cost(m: usize, k: usize, n: usize, count: usize, eb: f64) -> Cost {
-    Cost {
-        flops: 2.0 * m as f64 * k as f64 * n as f64 * count as f64,
-        bytes: (eb * (k * n + m * k) as f64 + 4.0 * (m * n) as f64) * count as f64,
-    }
-}
-
 fn class_costs(cfg: &VisionConfig, ios: &[Io], eb: f64) -> [Cost; N_CLASSES] {
     let (h, inter, pd) = (cfg.hidden as usize, cfg.intermediate as usize, cfg.patch_dim() as usize);
     let (l, qw, d, heads) = (
@@ -789,35 +717,6 @@ fn class_costs(cfg: &VisionConfig, ios: &[Io], eb: f64) -> [Cost; N_CLASSES] {
 // The measurement
 // ---------------------------------------------------------------------------
 
-struct Variant {
-    name: String,
-    class: Option<usize>,
-    kind: &'static str,
-    mask: u32,
-    samples_ms: Vec<f64>,
-    enc_ms: Vec<f64>,
-    raw_ms: Vec<f64>,
-    raw_enc_ms: Vec<f64>,
-    contended: Vec<bool>,
-    resampled: usize,
-    dispatches: usize,
-}
-
-/// `reps` calls queued, one wait: (total ms per call, host encode ms per call).
-fn timed_reps(rt: &Arc<GpuRuntime>, cx: &Cx<'_>, mask: u32, reps: usize) -> Result<(f64, f64), String> {
-    let t0 = Instant::now();
-    for _ in 0..reps {
-        call(cx, mask)?;
-    }
-    let enc = t0.elapsed();
-    rt.synchronize()?;
-    let tot = t0.elapsed();
-    Ok((
-        tot.as_secs_f64() * 1e3 / reps as f64,
-        enc.as_secs_f64() * 1e3 / reps as f64,
-    ))
-}
-
 fn main() -> Result<(), String> {
     let snap = PathBuf::from(
         std::env::var("EMBEDGEMMA2_SNAPSHOT").map_err(|_| "EMBEDGEMMA2_SNAPSHOT must name the snapshot directory")?,
@@ -913,7 +812,7 @@ fn main() -> Result<(), String> {
 
         // Validation: the replica reproduces the library's soft tokens.
         let lib = model.encode_images(&imgs, false)?;
-        timed_reps(&rt, &cx, ALL, 1)?;
+        timed_reps(&rt, 1, || call(&cx, ALL))?;
         let text_h = cfg.text_hidden as usize;
         let (mut values, mut bit_equal) = (0usize, 0usize);
         for io in &ios {
@@ -936,220 +835,79 @@ fn main() -> Result<(), String> {
             return Err(format!("{name}: the replica forward disagrees with encode_images"));
         }
 
-        let mut variants: Vec<Variant> = Vec::new();
-        let mut mk = |name: String, class: Option<usize>, kind: &'static str, mask: u32| -> Result<(), String> {
-            rt.synchronize()?;
-            rt.take_dispatch_count();
-            call(&cx, mask)?;
-            rt.synchronize()?;
-            let dispatches = rt.take_dispatch_count();
-            variants.push(Variant {
-                name,
-                class,
-                kind,
-                mask,
-                samples_ms: Vec::new(),
-                enc_ms: Vec::new(),
-                raw_ms: Vec::new(),
-                raw_enc_ms: Vec::new(),
-                contended: Vec::new(),
-                resampled: 0,
-                dispatches,
-            });
-            Ok(())
-        };
-        mk("full".into(), None, "full", ALL)?;
-        mk("none".into(), None, "none", 0)?;
-        for (c, nm) in NAMES.iter().enumerate() {
-            mk(format!("only:{nm}"), Some(c), "only", 1 << c)?;
-            if with_skip {
-                mk(format!("skip:{nm}"), Some(c), "skip", ALL & !(1 << c))?;
-            }
-        }
-        let dispatch_full = variants[0].dispatches;
-
-        let probe = {
-            timed_reps(&rt, &cx, ALL, 1)?;
-            timed_reps(&rt, &cx, ALL, 1)?.0
-        };
-        let reps = ((200.0 / probe).ceil() as usize)
-            .clamp(1, 8)
-            .min((8000 / dispatch_full.max(1)).max(1));
-        eprintln!(
-            "{name}: {} forward(s), {dispatch_full} dispatches per call, {reps} call(s) per wait, probe {probe:.2} ms",
-            ios.len()
-        );
-
-        let n_var = variants.len() + 1; // + encode_images
-        for v in &variants {
-            timed_reps(&rt, &cx, v.mask, reps.min(2))?;
-        }
-        model.encode_images(&imgs, false)?;
-        let mut encode_raw = Vec::with_capacity(rounds);
-        let mut encode_contended = Vec::with_capacity(rounds);
-        for round in 0..rounds {
-            for i in round_order(round, n_var) {
-                if i == variants.len() {
-                    let (ms, contended, _) = gated(|| {
-                        let t0 = Instant::now();
-                        model.encode_images(&imgs, false)?;
-                        Ok(t0.elapsed().as_secs_f64() * 1e3)
-                    })?;
-                    encode_raw.push(ms);
-                    encode_contended.push(contended);
-                } else {
-                    let mask = variants[i].mask;
-                    let ((tot, enc), contended, retakes) = gated(|| timed_reps(&rt, &cx, mask, reps))?;
-                    let v = &mut variants[i];
-                    v.raw_ms.push(tot);
-                    v.raw_enc_ms.push(enc);
-                    v.contended.push(contended);
-                    v.resampled += retakes;
-                }
-            }
-        }
-        for v in &mut variants {
-            v.samples_ms = clean_or_all(&v.raw_ms, &v.contended);
-            v.enc_ms = clean_or_all(&v.raw_enc_ms, &v.contended);
-        }
-        let encode_samples = clean_or_all(&encode_raw, &encode_contended);
-        let n_contended: usize = variants
-            .iter()
-            .map(|v| v.contended.iter().filter(|&&c| c).count())
-            .sum();
-        let n_samples: usize = variants.iter().map(|v| v.contended.len()).sum();
-        let n_resampled: usize = variants.iter().map(|v| v.resampled).sum();
-        let util1 = gpu_utilization();
+        let profile = run_stage_profile(
+            &rt,
+            &StageProfileConfig {
+                class_names: &NAMES,
+                with_skip,
+                rounds,
+                probe_target_ms: 200.0,
+                max_reps: 8,
+                extra_variants: &[],
+            },
+            |dispatch_full, reps, probe| {
+                eprintln!(
+                    "{name}: {} forward(s), {dispatch_full} dispatches per call, {reps} call(s) per wait, probe {probe:.2} ms",
+                    ios.len()
+                );
+            },
+            |mask| call(&cx, mask),
+            |_| unreachable!(),
+            || {
+                model.encode_images(&imgs, false)?;
+                Ok(())
+            },
+        )?;
 
         // ---- report ----
-        let full = min_of(&variants[0].samples_ms);
-        let none = min_of(&variants[1].samples_ms);
-        let enc_min = min_of(&encode_samples);
-        println!(
-            "== workload {name}, operands {} ({} forward(s), {total_rows} padded rows, {dispatch_full} dispatches/call, {reps} calls per wait, {rounds} rounds)",
-            if bf16 { "bf16" } else { "f32" },
-            ios.len()
-        );
-        println!(
-            "   full replica {full:.3} ms (min) / {:.3} (median); encode_images() {enc_min:.3} ms (min); empty wait {none:.3} ms; host encode time of full {:.3} ms; host io build (pixels, upload, plans) {host_io_ms:.3} ms",
-            median_of(&variants[0].samples_ms),
-            min_of(&variants[0].enc_ms)
-        );
-        println!(
-            "   {:<38} {:>5} {:>9} {:>6} {:>10} {:>6} {:>9} {:>8} {:>8}",
-            "class", "disp", "only ms", "%full", "full-skip", "%full", "us/disp", "GB/s", "TFLOP/s"
-        );
-        let dispatches_of = |c: usize| {
-            variants
-                .iter()
-                .find(|v| v.kind == "only" && v.class == Some(c))
-                .map_or(0, |v| v.dispatches)
-        };
-        // A class that dispatches nothing in this mode (the bf16 cast under f32) is not a row.
-        let mut order: Vec<usize> = (0..N_CLASSES).filter(|&c| dispatches_of(c) > 0).collect();
-        let only_ms = |c: usize| {
-            min_of(
-                &variants
-                    .iter()
-                    .find(|v| v.kind == "only" && v.class == Some(c))
-                    .unwrap()
-                    .samples_ms,
-            )
-        };
-        let skip_ms = |c: usize| {
-            variants
-                .iter()
-                .find(|v| v.kind == "skip" && v.class == Some(c))
-                .map(|v| min_of(&v.samples_ms))
-        };
-        order.sort_by(|&x, &y| only_ms(y).total_cmp(&only_ms(x)));
-        let (mut sum_only, mut sum_marg) = (0.0, 0.0);
-        for &c in &order {
-            let o = only_ms(c);
-            let v = variants
-                .iter()
-                .find(|v| v.kind == "only" && v.class == Some(c))
-                .unwrap();
-            sum_only += o;
-            let marg = skip_ms(c).map(|s| full - s);
-            sum_marg += marg.unwrap_or(0.0);
-            let work = costs[c];
-            let gbs = if o > 0.0 { work.bytes / (o * 1e-3) / 1e9 } else { 0.0 };
-            let tf = if work.flops > 0.0 {
-                work.flops / (o * 1e-3) / 1e12
-            } else {
-                0.0
-            };
-            println!(
-                "   {:<38} {:>5} {:>9.3} {:>5.1}% {:>10} {:>6} {:>9.2} {:>8.0} {:>8}",
-                NAMES[c],
-                v.dispatches,
-                o,
-                100.0 * o / full,
-                marg.map_or("-".to_string(), |m| format!("{m:.3}")),
-                marg.map_or("-".to_string(), |m| format!("{:.1}%", 100.0 * m / full)),
-                1e3 * o / v.dispatches.max(1) as f64,
-                gbs,
-                if tf > 0.0 { format!("{tf:.2}") } else { "-".into() }
-            );
-        }
-        let marg_note = if variants.iter().any(|v| v.kind == "skip") {
+        let header_lines = [
             format!(
-                "sum(full-skip) {sum_marg:.3} ms = {:.1}% of full",
-                100.0 * sum_marg / full
-            )
-        } else {
-            "no skip variants (PROFILE_SKIP=0)".to_string()
-        };
-        println!(
-            "   sum(only) {sum_only:.3} ms = {:.1}% of full; {marg_note}; gpu util {util0}% -> {util1}%",
-            100.0 * sum_only / full
-        );
-        println!(
-            "   samples: {n_samples} kept, {n_contended} with another tessl GPU process seen (statistics use the clean ones), {n_resampled} retaken"
+                "== workload {name}, operands {} ({} forward(s), {total_rows} padded rows, {} dispatches/call, {} calls per wait, {rounds} rounds)",
+                if bf16 { "bf16" } else { "f32" },
+                ios.len(),
+                profile.dispatch_full,
+                profile.reps
+            ),
+            format!(
+                "   full replica {:.3} ms (min) / {:.3} (median); encode_images() {:.3} ms (min); empty wait {:.3} ms; host encode time of full {:.3} ms; host io build (pixels, upload, plans) {host_io_ms:.3} ms",
+                profile.full_min(),
+                profile.full_median(),
+                profile.encode_min(),
+                profile.none_min(),
+                profile.full_enc_min()
+            ),
+        ];
+        print_report(
+            &profile,
+            &NAMES,
+            &costs,
+            &ReportConfig {
+                header_lines: &header_lines,
+                class_width: 38,
+                filter_zero_dispatch: true,
+                util_start: &util0,
+            },
         );
 
         // ---- json ----
-        let var_json: Vec<String> = variants
-            .iter()
-            .map(|v| {
-                format!(
-                    "{{\"name\":{},\"kind\":{},\"class\":{},\"mask\":{},\"dispatches\":{},\"ms_per_call\":{},\"host_encode_ms_per_call\":{},\"ms_min\":{},\"raw_ms_per_call\":{},\"contended\":{},\"resampled\":{}}}",
-                    jstr(&v.name),
-                    jstr(v.kind),
-                    v.class.map_or("null".to_string(), |c| c.to_string()),
-                    v.mask,
-                    v.dispatches,
-                    jarr(&v.samples_ms),
-                    jarr(&v.enc_ms),
-                    jnum(min_of(&v.samples_ms)),
-                    jarr(&v.raw_ms),
-                    jbools(&v.contended),
-                    v.resampled
-                )
-            })
-            .collect();
-        let cost_json: Vec<String> = (0..N_CLASSES)
-            .map(|c| {
-                format!(
-                    "{{\"class\":{},\"flops\":{:.0},\"bytes_min\":{:.0}}}",
-                    jstr(NAMES[c]),
-                    costs[c].flops,
-                    costs[c].bytes
-                )
-            })
-            .collect();
+        let var_json = var_json(&profile.variants, "per_call");
+        let cost_json = cost_json(&NAMES, &costs);
         json_wl.push(format!(
-            "{{\"workload\":{},\"operands\":{},\"images\":{n},\"forwards\":{},\"padded_rows\":{total_rows},\"reps_per_wait\":{reps},\"rounds\":{rounds},\"dispatches_full\":{dispatch_full},\"host_io_ms\":{},\"replica_vs_encode_images\":{{\"values\":{values},\"bit_equal\":{bit_equal}}},\"encode_images_ms\":{},\"encode_images_raw_ms\":{},\"encode_images_contended\":{},\"samples_contended\":{n_contended},\"samples_total\":{n_samples},\"samples_resampled\":{n_resampled},\"gpu_util_start_pct\":{},\"gpu_util_end_pct\":{},\"costs\":[{}],\"variants\":[{}]}}",
+            "{{\"workload\":{},\"operands\":{},\"images\":{n},\"forwards\":{},\"padded_rows\":{total_rows},\"reps_per_wait\":{},\"rounds\":{rounds},\"dispatches_full\":{},\"host_io_ms\":{},\"replica_vs_encode_images\":{{\"values\":{values},\"bit_equal\":{bit_equal}}},\"encode_images_ms\":{},\"encode_images_raw_ms\":{},\"encode_images_contended\":{},\"samples_contended\":{},\"samples_total\":{},\"samples_resampled\":{},\"gpu_util_start_pct\":{},\"gpu_util_end_pct\":{},\"costs\":[{}],\"variants\":[{}]}}",
             jstr(&name),
             jstr(if bf16 { "bf16" } else { "f32" }),
             ios.len(),
+            profile.reps,
+            profile.dispatch_full,
             jnum(host_io_ms),
-            jarr(&encode_samples),
-            jarr(&encode_raw),
-            jbools(&encode_contended),
+            jarr(&profile.encode_samples),
+            jarr(&profile.encode_raw),
+            jbools(&profile.encode_contended),
+            profile.n_contended,
+            profile.n_samples,
+            profile.n_resampled,
             jstr(&util0),
-            jstr(&util1),
+            jstr(&profile.util_end),
             cost_json.join(","),
             var_json.join(",")
         ));

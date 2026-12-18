@@ -112,6 +112,22 @@ jobs:
         run: ./scripts/check_gusset_parity.sh
 
   # ---------------------------------------------------------------------------
+  # Device-free benchmark documentation provenance gate: runs on ubuntu-latest
+  # with Python 3 stdlib only (no Metal hardware or sibling ojas checkout).
+  # ---------------------------------------------------------------------------
+  bench-provenance:
+    name: Benchmark docs provenance
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Run provenance checker unit tests
+        run: python3 -m unittest bench/test_bench_provenance.py -v
+      - name: Verify benchmark claims provenance
+        run: python3 scripts/check_bench_provenance.py
+
+  # ---------------------------------------------------------------------------
   # Fast Linux checks for the ojas adapter crates and ojas-test-support:
   # runs ojas-test-support clippy + tests and verifies that ojas-metal and
   # ojas-cluster-metal compile cleanly as non-macOS stubs without waiting for

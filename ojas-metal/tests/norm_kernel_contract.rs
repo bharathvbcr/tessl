@@ -542,7 +542,7 @@ mod common;
 #[cfg(target_os = "macos")]
 mod runtime {
     use super::common::{cpu, deferred, down, host, metal, ok, rand, same_tensor, up, values};
-    use ojas_core::{bf16_to_f32, f32_to_bf16, BackendCore, BackendModule, OjasError};
+    use ojas_core::{bf16_to_f32, f32_to_bf16, BackendCore, BackendFloat, BackendModule, OjasError};
 
     const EPS: f32 = 1e-5;
     const ATOL: f32 = 2e-5;

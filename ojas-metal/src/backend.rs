@@ -6002,6 +6002,7 @@ mod tests {
                 g: &g,
                 beta: &beta,
                 initial_state: None,
+                cu_seqlens: None,
             };
             let dims = GdnTrainDims {
                 batch: b as u32,
@@ -6062,6 +6063,7 @@ mod tests {
             g: &g,
             beta: &beta,
             initial_state: Some(&s0),
+            cu_seqlens: None,
         };
         let f = m.chunked_gdn_forward(x).expect("gdn forward");
         let gr = m
@@ -6184,6 +6186,7 @@ mod tests {
                 g: &g,
                 beta: &g,
                 initial_state: None,
+                cu_seqlens: None,
             });
             assert!(matches!(r, Err(OjasError::CapacityExceeded { .. })), "{r:?}");
             tune(&m, None, None, (0, 0));
@@ -6465,6 +6468,7 @@ mod tests {
             radius: None,
             bias: None,
             key_lens: false,
+            cu_seqlens: false,
         }
     }
 

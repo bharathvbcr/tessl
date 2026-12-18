@@ -1,6 +1,7 @@
 //! Dedicated `"ojas-cluster-metal"` worker bridge over `tessl::emeans` and `OjasBudgetLedger`.
 
 #[cfg(all(target_os = "macos", feature = "metal"))]
+#[allow(dead_code)]
 mod imp {
     use std::cell::Cell;
     use std::collections::HashMap;
@@ -17,11 +18,32 @@ mod imp {
     use tessl::pool_ledger::OjasBudgetLedger;
     use tessl::GpuRuntime;
 
-    use crate::cpu::{charge_elems, charged_vec, resolve_init_centroids, should_check_revive, MatrixData, MatrixView};
-    use crate::{
+    use ojas_cluster::cpu::{resolve_init_centroids, should_check_revive, MatrixData, MatrixView};
+    use ojas_cluster::{
         epoch_permutation, prescaled_unit_normalize_f32, resolve_recipe, sample_subset_sorted, scheduled_alpha,
         EmeansConfig, EmeansFit, EpochStat, MetalPrecision, ResolvedRecipe, UNASSIGNED_LABEL,
     };
+
+    fn charge_elems<T>(len: usize, budget: &Budget, what: &str) -> Result<Reservation, OjasError> {
+        let bytes = len
+            .checked_mul(std::mem::size_of::<T>())
+            .ok_or_else(|| out_of_range(format!("{what}: byte size overflows usize")))?;
+        budget.try_reserve(bytes as u64)
+    }
+
+    fn charged_vec<T: Clone>(
+        len: usize,
+        fill: T,
+        budget: &Budget,
+        what: &str,
+    ) -> Result<(Vec<T>, Reservation), OjasError> {
+        let charge = charge_elems::<T>(len, budget, what)?;
+        let mut v = Vec::new();
+        v.try_reserve_exact(len)
+            .map_err(|e| out_of_range(format!("{what}: cannot allocate {len} elements: {e}")))?;
+        v.resize(len, fill);
+        Ok((v, charge))
+    }
 
     /// Upper bound (`64 MiB`) on cached free-list buffers parked inside the Metal pool.
     const MAX_POOL_CACHE_BYTES: u64 = 64 << 20;
@@ -1419,4 +1441,5 @@ mod imp {
     }
 }
 
+#[allow(unused_imports)]
 pub(crate) use imp::{MetalEngineHandle, MetalSessionHandle};

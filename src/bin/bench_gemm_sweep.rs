@@ -11,13 +11,20 @@
 //! environment rejection happens before the GPU is touched, so the contract is
 //! checkable on a machine with no device (`tests/bench_gemm_sweep_cli.rs`).
 //!
+//! `--paired-peaks [--out PATH]`: runs repeated interleaved rounds (`BENCH_ROUNDS`,
+//! default 6, minimum 4) with inline `f64` parity on every round, enforces the
+//! 10% baseline self-spread guard (`common::SELF_SPREAD_LIMIT`, exiting 3 on
+//! noise-floor violations), stamps `git_sha`, `torch_version`, `mlx_version`,
+//! `macos_version`, and `device_name`, and keeps `tf32-relaxed` peaks strictly
+//! separate from precision-matched `bf16` and exact `f32` peaks.
+//!
 //! `--dump-metallib PATH` writes the metallib bytes this binary embeds and exits
 //! without touching the GPU. The `kernel_coverage` bin reads the kernel census
 //! from that file, so it audits the library the benchmarks actually run.
 
 mod common;
 
-use common::{env_usize, fill, fill_dist, median, Dist};
+use common::{env_usize, fill, fill_dist, median, self_spread, Dist, SELF_SPREAD_LIMIT};
 use std::path::Path;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
@@ -598,19 +605,151 @@ fn backend_suffix_from_env() -> Result<String, String> {
     }
 }
 
+/// One aggregated `(shape, lane)` observation from `--paired-peaks`.
+#[derive(Clone, Debug)]
+struct PairedPeakRow {
+    shape: String,
+    backend: String,
+    m: usize,
+    n: usize,
+    k: usize,
+    median_ms: f64,
+    gflops: f64,
+    self_spread: f64,
+    parity_higham: f64,
+}
+
+/// Summarize one `(shape, lane)` across `rounds` per-round median timings (ms),
+/// enforcing the 10% baseline self-spread guard (`SELF_SPREAD_LIMIT`).
+fn evaluate_paired_peak_row(
+    shape: &str,
+    backend: &str,
+    (m, n, k): (usize, usize, usize),
+    round_medians_ms: &[f64],
+    worst_parity_higham: f64,
+) -> Result<(PairedPeakRow, bool), String> {
+    if round_medians_ms.is_empty() {
+        return Err(format!("{shape}/{backend}: no rounds recorded"));
+    }
+    let med = median(round_medians_ms.to_vec())?;
+    if !med.is_finite() || med <= 0.0 {
+        return Err(format!("{shape}/{backend}: non-positive median {med} ms across rounds"));
+    }
+    let spread = self_spread(round_medians_ms);
+    let stable = spread.is_finite() && spread <= SELF_SPREAD_LIMIT;
+    let flop = 2.0 * m as f64 * n as f64 * k as f64;
+    let gflops = flop / (med * 1e6);
+    Ok((
+        PairedPeakRow {
+            shape: shape.to_string(),
+            backend: backend.to_string(),
+            m,
+            n,
+            k,
+            median_ms: med,
+            gflops,
+            self_spread: spread,
+            parity_higham: worst_parity_higham,
+        },
+        stable,
+    ))
+}
+
+fn best_peak_for_backend<'a>(rows: &'a [PairedPeakRow], backend: &str) -> Option<&'a PairedPeakRow> {
+    rows.iter()
+        .filter(|r| r.backend == backend)
+        .max_by(|a, b| a.gflops.total_cmp(&b.gflops))
+}
+
+fn format_peak_entry(row: &PairedPeakRow) -> String {
+    format!(
+        r#"{{"backend":{},"shape":{},"m":{},"n":{},"k":{},"median_ms":{:.6},"gflops":{:.3},"self_spread":{:.6},"parity_checked":true,"parity_higham":{:.6}}}"#,
+        json_quote(&row.backend),
+        json_quote(&row.shape),
+        row.m,
+        row.n,
+        row.k,
+        row.median_ms,
+        row.gflops,
+        row.self_spread,
+        row.parity_higham,
+    )
+}
+
+/// Format the provenance-stamped `--paired-peaks` JSON artifact, keeping
+/// `tf32-relaxed` strictly separate from precision-matched `bf16` and exact `f32`.
+fn format_paired_peaks_json(
+    meta: &SweepMetadata,
+    rounds: usize,
+    iters: usize,
+    warmup: usize,
+    rows: &[PairedPeakRow],
+) -> String {
+    let mut matched = Vec::new();
+    for lane in ["tensorops-bf16", "tensorops-f32"] {
+        if let Some(best) = best_peak_for_backend(rows, lane) {
+            matched.push(format_peak_entry(best));
+        }
+    }
+    let mut trading = Vec::new();
+    if let Some(best) = best_peak_for_backend(rows, "tensorops-tf32") {
+        trading.push(format_peak_entry(best));
+    }
+    let row_json: Vec<String> = rows.iter().map(format_peak_entry).collect();
+    format!(
+        "{{\n  \"git_sha\": {},\n  \"torch_version\": {},\n  \"mlx_version\": {},\n  \"macos_version\": {},\n  \"device_name\": {},\n  \"rounds\": {rounds},\n  \"iters\": {iters},\n  \"warmup\": {warmup},\n  \"max_self_spread\": {:.2},\n  \"parity_checked\": true,\n  \"precision_matched_peaks\": [{}],\n  \"accuracy_trading_peaks\": [{}],\n  \"rows\": [{}]\n}}\n",
+        json_quote(&meta.git_sha),
+        json_quote(&meta.torch_version),
+        json_quote(&meta.mlx_version),
+        json_quote(&meta.macos_version),
+        json_quote(&meta.device_name),
+        SELF_SPREAD_LIMIT,
+        matched.join(", "),
+        trading.join(", "),
+        row_json.join(", "),
+    )
+}
+
 /// What the timing sweep needs, resolved before the GPU exists: a malformed
 /// count must not cost a device init, and must not silently run the default.
 struct SweepPlan {
     warmup: usize,
     iters: usize,
+    rounds: usize,
+    paired_peaks: bool,
+    out_path: Option<String>,
     shapes: Vec<Shape>,
     backend_suffix: String,
 }
 
 impl SweepPlan {
-    fn from_env() -> Result<Self, String> {
+    fn from_args_and_env(args: &[String]) -> Result<Self, String> {
+        let mut paired_peaks = false;
+        let mut out_path = None;
+        let mut i = 1;
+        while i < args.len() {
+            match args[i].as_str() {
+                "--paired-peaks" => {
+                    paired_peaks = true;
+                    i += 1;
+                }
+                "--out" => {
+                    let p = args.get(i + 1).ok_or("--out requires a PATH")?;
+                    out_path = Some(p.clone());
+                    i += 2;
+                }
+                other => {
+                    return Err(format!("bench_gemm_sweep: unknown argument {other:?}"));
+                }
+            }
+        }
         let warmup = env_usize("BENCH_WARMUP", 10, 0)?;
         let iters = env_usize("BENCH_ITERS", 50, 1)?;
+        let rounds = if paired_peaks {
+            env_usize("BENCH_ROUNDS", 6, 4)?
+        } else {
+            1
+        };
         let shapes = match shapes_from_env()? {
             Some(v) => v,
             None => SHAPES.iter().map(|&(m, n, k, l)| (m, n, k, l.to_string())).collect(),
@@ -619,10 +758,110 @@ impl SweepPlan {
         Ok(SweepPlan {
             warmup,
             iters,
+            rounds,
+            paired_peaks,
+            out_path,
             shapes,
             backend_suffix,
         })
     }
+}
+
+fn run_paired_peaks(
+    rt: &Arc<GpuRuntime>,
+    backends: &[(&str, GemmBackend)],
+    plan: &SweepPlan,
+    meta: &SweepMetadata,
+) -> Result<(), String> {
+    eprintln!(
+        "paired-peaks: device={} macos={} git={} rounds={} iters={} warmup={} max_self_spread={:.0}%",
+        meta.device_name,
+        meta.macos_version,
+        meta.git_sha,
+        plan.rounds,
+        plan.iters,
+        plan.warmup,
+        SELF_SPREAD_LIMIT * 100.0,
+    );
+
+    let mut all_rows: Vec<PairedPeakRow> = Vec::new();
+    let mut unstable: Vec<String> = Vec::new();
+
+    for (m, n, k, label) in plan.shapes.iter().map(|(m, n, k, l)| (*m, *n, *k, l.as_str())) {
+        let a = rt.alloc_tensor_f32(&[m, k])?;
+        let b = rt.alloc_tensor_f32(&[k, n])?;
+        let c = rt.alloc_tensor_f32(&[m, n])?;
+        let a_host = fill(m * k, 1);
+        let b_host = fill(k * n, 2);
+        a.buffer.write_f32(&a_host);
+        b.buffer.write_f32(&b_host);
+        let (ref_c, ref_mag) = reference_gemm_f64(&a_host, &b_host, m, k, n);
+        let poison = vec![f32::NAN; m * n];
+        let lanes = build_lanes(rt, &a, &b, (m, n, k), backends)?;
+
+        let mut per_lane_rounds: Vec<Vec<f64>> = vec![Vec::with_capacity(plan.rounds); lanes.len()];
+        let mut per_lane_worst_parity: Vec<f64> = vec![0.0; lanes.len()];
+
+        for round in 0..plan.rounds {
+            let order: Vec<usize> = if round % 2 == 0 {
+                (0..lanes.len()).collect()
+            } else {
+                (0..lanes.len()).rev().collect()
+            };
+            for idx in order {
+                let (bname, backend, la, lb) = &lanes[idx];
+                rt.set_relaxed_precision(relaxed_for(bname));
+                c.buffer.write_f32(&poison);
+                let samples = time_backend(rt, la, lb, &c, *backend, plan.warmup, plan.iters)?;
+                let out = c.buffer.read_f32()[..m * n].to_vec();
+                let parity_higham = match verify_inline_parity(label, bname, &out, m, n, k, &ref_c, &ref_mag) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        rt.set_relaxed_precision(false);
+                        return Err(e);
+                    }
+                };
+                let med = median(samples)?;
+                per_lane_rounds[idx].push(med);
+                if parity_higham > per_lane_worst_parity[idx] {
+                    per_lane_worst_parity[idx] = parity_higham;
+                }
+            }
+        }
+        rt.set_relaxed_precision(false);
+
+        for (idx, (bname, _, _, _)) in lanes.iter().enumerate() {
+            let reported_backend = format!("{bname}{}", plan.backend_suffix);
+            let (row, stable) = evaluate_paired_peak_row(
+                label,
+                &reported_backend,
+                (m, n, k),
+                &per_lane_rounds[idx],
+                per_lane_worst_parity[idx],
+            )?;
+            let status = if stable { "ok" } else { "EXCEEDS 10%" };
+            eprintln!(
+                "{label:<12} {reported_backend:<16} M={m} N={n} K={k}  {:8.3} ms  {:8.1} GFLOP/s  spread={:5.1}%  parity={:.3}x  [{status}]",
+                row.median_ms,
+                row.gflops,
+                row.self_spread * 100.0,
+                row.parity_higham,
+            );
+            if !stable {
+                unstable.push(format!("{label}/{reported_backend}"));
+            }
+            all_rows.push(row);
+        }
+    }
+
+    common::exit_if_unstable("bench_gemm_sweep --paired-peaks", &unstable);
+
+    let json = format_paired_peaks_json(meta, plan.rounds, plan.iters, plan.warmup, &all_rows);
+    if let Some(ref path) = plan.out_path {
+        common::atomic_write(Path::new(path), json.as_bytes())?;
+    }
+    print!("{json}");
+    Ok(())
 }
 
 fn run() -> Result<(), String> {
@@ -643,7 +882,7 @@ fn run() -> Result<(), String> {
         None => None,
     };
     let sweep = if dump.is_none() {
-        Some(SweepPlan::from_env()?)
+        Some(SweepPlan::from_args_and_env(&args)?)
     } else {
         None
     };
@@ -659,13 +898,18 @@ fn run() -> Result<(), String> {
     if let Some(plan) = dump {
         return dump_parity(&rt, &plan, &backends);
     }
+    let plan = sweep.ok_or("internal: no sweep plan")?;
+    let meta = collect_metadata(rt.device_name());
+    if plan.paired_peaks {
+        return run_paired_peaks(&rt, &backends, &plan, &meta);
+    }
     let SweepPlan {
         warmup,
         iters,
         shapes,
         backend_suffix,
-    } = sweep.ok_or("internal: no sweep plan")?;
-    let meta = collect_metadata(rt.device_name());
+        ..
+    } = plan;
 
     let mut rows: Vec<String> = Vec::new();
     for (m, n, k, label) in shapes.iter().map(|(m, n, k, l)| (*m, *n, *k, l.as_str())) {
@@ -784,5 +1028,62 @@ mod tests {
         assert_eq!(json_quote(&meta.device_name), "\"Apple \\\"M5\\\" Pro\"");
         let fallback = collect_metadata("   ".to_string());
         assert_eq!(fallback.device_name, "unknown");
+    }
+
+    #[test]
+    fn paired_peaks_enforces_spread_guard_and_separates_tf32() {
+        let (bf16_ok, stable) = evaluate_paired_peak_row(
+            "square_4096",
+            "tensorops-bf16",
+            (4096, 4096, 4096),
+            &[5.0, 5.1, 5.2, 5.05],
+            0.25,
+        )
+        .unwrap();
+        assert!(stable);
+        let (f32_ok, stable_f32) = evaluate_paired_peak_row(
+            "square_2048",
+            "tensorops-f32",
+            (2048, 2048, 2048),
+            &[2.6, 2.65, 2.7, 2.62],
+            0.10,
+        )
+        .unwrap();
+        assert!(stable_f32);
+        let (tf32_ok, stable_tf32) = evaluate_paired_peak_row(
+            "mlp_up",
+            "tensorops-tf32",
+            (8192, 3072, 768),
+            &[0.60, 0.61, 0.62, 0.60],
+            0.30,
+        )
+        .unwrap();
+        assert!(stable_tf32);
+
+        // Spread > 10% is flagged unstable.
+        let (_, noisy_stable) = evaluate_paired_peak_row(
+            "square_512",
+            "tensorops-bf16",
+            (512, 512, 512),
+            &[1.0, 1.20, 1.02, 1.01],
+            0.20,
+        )
+        .unwrap();
+        assert!(!noisy_stable);
+
+        let meta = collect_metadata("Apple M5 Pro".to_string());
+        let json = format_paired_peaks_json(&meta, 6, 30, 10, &[bf16_ok, f32_ok, tf32_ok]);
+        assert!(json.contains("\"git_sha\""));
+        assert!(json.contains("\"macos_version\""));
+        assert!(json.contains("\"device_name\": \"Apple M5 Pro\""));
+        let matched_idx = json.find("\"precision_matched_peaks\"").unwrap();
+        let trading_idx = json.find("\"accuracy_trading_peaks\"").unwrap();
+        let rows_idx = json.find("\"rows\"").unwrap();
+        let matched_slice = &json[matched_idx..trading_idx];
+        let trading_slice = &json[trading_idx..rows_idx];
+        assert!(matched_slice.contains("tensorops-bf16"));
+        assert!(matched_slice.contains("tensorops-f32"));
+        assert!(!matched_slice.contains("tensorops-tf32"));
+        assert!(trading_slice.contains("tensorops-tf32"));
     }
 }

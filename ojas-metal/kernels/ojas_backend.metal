@@ -4133,6 +4133,84 @@ kernel void ojas_div_fwd(
     if (!isfinite(r)) ojas_flag(st, ST_OUT);
 }
 
+struct OjasF32Split {
+    float m;
+    int e;
+};
+
+// Exact IEEE-754 mantissa-exponent split for finite non-zero float: x = m * 2^e, |m| in [1, 2).
+inline OjasF32Split ojas_split_f32(float x)
+{
+    float v = x;
+    int e_adj = 0;
+    if ((as_type<uint>(v) & 0x7f800000u) == 0u) {
+        v = v * 16777216.0f;
+        e_adj = -24;
+    }
+    const uint u = as_type<uint>(v);
+    const int e = int((u >> 23u) & 0xffu) - 127 + e_adj;
+    const float m = as_type<float>((u & 0x807fffffu) | 0x3f800000u);
+    return OjasF32Split{m, e};
+}
+
+// Exact IEEE-754 reconstruction m * 2^e for finite non-zero m with overflow/subnormal handling.
+inline float ojas_ldexp_f32(float m, int e)
+{
+    const OjasF32Split sm = ojas_split_f32(m);
+    const uint u = as_type<uint>(sm.m);
+    const uint sign = u & 0x80000000u;
+    const int e_tot = e + sm.e;
+    if (e_tot > 127) {
+        return as_type<float>(sign | 0x7f800000u);
+    }
+    if (e_tot >= -126) {
+        return as_type<float>((u & 0x807fffffu) | (uint(e_tot + 127) << 23u));
+    }
+    if (e_tot >= -150) {
+        const float shifted = as_type<float>((u & 0x807fffffu) | (uint(e_tot + 151) << 23u));
+        return shifted * as_type<float>(0x33800000u);
+    }
+    return as_type<float>(sign);
+}
+
+// Extended-range (-g * a) / (b * b) avoiding intermediate f32 overflow and underflow.
+inline float ojas_div_bwd_gb(float a, float b, float g)
+{
+    if (!isfinite(a) || !isfinite(b) || !isfinite(g) || b == 0.0f) return NAN;
+    if (g == 0.0f || a == 0.0f) {
+        const uint sign = (as_type<uint>(g) ^ as_type<uint>(a) ^ 0x80000000u) & 0x80000000u;
+        return as_type<float>(sign);
+    }
+    const OjasF32Split sa = ojas_split_f32(a);
+    const OjasF32Split sb = ojas_split_f32(b);
+    const OjasF32Split sg = ojas_split_f32(g);
+    const float num = (-sg.m) * sa.m;
+    const float den = sb.m * sb.m;
+    return ojas_ldexp_f32(precise::divide(num, den), sg.e + sa.e - 2 * sb.e);
+}
+
+// Extended-range a * b * c avoiding intermediate f32 overflow and underflow.
+inline float ojas_mul3_ext(float a, float b, float c)
+{
+    if (!isfinite(a) || !isfinite(b) || !isfinite(c)) return (a * b) * c;
+    if (a == 0.0f || b == 0.0f || c == 0.0f) {
+        const uint sign = (as_type<uint>(a) ^ as_type<uint>(b) ^ as_type<uint>(c)) & 0x80000000u;
+        return as_type<float>(sign);
+    }
+    const OjasF32Split sa = ojas_split_f32(a);
+    const OjasF32Split sb = ojas_split_f32(b);
+    const OjasF32Split sc = ojas_split_f32(c);
+    return ojas_ldexp_f32((sa.m * sb.m) * sc.m, sa.e + sb.e + sc.e);
+}
+
+// Overflow-safe g / (2 * y) for sqrt_backward (y <= 0 faults).
+inline float ojas_sqrt_bwd_scalar(float y, float g)
+{
+    if (!isfinite(y) || !isfinite(g) || y <= 0.0f) return NAN;
+    if (y >= 1.0f) return precise::divide(g, y) * 0.5f;
+    return precise::divide(g, 2.0f * y);
+}
+
 kernel void ojas_div_bwd(
     device const float *a [[buffer(0)]],
     device const float *b [[buffer(1)]],
@@ -4160,7 +4238,7 @@ kernel void ojas_div_bwd(
         return;
     }
     const float ra = precise::divide(gv, bv);
-    const float rb = precise::divide(-gv * av, bv * bv);
+    const float rb = ojas_div_bwd_gb(av, bv, gv);
     ga[i] = ra;
     gb[i] = rb;
     if (!isfinite(ra) || !isfinite(rb)) ojas_flag(st, ST_OUT);
@@ -4227,9 +4305,9 @@ kernel void ojas_pow_bwd(
     } else if (exponent == 1.0f) {
         r = gv;
     } else if (exponent == 2.0f) {
-        r = 2.0f * xv * gv;
+        r = ojas_mul3_ext(2.0f, xv, gv);
     } else {
-        r = gv * exponent * ojas_pow_scalar(xv, exponent - 1.0f, st);
+        r = ojas_mul3_ext(gv, exponent, ojas_pow_scalar(xv, exponent - 1.0f, st));
     }
     out[i] = r;
     if (!isfinite(r)) ojas_flag(st, ST_OUT);
@@ -4264,7 +4342,7 @@ kernel void ojas_sqrt_bwd(
     const float gv = g[i];
     if (!isfinite(yv) || !isfinite(gv)) { ojas_flag(st, ST_IN); out[i] = 0.0f; return; }
     if (yv <= 0.0f) { ojas_flag(st, ST_OUT); out[i] = 0.0f; return; }
-    const float r = precise::divide(gv, 2.0f * yv);
+    const float r = ojas_sqrt_bwd_scalar(yv, gv);
     out[i] = r;
     if (!isfinite(r)) ojas_flag(st, ST_OUT);
 }

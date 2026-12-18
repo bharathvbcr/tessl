@@ -244,6 +244,22 @@ const KERNELS: &[&str] = &[
     "ojas_silu_bwd",
     "ojas_sigmoid_fwd",
     "ojas_relu_fwd",
+    "tessl_bce_loss_fwd_partial",
+    "tessl_bce_loss_bwd",
+    "tessl_bce_with_logits_fwd_partial",
+    "tessl_bce_with_logits_bwd",
+    "tessl_bce_loss_opts_fwd_elem",
+    "tessl_bce_loss_opts_fwd_partial",
+    "tessl_bce_loss_opts_bwd",
+    "tessl_bce_with_logits_opts_fwd_elem",
+    "tessl_bce_with_logits_opts_fwd_partial",
+    "tessl_bce_with_logits_opts_bwd",
+    "tessl_bce_reduce_mean_finish",
+    "tessl_bce_reduce_masked_finish",
+    "tessl_bce_mask_count_partial",
+    "tessl_bce_mask_scale_finish",
+    "tessl_log_sigmoid_fwd",
+    "tessl_log_sigmoid_bwd",
     "ojas_tanh_fwd",
     "ojas_tanh_bwd",
     "ojas_reduce_axis",
@@ -2161,6 +2177,41 @@ impl Worker {
             Cmd::Sigmoid { x } => self.sigmoid(x, None),
             Cmd::Relu { x } => self.relu(x),
             Cmd::SigmoidBwd { x, gy } => self.sigmoid(x, Some(gy)),
+            Cmd::BceLossFwd {
+                op,
+                from_logits,
+                x,
+                target,
+            } => self.bce_loss_fwd(op, from_logits, x, target),
+            Cmd::BceLossBwd {
+                op,
+                from_logits,
+                x,
+                target,
+            } => self.bce_loss_bwd(op, from_logits, x, target),
+            Cmd::BceOptsFwd {
+                op,
+                from_logits,
+                x,
+                target,
+                pos_weight,
+                weight,
+                mask,
+                mode,
+            } => self.bce_opts_fwd(op, from_logits, x, target, pos_weight, weight, mask, mode),
+            Cmd::BceOptsBwd {
+                op,
+                from_logits,
+                x,
+                target,
+                pos_weight,
+                weight,
+                mask,
+                grad_output,
+                mode,
+            } => self.bce_opts_bwd(op, from_logits, x, target, pos_weight, weight, mask, grad_output, mode),
+            Cmd::LogSigmoid { x } => self.log_sigmoid(x, None),
+            Cmd::LogSigmoidBwd { x, gy } => self.log_sigmoid(x, Some(gy)),
             Cmd::GdnDecay {
                 a,
                 a_log,
@@ -5221,6 +5272,271 @@ impl Worker {
                 bind(b, &y, 2);
                 set_u32(b, n, 3);
                 bind_st(b, &st, 4);
+            })?,
+        }
+        Ok(self.keep(vec![y]))
+    }
+
+    fn bce_loss_fwd(&mut self, op: &'static str, from_logits: bool, x: Arg, target: Arg) -> Res<Reply> {
+        const BCE_CHUNK: usize = 4096;
+        const BCE_THREADS: usize = 256;
+        let xv = self.view(x)?;
+        let tv = self.view(target)?;
+        let n = xv.n;
+        let n_u32 = u32_of(n)?;
+        let chunks = n.div_ceil(BCE_CHUNK);
+        let chunks_u32 = u32_of(chunks)?;
+        let part = self.fresh(chunks)?;
+        let out = self.fresh(1)?;
+        let st = self.status(op)?;
+        let partial_kernel = if from_logits {
+            "tessl_bce_with_logits_fwd_partial"
+        } else {
+            "tessl_bce_loss_fwd_partial"
+        };
+        self.ktg(partial_kernel, chunks, 1, BCE_THREADS, |bd| {
+            bind(bd, &xv, 0);
+            bind(bd, &tv, 1);
+            bind(bd, &part, 2);
+            bind_st(bd, &st, 3);
+            set_u32(bd, n_u32, 4);
+        })?;
+        self.ktg("tessl_bce_reduce_mean_finish", 1, 1, BCE_THREADS, |bd| {
+            bind(bd, &part, 0);
+            bind(bd, &out, 1);
+            bind_st(bd, &st, 2);
+            set_u32(bd, chunks_u32, 3);
+            set_f32(bd, n as f32, 4);
+        })?;
+        Ok(self.keep(vec![out]))
+    }
+
+    fn bce_loss_bwd(&mut self, op: &'static str, from_logits: bool, x: Arg, target: Arg) -> Res<Reply> {
+        let xv = self.view(x)?;
+        let tv = self.view(target)?;
+        let n = xv.n;
+        let n_u32 = u32_of(n)?;
+        let inv_n = (1.0f64 / n as f64) as f32;
+        let out = self.fresh(n)?;
+        let st = self.status(op)?;
+        let kernel = if from_logits {
+            "tessl_bce_with_logits_bwd"
+        } else {
+            "tessl_bce_loss_bwd"
+        };
+        self.k1(kernel, n, |bd| {
+            bind(bd, &xv, 0);
+            bind(bd, &tv, 1);
+            bind(bd, &out, 2);
+            bind_st(bd, &st, 3);
+            set_u32(bd, n_u32, 4);
+            set_f32(bd, inv_n, 5);
+        })?;
+        Ok(self.keep(vec![out]))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn bce_opts_fwd(
+        &mut self,
+        op: &'static str,
+        from_logits: bool,
+        x: Arg,
+        target: Arg,
+        pos_weight: Option<Arg>,
+        weight: Option<Arg>,
+        mask: Option<Arg>,
+        mode: u32,
+    ) -> Res<Reply> {
+        const BCE_CHUNK: usize = 4096;
+        const BCE_THREADS: usize = 256;
+        let xv = self.view(x)?;
+        let tv = self.view(target)?;
+        let pwv = pos_weight.map(|a| self.view(a)).transpose()?;
+        let wv = weight.map(|a| self.view(a)).transpose()?;
+        let mv = mask.map(|a| self.view(a)).transpose()?;
+        let n = xv.n;
+        let n_u32 = u32_of(n)?;
+        let pw_len = pwv.as_ref().map_or(0u32, |v| v.n as u32);
+        let has_w = u32::from(wv.is_some());
+        let has_m = u32::from(mv.is_some());
+        let st = self.status(op)?;
+        if mode == 2 {
+            let kernel = if from_logits {
+                "tessl_bce_with_logits_opts_fwd_elem"
+            } else {
+                "tessl_bce_loss_opts_fwd_elem"
+            };
+            let out = self.fresh(n)?;
+            self.k1(kernel, n, |bd| {
+                bind(bd, &xv, 0);
+                bind(bd, &tv, 1);
+                bind(bd, pwv.as_ref().unwrap_or(&xv), 2);
+                bind(bd, wv.as_ref().unwrap_or(&xv), 3);
+                bind(bd, mv.as_ref().unwrap_or(&xv), 4);
+                bind(bd, &out, 5);
+                bind_st(bd, &st, 6);
+                set_u32(bd, n_u32, 7);
+                set_u32(bd, pw_len, 8);
+                set_u32(bd, has_w, 9);
+                set_u32(bd, has_m, 10);
+            })?;
+            Ok(self.keep(vec![out]))
+        } else {
+            let kernel = if from_logits {
+                "tessl_bce_with_logits_opts_fwd_partial"
+            } else {
+                "tessl_bce_loss_opts_fwd_partial"
+            };
+            let chunks = n.div_ceil(BCE_CHUNK);
+            let chunks_u32 = u32_of(chunks)?;
+            let part_s = self.fresh(chunks)?;
+            let part_c = self.fresh(chunks)?;
+            let out = self.fresh(1)?;
+            self.ktg(kernel, chunks, 1, BCE_THREADS, |bd| {
+                bind(bd, &xv, 0);
+                bind(bd, &tv, 1);
+                bind(bd, pwv.as_ref().unwrap_or(&xv), 2);
+                bind(bd, wv.as_ref().unwrap_or(&xv), 3);
+                bind(bd, mv.as_ref().unwrap_or(&xv), 4);
+                bind(bd, &part_s, 5);
+                bind(bd, &part_c, 6);
+                bind_st(bd, &st, 7);
+                set_u32(bd, n_u32, 8);
+                set_u32(bd, pw_len, 9);
+                set_u32(bd, has_w, 10);
+                set_u32(bd, has_m, 11);
+            })?;
+            self.ktg("tessl_bce_reduce_masked_finish", 1, 1, BCE_THREADS, |bd| {
+                bind(bd, &part_s, 0);
+                bind(bd, &part_c, 1);
+                bind(bd, &out, 2);
+                bind_st(bd, &st, 3);
+                set_u32(bd, chunks_u32, 4);
+                set_u32(bd, mode, 5);
+            })?;
+            Ok(self.keep(vec![out]))
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn bce_opts_bwd(
+        &mut self,
+        op: &'static str,
+        from_logits: bool,
+        x: Arg,
+        target: Arg,
+        pos_weight: Option<Arg>,
+        weight: Option<Arg>,
+        mask: Option<Arg>,
+        grad_output: Option<Arg>,
+        mode: u32,
+    ) -> Res<Reply> {
+        const BCE_CHUNK: usize = 4096;
+        const BCE_THREADS: usize = 256;
+        let xv = self.view(x)?;
+        let tv = self.view(target)?;
+        let pwv = pos_weight.map(|a| self.view(a)).transpose()?;
+        let wv = weight.map(|a| self.view(a)).transpose()?;
+        let mv = mask.map(|a| self.view(a)).transpose()?;
+        let gv = grad_output.map(|a| self.view(a)).transpose()?;
+        let n = xv.n;
+        let n_u32 = u32_of(n)?;
+        let pw_len = pwv.as_ref().map_or(0u32, |v| v.n as u32);
+        let has_w = u32::from(wv.is_some());
+        let has_m = u32::from(mv.is_some());
+        let out = self.fresh(n)?;
+        let st = self.status(op)?;
+        let kernel = if from_logits {
+            "tessl_bce_with_logits_opts_bwd"
+        } else {
+            "tessl_bce_loss_opts_bwd"
+        };
+        if mode == 0 && mv.is_some() {
+            let chunks = n.div_ceil(BCE_CHUNK);
+            let chunks_u32 = u32_of(chunks)?;
+            let part_c = self.fresh(chunks)?;
+            let scale_buf = self.fresh(1)?;
+            self.ktg("tessl_bce_mask_count_partial", chunks, 1, BCE_THREADS, |bd| {
+                bind(bd, mv.as_ref().unwrap_or(&xv), 0);
+                bind(bd, &part_c, 1);
+                bind_st(bd, &st, 2);
+                set_u32(bd, n_u32, 3);
+            })?;
+            self.ktg("tessl_bce_mask_scale_finish", 1, 1, BCE_THREADS, |bd| {
+                bind(bd, &part_c, 0);
+                bind(bd, gv.as_ref().unwrap_or(&xv), 1);
+                bind(bd, &scale_buf, 2);
+                bind_st(bd, &st, 3);
+                set_u32(bd, chunks_u32, 4);
+                set_u32(bd, u32::from(gv.is_some()), 5);
+            })?;
+            self.k1(kernel, n, |bd| {
+                bind(bd, &xv, 0);
+                bind(bd, &tv, 1);
+                bind(bd, pwv.as_ref().unwrap_or(&xv), 2);
+                bind(bd, wv.as_ref().unwrap_or(&xv), 3);
+                bind(bd, mv.as_ref().unwrap_or(&xv), 4);
+                bind(bd, &scale_buf, 5);
+                bind(bd, &out, 6);
+                bind_st(bd, &st, 7);
+                set_u32(bd, n_u32, 8);
+                set_u32(bd, pw_len, 9);
+                set_u32(bd, has_w, 10);
+                set_u32(bd, has_m, 11);
+                set_u32(bd, 1u32, 12);
+                set_f32(bd, 1.0f32, 13);
+            })?;
+        } else {
+            let scale = if mode == 0 { (1.0f64 / n as f64) as f32 } else { 1.0f32 };
+            let grad_mode = match (mode, gv.is_some()) {
+                (_, false) => 0u32,
+                (2, true) => 2u32,
+                (_, true) => 1u32,
+            };
+            self.k1(kernel, n, |bd| {
+                bind(bd, &xv, 0);
+                bind(bd, &tv, 1);
+                bind(bd, pwv.as_ref().unwrap_or(&xv), 2);
+                bind(bd, wv.as_ref().unwrap_or(&xv), 3);
+                bind(bd, mv.as_ref().unwrap_or(&xv), 4);
+                bind(bd, gv.as_ref().unwrap_or(&xv), 5);
+                bind(bd, &out, 6);
+                bind_st(bd, &st, 7);
+                set_u32(bd, n_u32, 8);
+                set_u32(bd, pw_len, 9);
+                set_u32(bd, has_w, 10);
+                set_u32(bd, has_m, 11);
+                set_u32(bd, grad_mode, 12);
+                set_f32(bd, scale, 13);
+            })?;
+        }
+        Ok(self.keep(vec![out]))
+    }
+
+    fn log_sigmoid(&mut self, x: Arg, gy: Option<Arg>) -> Res<Reply> {
+        let op = if gy.is_some() {
+            "log_sigmoid_backward"
+        } else {
+            "log_sigmoid_forward"
+        };
+        let xv = self.view(x)?;
+        let gv = gy.map(|g| self.view(g)).transpose()?;
+        let n = u32_of(xv.n)?;
+        let y = self.fresh(xv.n)?;
+        let st = self.status(op)?;
+        match &gv {
+            None => self.k1("tessl_log_sigmoid_fwd", xv.n, |bd| {
+                bind(bd, &xv, 0);
+                bind(bd, &y, 1);
+                bind_st(bd, &st, 2);
+                set_u32(bd, n, 3);
+            })?,
+            Some(g) => self.k1("tessl_log_sigmoid_bwd", xv.n, |bd| {
+                bind(bd, &xv, 0);
+                bind(bd, g, 1);
+                bind(bd, &y, 2);
+                bind_st(bd, &st, 3);
+                set_u32(bd, n, 4);
             })?,
         }
         Ok(self.keep(vec![y]))

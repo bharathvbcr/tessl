@@ -4133,6 +4133,75 @@ kernel void ojas_div_fwd(
     if (!isfinite(r)) ojas_flag(st, ST_OUT);
 }
 
+// Extended-range float: value = m * 2^e, with |m| in [1, 2) for finite non-zero values.
+// Matches ojas-kernelgen's WideFloat MSL lowering so backward intermediates do not
+// overflow or underflow in f32 on valid finite inputs.
+struct OjasWideFloat {
+    float m;
+    int e;
+};
+
+inline OjasWideFloat ojas_wide_normalize(float m, int e)
+{
+    const uint u = as_type<uint>(m);
+    const uint exp_bits = u & 0x7f800000u;
+    if (exp_bits == 0x7f800000u || (u & 0x7fffffffu) == 0u) {
+        return OjasWideFloat{m, 0};
+    }
+    if (exp_bits == 0u) {
+        const uint u2 = as_type<uint>(m * 16777216.0f);
+        const int de = (int)((u2 >> 23u) & 0xffu) - 127 - 24;
+        const float mn = as_type<float>((u2 & 0x807fffffu) | 0x3f800000u);
+        return OjasWideFloat{mn, e + de};
+    }
+    const int de = (int)((u >> 23u) & 0xffu) - 127;
+    const float mn = as_type<float>((u & 0x807fffffu) | 0x3f800000u);
+    return OjasWideFloat{mn, e + de};
+}
+
+inline OjasWideFloat ojas_wide_from_f32(float x)
+{
+    return ojas_wide_normalize(x, 0);
+}
+
+inline OjasWideFloat ojas_wide_neg(OjasWideFloat a)
+{
+    return OjasWideFloat{-a.m, a.e};
+}
+
+inline OjasWideFloat ojas_wide_mul(OjasWideFloat a, OjasWideFloat b)
+{
+    return ojas_wide_normalize(a.m * b.m, a.e + b.e);
+}
+
+inline OjasWideFloat ojas_wide_div(OjasWideFloat a, OjasWideFloat b)
+{
+    return ojas_wide_normalize(precise::divide(a.m, b.m), a.e - b.e);
+}
+
+inline float ojas_wide_to_f32(OjasWideFloat a)
+{
+    const uint u = as_type<uint>(a.m);
+    const uint exp_bits = u & 0x7f800000u;
+    if (exp_bits == 0x7f800000u || (u & 0x7fffffffu) == 0u) {
+        return a.m;
+    }
+    const uint sign_bit = u & 0x80000000u;
+    if (a.e > 127) {
+        return as_type<float>(sign_bit | 0x7f800000u);
+    }
+    if (a.e >= -126) {
+        const uint biased = (uint)(a.e + 127) << 23u;
+        return as_type<float>((u & 0x807fffffu) | biased);
+    }
+    if (a.e >= -150) {
+        const int shift = a.e + 126;
+        const float scaled = as_type<float>((u & 0x807fffffu) | ((uint)(127 + shift) << 23u));
+        return scaled * as_type<float>(0x00800000u);
+    }
+    return as_type<float>(sign_bit);
+}
+
 kernel void ojas_div_bwd(
     device const float *a [[buffer(0)]],
     device const float *b [[buffer(1)]],
@@ -4159,8 +4228,13 @@ kernel void ojas_div_bwd(
         gb[i] = 0.0f;
         return;
     }
-    const float ra = precise::divide(gv, bv);
-    const float rb = precise::divide(-gv * av, bv * bv);
+    const OjasWideFloat aw = ojas_wide_from_f32(av);
+    const OjasWideFloat bw = ojas_wide_from_f32(bv);
+    const OjasWideFloat gw = ojas_wide_from_f32(gv);
+    const float ra = ojas_wide_to_f32(ojas_wide_div(gw, bw));
+    const float rb = ojas_wide_to_f32(ojas_wide_div(
+        ojas_wide_mul(ojas_wide_neg(gw), aw),
+        ojas_wide_mul(bw, bw)));
     ga[i] = ra;
     gb[i] = rb;
     if (!isfinite(ra) || !isfinite(rb)) ojas_flag(st, ST_OUT);
@@ -4227,9 +4301,14 @@ kernel void ojas_pow_bwd(
     } else if (exponent == 1.0f) {
         r = gv;
     } else if (exponent == 2.0f) {
-        r = 2.0f * xv * gv;
+        r = ojas_wide_to_f32(ojas_wide_mul(
+            ojas_wide_mul(ojas_wide_from_f32(2.0f), ojas_wide_from_f32(xv)),
+            ojas_wide_from_f32(gv)));
     } else {
-        r = gv * exponent * ojas_pow_scalar(xv, exponent - 1.0f, st);
+        const float base = ojas_pow_scalar(xv, exponent - 1.0f, st);
+        r = ojas_wide_to_f32(ojas_wide_mul(
+            ojas_wide_mul(ojas_wide_from_f32(gv), ojas_wide_from_f32(exponent)),
+            ojas_wide_from_f32(base)));
     }
     out[i] = r;
     if (!isfinite(r)) ojas_flag(st, ST_OUT);
@@ -4264,7 +4343,9 @@ kernel void ojas_sqrt_bwd(
     const float gv = g[i];
     if (!isfinite(yv) || !isfinite(gv)) { ojas_flag(st, ST_IN); out[i] = 0.0f; return; }
     if (yv <= 0.0f) { ojas_flag(st, ST_OUT); out[i] = 0.0f; return; }
-    const float r = precise::divide(gv, 2.0f * yv);
+    const float r = ojas_wide_to_f32(ojas_wide_div(
+        ojas_wide_from_f32(gv),
+        ojas_wide_mul(ojas_wide_from_f32(2.0f), ojas_wide_from_f32(yv))));
     out[i] = r;
     if (!isfinite(r)) ojas_flag(st, ST_OUT);
 }

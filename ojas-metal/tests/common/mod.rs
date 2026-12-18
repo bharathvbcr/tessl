@@ -44,6 +44,14 @@ pub fn metal() -> MetalBackend {
     }
 }
 
+pub fn metal_or_skip(budget: Budget) -> Option<MetalBackend> {
+    ojas_test_support::skip::open_or_skip(
+        ojas_test_support::skip::Gpu::Metal,
+        "MetalBackend::new",
+        MetalBackend::new(budget),
+    )
+}
+
 /// The CPU reference under its reference contract. `CpuBackend::new`
 /// defaults to `Numerics::Fast`; parity is judged against `Exact`.
 pub fn cpu() -> CpuBackend {

@@ -97,7 +97,7 @@ fn check_refused_then_reusable(record: fn(&mut Tape<MetalBackend>) -> Graph, op:
     refused("tape backward under bf16", tape.backward(g.out), op);
     for (i, leaf) in g.leaves.iter().enumerate() {
         assert!(
-            tape.grad(*leaf).is_none(),
+            tape.grad(*leaf).ok().and_then(|g| g.present()).is_none(),
             "leaf {i} kept a gradient across a refused backward"
         );
     }
@@ -119,7 +119,11 @@ fn check_refused_then_reusable(record: fn(&mut Tape<MetalBackend>) -> Graph, op:
         let g = record(&mut tape);
         tape.backward(g.out).expect("f32 backward on the reused tape");
         for (i, leaf) in g.leaves.iter().enumerate() {
-            let grad = tape.grad(*leaf).unwrap_or_else(|| panic!("leaf {i}: no gradient"));
+            let grad = tape
+                .grad(*leaf)
+                .ok()
+                .and_then(|g| g.present())
+                .unwrap_or_else(|| panic!("leaf {i}: no gradient"));
             let v = values(grad);
             assert!(v.iter().all(|x| x.is_finite()), "leaf {i}: non-finite gradient");
         }
@@ -165,7 +169,11 @@ fn tape_bf16_forward_then_f32_backward_runs_the_documented_gap() {
         m.set_bf16_accumulation(false);
         tape.backward(g.out).expect("documented gap: the backward runs");
         for (i, leaf) in g.leaves.iter().enumerate() {
-            let grad = tape.grad(*leaf).unwrap_or_else(|| panic!("leaf {i}: no gradient"));
+            let grad = tape
+                .grad(*leaf)
+                .ok()
+                .and_then(|g| g.present())
+                .unwrap_or_else(|| panic!("leaf {i}: no gradient"));
             let v = values(grad);
             assert!(v.iter().all(|x| x.is_finite()), "leaf {i}: non-finite gradient");
         }

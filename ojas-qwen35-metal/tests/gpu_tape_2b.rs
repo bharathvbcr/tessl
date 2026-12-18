@@ -170,7 +170,9 @@ fn gpu_real_2b_tape_forward_backward_matches_transformers() {
             .to_f32_vec()
             .unwrap()[0],
     );
-    let grads = vars.try_map(&mut |v| tape.take_grad(*v).ok_or("no gradient")).unwrap();
+    let grads = vars
+        .try_map(&mut |v| tape.take_grad(*v).ok().and_then(|g| g.present()).ok_or("no gradient"))
+        .unwrap();
     drop(tape);
 
     // Every reference gradient, under transformers' names; the embedding by

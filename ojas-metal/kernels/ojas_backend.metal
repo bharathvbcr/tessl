@@ -4403,14 +4403,24 @@ kernel void ojas_dropout_bwd(
 #define REG_LOSS_CHUNK 4096u
 #define REG_LOSS_THREADS 256u
 
-kernel void ojas_reg_loss_partial(
+inline float ojas_reg_loss_block_max(float v, threadgroup float *sh, uint tid, uint sg, uint lane)
+{
+    v = simd_max(v);
+    if (lane == 0u) sh[sg] = v;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    float peak = 0.0f;
+    if (tid == 0u) {
+        for (uint i = 0u; i < REG_LOSS_THREADS / 32u; ++i) peak = fmax(peak, sh[i]);
+    }
+    return peak;
+}
+
+kernel void ojas_reg_loss_max_partial(
     device const float *pred [[buffer(0)]],
     device const float *target [[buffer(1)]],
-    device float *part [[buffer(2)]],
+    device float *part_max [[buffer(2)]],
     constant uint &n [[buffer(3)]],
-    constant uint &kind [[buffer(4)]],
-    constant float &delta [[buffer(5)]],
-    device atomic_uint *st [[buffer(6)]],
+    device atomic_uint *st [[buffer(4)]],
     uint tg [[threadgroup_position_in_grid]],
     uint tid [[thread_index_in_threadgroup]],
     uint sg [[simdgroup_index_in_threadgroup]],
@@ -4418,7 +4428,7 @@ kernel void ojas_reg_loss_partial(
 {
     threadgroup float sh[REG_LOSS_THREADS / 32u];
     const uint start = tg * REG_LOSS_CHUNK;
-    float acc = 0.0f;
+    float m_acc = 0.0f;
     bool bad = false;
     for (uint j = 0u; j < REG_LOSS_CHUNK / REG_LOSS_THREADS; ++j) {
         const uint i = start + j * REG_LOSS_THREADS + tid;
@@ -4428,14 +4438,82 @@ kernel void ojas_reg_loss_partial(
             if (!isfinite(pv) || !isfinite(tv)) {
                 bad = true;
             } else {
-                const float d = pv - tv;
-                if (kind == 0u) {
-                    acc += d * d;
-                } else if (kind == 1u) {
-                    acc += fabs(d);
+                m_acc = fmax(m_acc, fabs(0.5f * pv - 0.5f * tv));
+            }
+        }
+    }
+    if (bad) ojas_flag(st, ST_IN);
+    const float peak = ojas_reg_loss_block_max(m_acc, sh, tid, sg, lane);
+    if (tid == 0u) {
+        part_max[tg] = peak;
+    }
+}
+
+kernel void ojas_reg_loss_max_finish(
+    device const float *part_max [[buffer(0)]],
+    device float *scale_out [[buffer(1)]],
+    constant uint &chunks [[buffer(2)]],
+    uint tid [[thread_index_in_threadgroup]],
+    uint sg [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]])
+{
+    threadgroup float sh[REG_LOSS_THREADS / 32u];
+    float m_acc = 0.0f;
+    for (uint i = tid; i < chunks; i += REG_LOSS_THREADS) {
+        m_acc = fmax(m_acc, part_max[i]);
+    }
+    const float peak = ojas_reg_loss_block_max(m_acc, sh, tid, sg, lane);
+    if (tid == 0u) {
+        scale_out[0] = peak;
+    }
+}
+
+kernel void ojas_reg_loss_partial(
+    device const float *pred [[buffer(0)]],
+    device const float *target [[buffer(1)]],
+    device const float *scale_buf [[buffer(2)]],
+    device float *part [[buffer(3)]],
+    constant uint &n [[buffer(4)]],
+    constant uint &kind [[buffer(5)]],
+    constant float &delta [[buffer(6)]],
+    device atomic_uint *st [[buffer(7)]],
+    uint tg [[threadgroup_position_in_grid]],
+    uint tid [[thread_index_in_threadgroup]],
+    uint sg [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]])
+{
+    threadgroup float sh[REG_LOSS_THREADS / 32u];
+    const uint start = tg * REG_LOSS_CHUNK;
+    const float m = scale_buf[0];
+    float acc = 0.0f;
+    bool bad = false;
+    if (m > 0.0f) {
+        const float half_delta = 0.5f * delta;
+        const bool quad_only = (half_delta >= m);
+        const float d_scaled = quad_only ? 1.0f : precise::divide(half_delta, m);
+        for (uint j = 0u; j < REG_LOSS_CHUNK / REG_LOSS_THREADS; ++j) {
+            const uint i = start + j * REG_LOSS_THREADS + tid;
+            if (i < n) {
+                const float pv = pred[i];
+                const float tv = target[i];
+                if (!isfinite(pv) || !isfinite(tv)) {
+                    bad = true;
                 } else {
-                    const float a = fabs(d);
-                    acc += (a <= delta) ? (0.5f * a * a) : (delta * (a - 0.5f * delta));
+                    const float u = precise::divide(0.5f * pv - 0.5f * tv, m);
+                    const float ua = fmin(fabs(u), 1.0f);
+                    if (kind == 0u) {
+                        acc += ua * ua;
+                    } else if (kind == 1u) {
+                        acc += ua;
+                    } else {
+                        if (quad_only) {
+                            acc += 0.5f * (ua * ua);
+                        } else if (ua < d_scaled) {
+                            acc += 0.5f * ua * precise::divide(ua, d_scaled);
+                        } else {
+                            acc += ua - 0.5f * d_scaled;
+                        }
+                    }
                 }
             }
         }
@@ -4450,10 +4528,13 @@ kernel void ojas_reg_loss_partial(
 
 kernel void ojas_reg_loss_finish(
     device const float *part [[buffer(0)]],
-    device float *out [[buffer(1)]],
-    constant uint &chunks [[buffer(2)]],
-    constant uint &n [[buffer(3)]],
-    device atomic_uint *st [[buffer(4)]],
+    device const float *scale_buf [[buffer(1)]],
+    device float *out [[buffer(2)]],
+    constant uint &chunks [[buffer(3)]],
+    constant uint &n [[buffer(4)]],
+    constant uint &kind [[buffer(5)]],
+    constant float &delta [[buffer(6)]],
+    device atomic_uint *st [[buffer(7)]],
     uint tid [[thread_index_in_threadgroup]],
     uint sg [[simdgroup_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]])
@@ -4465,9 +4546,28 @@ kernel void ojas_reg_loss_finish(
     }
     const float total = ojas_gn_block_sum(acc, sh, tid, sg, lane);
     if (tid == 0u) {
-        const float mean = precise::divide(total, (float)n);
-        out[0] = mean;
-        if (!isfinite(mean)) ojas_flag(st, ST_OUT);
+        const float m = scale_buf[0];
+        float res = 0.0f;
+        if (m > 0.0f) {
+            const float mean = precise::divide(total, (float)n);
+            if (kind == 0u) {
+                const float s = 2.0f * m;
+                res = s * (s * mean);
+            } else if (kind == 1u) {
+                res = (2.0f * mean) * m;
+            } else {
+                if (0.5f * delta >= m) {
+                    const float s = 2.0f * m;
+                    res = s * (s * mean);
+                } else if (delta <= 1.0f) {
+                    res = ((2.0f * delta) * mean) * m;
+                } else {
+                    res = ((2.0f * mean) * m) * delta;
+                }
+            }
+        }
+        out[0] = res;
+        if (!isfinite(res)) ojas_flag(st, ST_OUT);
     }
 }
 
@@ -4489,7 +4589,8 @@ kernel void ojas_reg_loss_bwd(
     const float d = pv - tv;
     float g = 0.0f;
     if (kind == 0u) {
-        g = (2.0f * inv_n) * d;
+        const float scale = 2.0f * inv_n;
+        g = isfinite(d) ? (scale * d) : (scale * pv - scale * tv);
     } else if (kind == 1u) {
         g = (d > 0.0f) ? inv_n : ((d < 0.0f) ? -inv_n : 0.0f);
     } else {

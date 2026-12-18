@@ -688,7 +688,7 @@ impl LoraTrainer {
             // fault; the full-dW variant gives the linears one on purpose.
             if let Some(i) = vars
                 .iter()
-                .position(|v| tape.grad(*v).is_some())
+                .position(|v| tape.grad(*v).ok().and_then(|g| g.present()).is_some())
                 .filter(|_| !self.variant.full_dw)
             {
                 return Err(StepFault {
@@ -701,7 +701,10 @@ impl LoraTrainer {
             // silent fall back to the skipped backward would be the plain
             // `tape-lora` row under another name.
             if self.variant.full_dw {
-                let held = vars.iter().filter(|v| tape.grad(**v).is_some()).count();
+                let held = vars
+                    .iter()
+                    .filter(|v| tape.grad(**v).ok().and_then(|g| g.present()).is_some())
+                    .count();
                 let want = match &self.base {
                     Base::Dense(base) => linear_leaf_count(base),
                     Base::Packed(_) => {
@@ -729,10 +732,13 @@ impl LoraTrainer {
                 .iter()
                 .flat_map(|site| std::iter::once(&site.a).chain(&site.b))
                 .map(|v| {
-                    tape.take_grad(*v).ok_or_else(|| StepFault {
-                        phase: "adapter gradient",
-                        error: "an adapter leaf has no gradient".to_string(),
-                    })
+                    tape.take_grad(*v)
+                        .ok()
+                        .and_then(|g| g.present())
+                        .ok_or_else(|| StepFault {
+                            phase: "adapter gradient",
+                            error: "an adapter leaf has no gradient".to_string(),
+                        })
                 })
                 .collect::<Result<_, _>>()?;
         }
@@ -1054,6 +1060,7 @@ fn provider_base_identity(path: &std::path::Path) -> BaseIdentity {
     BaseIdentity {
         file_name: path.file_name().unwrap().to_string_lossy().into_owned(),
         sha256,
+        shards: Vec::new(),
         quantizer: None,
     }
 }
@@ -1176,6 +1183,7 @@ fn tape_provider(snap: &Snapshot, ids: &[u32], mut r: Row, clip: bool) -> Row {
     let open_cfg = OpenConfig {
         spec,
         prefix: cfg.tower_prefix.clone(),
+        base_file: None,
         base_id: provider_base_identity(&weights),
         base_path: weights,
         linears: DType::Bf16,

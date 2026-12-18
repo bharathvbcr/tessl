@@ -91,7 +91,10 @@ fn the_forward_records_the_backward_names_256_and_the_tape_survives_clear() {
                     panic!("d{d} window {window:?}: backward must be UnsupportedHeadDim naming 256, got {other:?}")
                 }
             }
-            assert!(tape.grad(q).is_none(), "d{d}: a failed backward left a gradient");
+            assert!(
+                tape.grad(q).ok().and_then(|g| g.present()).is_none(),
+                "d{d}: a failed backward left a gradient"
+            );
             m.sync().expect("sync after the refused backward");
         }
     }
@@ -100,7 +103,11 @@ fn the_forward_records_the_backward_names_256_and_the_tape_survives_clear() {
     let (q, out) = record(&mut tape, (2, 1, 17, 64), None);
     tape.backward(out).expect("backward at 64 after clear");
     m.sync().expect("sync");
-    let g = tape.grad(q).expect("q gradient at 64");
+    let g = tape
+        .grad(q)
+        .expect("q gradient result at 64")
+        .present()
+        .expect("q gradient at 64");
     assert_eq!(g.shape(), &[1, 2, 17, 64]);
     assert!(
         bits(g).iter().all(|b| f32::from_bits(*b).is_finite()),

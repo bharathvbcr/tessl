@@ -23,7 +23,72 @@ use ojas_model::qwen35::{
 };
 use ojas_model::{ActivationCheckpoint, DEFAULT_CE_CHUNK};
 
-use crate::common::Probe;
+use std::collections::BTreeMap;
+use std::sync::Mutex;
+
+use ojas_core::{
+    forward_backend_methods, BackendCore, BackendFloat, BackendId, BackendInt, BackendModule, Budget, Numerics,
+    OjasError,
+};
+
+pub struct Probe<B: Backend> {
+    inner: B,
+    counts: Mutex<BTreeMap<&'static str, usize>>,
+}
+
+impl<B: Backend> Probe<B> {
+    pub fn new(inner: B) -> Self {
+        Self {
+            inner,
+            counts: Mutex::new(BTreeMap::new()),
+        }
+    }
+
+    pub fn count(&self, op: &'static str) -> usize {
+        self.counts.lock().unwrap().get(op).copied().unwrap_or(0)
+    }
+
+    fn gate(&self, op: &'static str) -> Result<(), OjasError> {
+        *self.counts.lock().unwrap().entry(op).or_insert(0) += 1;
+        Ok(())
+    }
+}
+
+macro_rules! probe_forward_all {
+    (id, { $($item:tt)* }) => {};
+    (budget, { $($item:tt)* }) => {};
+    (numerics, { $($item:tt)* }) => {};
+    ($name:ident, { $($item:tt)* }) => {
+        $($item)*
+    };
+}
+
+impl<B: Backend> BackendCore for Probe<B> {
+    ojas_core::with_backend_methods!(forward_backend_methods, { self, self.inner, gate, probe_forward_all, core });
+
+    fn id(&self) -> BackendId {
+        self.inner.id()
+    }
+    fn budget(&self) -> &Budget {
+        self.inner.budget()
+    }
+    fn numerics(&self) -> Numerics {
+        self.inner.numerics()
+    }
+}
+
+impl<B: Backend> BackendFloat for Probe<B> {
+    ojas_core::with_backend_methods!(forward_backend_methods, { self, self.inner, gate, probe_forward_all, float });
+}
+
+impl<B: Backend> BackendInt for Probe<B> {
+    ojas_core::with_backend_methods!(forward_backend_methods, { self, self.inner, gate, probe_forward_all, int });
+}
+
+impl<B: Backend> BackendModule for Probe<B> {
+    ojas_core::with_backend_methods!(forward_backend_methods, { self, self.inner, gate, probe_forward_all, module });
+}
+
 use crate::qwen35_common::lora::{fixture_sites, FQ8};
 use crate::qwen35_common::{budget, spec, IGNORE, PREFIX};
 

@@ -291,6 +291,8 @@ fn disable_fp_contract(src: &Path) -> bool {
         "gqa_decode.metal",
         // Numerics::Exact linear products: acc + (a * b), two roundings.
         "matmul_fixed_order.metal",
+        // Numerics::Exact non-GEMM fixed-order kernels (safe math + no contraction).
+        "exact_ops.metal",
         // Deterministic CSR 256-slice gather + EMA update without FMA contraction drift.
         "emeans.metal",
     ];
@@ -795,30 +797,32 @@ mod tests {
 
     #[test]
     fn metal_args_uses_safe_math_for_exact_and_non_contracted_shaders() {
-        let exact = Path::new("kernels/matmul_fixed_order.metal");
-        let args = metal_args("/sdk", exact, "metal4.0", false);
-        assert!(
-            args.iter().any(|a| a == "-fmetal-math-mode=safe"),
-            "expected -fmetal-math-mode=safe for matmul_fixed_order.metal, got {args:?}"
-        );
-        assert!(
-            !args.iter().any(|a| a == "-fmetal-math-mode=fast"),
-            "unexpected -fmetal-math-mode=fast for matmul_fixed_order.metal: {args:?}"
-        );
-        assert!(
-            args.iter().any(|a| a == "-ffp-contract=off"),
-            "expected -ffp-contract=off for matmul_fixed_order.metal, got {args:?}"
-        );
+        for shader in ["kernels/matmul_fixed_order.metal", "kernels/exact_ops.metal"] {
+            let exact = Path::new(shader);
+            let args = metal_args("/sdk", exact, "metal4.0", false);
+            assert!(
+                args.iter().any(|a| a == "-fmetal-math-mode=safe"),
+                "expected -fmetal-math-mode=safe for {shader}, got {args:?}"
+            );
+            assert!(
+                !args.iter().any(|a| a == "-fmetal-math-mode=fast"),
+                "unexpected -fmetal-math-mode=fast for {shader}: {args:?}"
+            );
+            assert!(
+                args.iter().any(|a| a == "-ffp-contract=off"),
+                "expected -ffp-contract=off for {shader}, got {args:?}"
+            );
+        }
 
-        let fast = Path::new("kernels/embed_pool.metal");
+        let fast = Path::new("kernels/matmul_tensorops.metal");
         let fast_args = metal_args("/sdk", fast, "metal4.0", false);
         assert!(
             fast_args.iter().any(|a| a == "-fmetal-math-mode=fast"),
-            "expected -fmetal-math-mode=fast for non-exact shader, got {fast_args:?}"
+            "expected -fmetal-math-mode=fast for allowlisted shader, got {fast_args:?}"
         );
         assert!(
             !fast_args.iter().any(|a| a == "-fmetal-math-mode=safe"),
-            "unexpected -fmetal-math-mode=safe for non-exact shader: {fast_args:?}"
+            "unexpected -fmetal-math-mode=safe for allowlisted shader: {fast_args:?}"
         );
     }
 
@@ -835,8 +839,8 @@ mod tests {
         assert_ne!(fast_key, safe_key, "AirCache::key must change when math mode changes");
         assert_eq!(
             cache.key(&src),
-            fast_key,
-            "non-exact shader key should match fast math mode"
+            safe_key,
+            "default non-allowlisted shader key should match safe math mode"
         );
 
         let _ = fs::remove_dir_all(&dir);

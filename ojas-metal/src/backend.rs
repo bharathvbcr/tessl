@@ -4401,6 +4401,243 @@ impl BackendModule for MetalBackend {
         ce(self, OP, logits, targets, ignore_index, true)
     }
 
+    fn bce_loss_forward(&self, pred: &Tensor, target: &Tensor) -> Result<Tensor, OjasError> {
+        const OP: &str = "bce_loss_forward";
+        ojas_core::shapes::bce_loss_forward_dims(pred, target)?;
+        let (p, t) = (self.f32(OP, pred)?, self.f32(OP, target)?);
+        let chunks = pred.num_elements()?.div_ceil(4096);
+        self.one(
+            OP,
+            &[1],
+            chunks,
+            Cmd::BceLossFwd {
+                op: OP,
+                from_logits: false,
+                x: p,
+                target: t,
+            },
+        )
+    }
+
+    fn bce_loss_backward(&self, pred: &Tensor, target: &Tensor) -> Result<Tensor, OjasError> {
+        const OP: &str = "bce_loss_backward";
+        ojas_core::shapes::bce_loss_backward_dims(pred, target)?;
+        let (p, t) = (self.f32(OP, pred)?, self.f32(OP, target)?);
+        self.one(
+            OP,
+            pred.shape(),
+            0,
+            Cmd::BceLossBwd {
+                op: OP,
+                from_logits: false,
+                x: p,
+                target: t,
+            },
+        )
+    }
+
+    fn bce_loss_with_opts_forward(
+        &self,
+        pred: &Tensor,
+        target: &Tensor,
+        opts: ojas_core::BceOpts<'_>,
+    ) -> Result<Tensor, OjasError> {
+        const OP: &str = "bce_loss_with_opts_forward";
+        ojas_core::shapes::bce_loss_with_opts_forward_dims(pred, target, opts)?;
+        let (x, t) = (self.f32(OP, pred)?, self.f32(OP, target)?);
+        let pw = opts.pos_weight.map(|v| self.f32(OP, v)).transpose()?;
+        let w = opts.weight.map(|v| self.f32(OP, v)).transpose()?;
+        let m = opts.mask.map(|v| self.f32(OP, v)).transpose()?;
+        let (mode, out_shape, scratch): (u32, &[usize], usize) = match opts.reduction {
+            ojas_core::LossReduction::Mean => (0, &[1], pred.num_elements()?.div_ceil(4096) * 2),
+            ojas_core::LossReduction::Sum => (1, &[1], pred.num_elements()?.div_ceil(4096) * 2),
+            ojas_core::LossReduction::None => (2, pred.shape(), 0),
+        };
+        self.one(
+            OP,
+            out_shape,
+            scratch,
+            Cmd::BceOptsFwd {
+                op: OP,
+                from_logits: false,
+                x,
+                target: t,
+                pos_weight: pw,
+                weight: w,
+                mask: m,
+                mode,
+            },
+        )
+    }
+
+    fn bce_loss_with_opts_backward(
+        &self,
+        pred: &Tensor,
+        target: &Tensor,
+        grad_output: Option<&Tensor>,
+        opts: ojas_core::BceOpts<'_>,
+    ) -> Result<Tensor, OjasError> {
+        const OP: &str = "bce_loss_with_opts_backward";
+        ojas_core::shapes::bce_loss_with_opts_backward_dims(pred, target, grad_output, opts)?;
+        let (x, t) = (self.f32(OP, pred)?, self.f32(OP, target)?);
+        let pw = opts.pos_weight.map(|v| self.f32(OP, v)).transpose()?;
+        let w = opts.weight.map(|v| self.f32(OP, v)).transpose()?;
+        let m = opts.mask.map(|v| self.f32(OP, v)).transpose()?;
+        let g = grad_output.map(|v| self.f32(OP, v)).transpose()?;
+        let mode = match opts.reduction {
+            ojas_core::LossReduction::Mean => 0u32,
+            ojas_core::LossReduction::Sum => 1u32,
+            ojas_core::LossReduction::None => 2u32,
+        };
+        let scratch = if mode == 0 && m.is_some() {
+            pred.num_elements()?.div_ceil(4096) + 1
+        } else {
+            0
+        };
+        self.one(
+            OP,
+            pred.shape(),
+            scratch,
+            Cmd::BceOptsBwd {
+                op: OP,
+                from_logits: false,
+                x,
+                target: t,
+                pos_weight: pw,
+                weight: w,
+                mask: m,
+                grad_output: g,
+                mode,
+            },
+        )
+    }
+
+    fn bce_with_logits_forward(&self, logits: &Tensor, target: &Tensor) -> Result<Tensor, OjasError> {
+        const OP: &str = "bce_with_logits_forward";
+        ojas_core::shapes::bce_with_logits_forward_dims(logits, target)?;
+        let (l, t) = (self.f32(OP, logits)?, self.f32(OP, target)?);
+        let chunks = logits.num_elements()?.div_ceil(4096);
+        self.one(
+            OP,
+            &[1],
+            chunks,
+            Cmd::BceLossFwd {
+                op: OP,
+                from_logits: true,
+                x: l,
+                target: t,
+            },
+        )
+    }
+
+    fn bce_with_logits_backward(&self, logits: &Tensor, target: &Tensor) -> Result<Tensor, OjasError> {
+        const OP: &str = "bce_with_logits_backward";
+        ojas_core::shapes::bce_with_logits_backward_dims(logits, target)?;
+        let (l, t) = (self.f32(OP, logits)?, self.f32(OP, target)?);
+        self.one(
+            OP,
+            logits.shape(),
+            0,
+            Cmd::BceLossBwd {
+                op: OP,
+                from_logits: true,
+                x: l,
+                target: t,
+            },
+        )
+    }
+
+    fn bce_with_logits_with_opts_forward(
+        &self,
+        logits: &Tensor,
+        target: &Tensor,
+        opts: ojas_core::BceOpts<'_>,
+    ) -> Result<Tensor, OjasError> {
+        const OP: &str = "bce_with_logits_with_opts_forward";
+        ojas_core::shapes::bce_with_logits_with_opts_forward_dims(logits, target, opts)?;
+        let (x, t) = (self.f32(OP, logits)?, self.f32(OP, target)?);
+        let pw = opts.pos_weight.map(|v| self.f32(OP, v)).transpose()?;
+        let w = opts.weight.map(|v| self.f32(OP, v)).transpose()?;
+        let m = opts.mask.map(|v| self.f32(OP, v)).transpose()?;
+        let (mode, out_shape, scratch): (u32, &[usize], usize) = match opts.reduction {
+            ojas_core::LossReduction::Mean => (0, &[1], logits.num_elements()?.div_ceil(4096) * 2),
+            ojas_core::LossReduction::Sum => (1, &[1], logits.num_elements()?.div_ceil(4096) * 2),
+            ojas_core::LossReduction::None => (2, logits.shape(), 0),
+        };
+        self.one(
+            OP,
+            out_shape,
+            scratch,
+            Cmd::BceOptsFwd {
+                op: OP,
+                from_logits: true,
+                x,
+                target: t,
+                pos_weight: pw,
+                weight: w,
+                mask: m,
+                mode,
+            },
+        )
+    }
+
+    fn bce_with_logits_with_opts_backward(
+        &self,
+        logits: &Tensor,
+        target: &Tensor,
+        grad_output: Option<&Tensor>,
+        opts: ojas_core::BceOpts<'_>,
+    ) -> Result<Tensor, OjasError> {
+        const OP: &str = "bce_with_logits_with_opts_backward";
+        ojas_core::shapes::bce_with_logits_with_opts_backward_dims(logits, target, grad_output, opts)?;
+        let (x, t) = (self.f32(OP, logits)?, self.f32(OP, target)?);
+        let pw = opts.pos_weight.map(|v| self.f32(OP, v)).transpose()?;
+        let w = opts.weight.map(|v| self.f32(OP, v)).transpose()?;
+        let m = opts.mask.map(|v| self.f32(OP, v)).transpose()?;
+        let g = grad_output.map(|v| self.f32(OP, v)).transpose()?;
+        let mode = match opts.reduction {
+            ojas_core::LossReduction::Mean => 0u32,
+            ojas_core::LossReduction::Sum => 1u32,
+            ojas_core::LossReduction::None => 2u32,
+        };
+        let scratch = if mode == 0 && m.is_some() {
+            logits.num_elements()?.div_ceil(4096) + 1
+        } else {
+            0
+        };
+        self.one(
+            OP,
+            logits.shape(),
+            scratch,
+            Cmd::BceOptsBwd {
+                op: OP,
+                from_logits: true,
+                x,
+                target: t,
+                pos_weight: pw,
+                weight: w,
+                mask: m,
+                grad_output: g,
+                mode,
+            },
+        )
+    }
+
+    fn log_sigmoid_forward(&self, input: &Tensor) -> Result<Tensor, OjasError> {
+        const OP: &str = "log_sigmoid_forward";
+        ojas_core::shapes::log_sigmoid_forward_dims(input)?;
+        let x = self.f32(OP, input)?;
+        self.one(OP, input.shape(), 0, Cmd::LogSigmoid { x })
+    }
+
+    fn log_sigmoid_backward(&self, input: &Tensor, grad_output: &Tensor) -> Result<Tensor, OjasError> {
+        const OP: &str = "log_sigmoid_backward";
+        ojas_core::shapes::log_sigmoid_backward_dims(input, grad_output)?;
+        let x = self.f32(OP, input)?;
+        let gy = self.f32(OP, grad_output)?;
+        self.one(OP, input.shape(), 0, Cmd::LogSigmoidBwd { x, gy })
+    }
+
     /// One command: tessl GEMMs make each `[rows, cols]` logits tile, and
     /// this crate's kernels turn tiles into the loss and gradients (see
     /// `Worker::linear_ce`). The budget is charged for the outputs and for

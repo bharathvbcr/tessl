@@ -293,6 +293,8 @@ fn disable_fp_contract(src: &Path) -> bool {
         "matmul_fixed_order.metal",
         // Deterministic CSR 256-slice gather + EMA update without FMA contraction drift.
         "emeans.metal",
+        // Deterministic BCE + log_sigmoid without FMA contraction drift.
+        "bce.metal",
     ];
     src.file_name()
         .and_then(|name| name.to_str())

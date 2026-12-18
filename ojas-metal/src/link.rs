@@ -1060,6 +1060,52 @@ pub(crate) enum Cmd {
     GeluErf {
         x: Arg,
     },
+    /// Unweighted BCE loss forward (`from_logits` selects logits vs probabilities).
+    BceLossFwd {
+        op: &'static str,
+        from_logits: bool,
+        x: Arg,
+        target: Arg,
+    },
+    /// Unweighted BCE loss backward (`from_logits` selects logits vs probabilities).
+    BceLossBwd {
+        op: &'static str,
+        from_logits: bool,
+        x: Arg,
+        target: Arg,
+    },
+    /// Configurable BCE loss forward (`mode`: 0 = Mean, 1 = Sum, 2 = None).
+    BceOptsFwd {
+        op: &'static str,
+        from_logits: bool,
+        x: Arg,
+        target: Arg,
+        pos_weight: Option<Arg>,
+        weight: Option<Arg>,
+        mask: Option<Arg>,
+        mode: u32,
+    },
+    /// Configurable BCE loss backward (`mode`: 0 = Mean, 1 = Sum, 2 = None).
+    BceOptsBwd {
+        op: &'static str,
+        from_logits: bool,
+        x: Arg,
+        target: Arg,
+        pos_weight: Option<Arg>,
+        weight: Option<Arg>,
+        mask: Option<Arg>,
+        grad_output: Option<Arg>,
+        mode: u32,
+    },
+    /// Numerically stable `log(sigmoid(x))`.
+    LogSigmoid {
+        x: Arg,
+    },
+    /// `log_sigmoid` backward: `gy * sigmoid(-x)`.
+    LogSigmoidBwd {
+        x: Arg,
+        gy: Arg,
+    },
     /// `x + y`, or `x * y` when `mul`, over the numpy broadcast of rank
     /// `rank`: `oshape` is the output shape and `xstride` / `ystride` each
     /// operand's element stride along every output axis (0 where it is

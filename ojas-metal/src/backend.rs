@@ -2769,12 +2769,12 @@ impl BackendCore for MetalBackend {
         self.one(OP, tensor.shape(), 0, Cmd::ToF32 { x })
     }
 
-    /// AdamW runs in place with no scratch; Muon reserves
+    /// AdamW/Adam/RMSprop/Adagrad run in place with no scratch; Muon reserves
     /// `muon_scratch_elems` f32 values, the figure its step charges.
     fn optimizer_scratch_bytes(&self, kind: OptimizerKind, rows: usize, cols: usize) -> Result<Option<u64>, OjasError> {
         const OP: &str = "optimizer_scratch_bytes";
         match kind {
-            OptimizerKind::AdamW => Ok(Some(0)),
+            OptimizerKind::AdamW | OptimizerKind::Adam | OptimizerKind::RMSprop | OptimizerKind::Adagrad => Ok(Some(0)),
             OptimizerKind::MuonNs5 => muon_scratch_elems(OP, rows, cols)?
                 .checked_mul(4)
                 .map(|b| Some(b as u64))
@@ -6002,6 +6002,7 @@ mod tests {
                 g: &g,
                 beta: &beta,
                 initial_state: None,
+                cu_seqlens: None,
             };
             let dims = GdnTrainDims {
                 batch: b as u32,
@@ -6062,6 +6063,7 @@ mod tests {
             g: &g,
             beta: &beta,
             initial_state: Some(&s0),
+            cu_seqlens: None,
         };
         let f = m.chunked_gdn_forward(x).expect("gdn forward");
         let gr = m
@@ -6184,6 +6186,7 @@ mod tests {
                 g: &g,
                 beta: &g,
                 initial_state: None,
+                cu_seqlens: None,
             });
             assert!(matches!(r, Err(OjasError::CapacityExceeded { .. })), "{r:?}");
             tune(&m, None, None, (0, 0));
@@ -6465,6 +6468,7 @@ mod tests {
             radius: None,
             bias: None,
             key_lens: false,
+            cu_seqlens: false,
         }
     }
 

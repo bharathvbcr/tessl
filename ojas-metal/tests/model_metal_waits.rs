@@ -14,16 +14,43 @@
 
 #![cfg(target_os = "macos")]
 
-mod common;
-
 use std::time::{Duration, Instant};
 
-use common::token_bin;
 use ojas_core::{BackendCore, Budget};
 use ojas_cpu::{CosineSchedule, LrSchedule};
+use ojas_data::TokenBin;
 use ojas_metal::{MetalBackend, WaitCounts};
 use ojas_model::{init_params, ModelSpec, TrainConfig, Trainer};
 use ojas_test_support::skip::{open_or_skip, Gpu};
+
+fn token_bin(len: usize, vocab: u32) -> ((), TokenBin) {
+    let bin = if vocab <= 65536 {
+        let mut tokens = Vec::with_capacity(len);
+        let mut x = 1u32;
+        for i in 0..len {
+            if i % 97 == 0 {
+                x = (i as u32 / 97 * 31 + 7) % vocab;
+            } else {
+                x = (5 * x + 3) % vocab;
+            }
+            tokens.push(x as u16);
+        }
+        TokenBin::from_u16(tokens)
+    } else {
+        let mut tokens = Vec::with_capacity(len);
+        let mut x = 1u32;
+        for i in 0..len {
+            if i % 97 == 0 {
+                x = (i as u32 / 97 * 31 + 7) % vocab;
+            } else {
+                x = (5 * x + 3) % vocab;
+            }
+            tokens.push(x);
+        }
+        TokenBin::from_u32(tokens)
+    };
+    ((), bin)
+}
 
 const STEPS: usize = 3;
 

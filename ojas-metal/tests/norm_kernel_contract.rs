@@ -564,7 +564,7 @@ mod runtime {
         let (dx, dw, db) = (up(&m, &x), up(&m, &w), up(&m, &b));
 
         // f32 parity and repeatability
-        m.set_bf16_accumulation(false);
+        let m = m.with_bf16_accumulation(false);
         let want = ok("cpu gn fwd", cpu().group_norm_forward(&x, &w, &b, 4, EPS));
         let got_f32 = ok("metal gn fwd f32", m.group_norm_forward(&dx, &dw, &db, 4, EPS));
         ok("sync", m.sync());
@@ -574,7 +574,7 @@ mod runtime {
         assert_eq!(down(&again_f32), down(&got_f32));
 
         // bf16 repeatability
-        m.set_bf16_accumulation(true);
+        let m = m.with_bf16_accumulation(true);
         let got_bf16 = ok("metal gn fwd bf16", m.group_norm_forward(&dx, &dw, &db, 4, EPS));
         let again_bf16 = ok("metal gn fwd bf16 again", m.group_norm_forward(&dx, &dw, &db, 4, EPS));
         ok("sync", m.sync());
@@ -586,7 +586,7 @@ mod runtime {
         let ov_w = up(&m, &host(&[1.0, 1.0], &[2]));
         let ov_b = up(&m, &host(&[0.5, -0.5], &[2]));
         for bf16 in [false, true] {
-            m.set_bf16_accumulation(bf16);
+            let m = m.with_bf16_accumulation(bf16);
             let res = m.group_norm_forward(&ov_x, &ov_w, &ov_b, 1, EPS);
             deferred(
                 &m,
@@ -595,7 +595,6 @@ mod runtime {
                 "group_norm_forward",
             );
         }
-        m.set_bf16_accumulation(false);
     }
 
     /// Runtime parity test ready for `MetalBackend::group_norm_backward` host
@@ -611,7 +610,7 @@ mod runtime {
         let gy = host(&values(2 * 6 * 5 * 7, 504, 1.5), &[2, 6, 5, 7]);
         let (dx, dw, db, dgy) = (up(&m, &x), up(&m, &w), up(&m, &b), up(&m, &gy));
 
-        m.set_bf16_accumulation(false);
+        let m = m.with_bf16_accumulation(false);
         let got = match m.group_norm_backward(&dx, &dw, &db, &dgy, 3, EPS) {
             Ok(g) => g,
             Err(OjasError::Unsupported {
@@ -648,7 +647,7 @@ mod runtime {
         let b_abs = up(&m, &host(&[0.0f32], &[1]));
         let gy_abs_dev = up(&m, &host(&gy_abs, &[1, 1, 1, spatial]));
 
-        m.set_bf16_accumulation(false);
+        let m = m.with_bf16_accumulation(false);
         let abs_f32 = ok(
             "gn bwd abs f32",
             m.group_norm_backward(&x_abs, &w_abs, &b_abs, &gy_abs_dev, 1, EPS),
@@ -656,7 +655,7 @@ mod runtime {
         ok("sync", m.sync());
         assert!(down(&abs_f32.bias)[0] > 1.05);
 
-        m.set_bf16_accumulation(true);
+        let m = m.with_bf16_accumulation(true);
         let abs_bf16 = ok(
             "gn bwd abs bf16",
             m.group_norm_backward(&x_abs, &w_abs, &b_abs, &gy_abs_dev, 1, EPS),
@@ -670,7 +669,6 @@ mod runtime {
         assert_eq!(down(&abs_bf16_again.input), down(&abs_bf16.input));
         assert_eq!(down(&abs_bf16_again.weight), down(&abs_bf16.weight));
         assert_eq!(down(&abs_bf16_again.bias), down(&abs_bf16.bias));
-        m.set_bf16_accumulation(false);
     }
 
     /// Runtime overflow-variance test ready for `MetalBackend::group_norm_backward`
@@ -686,7 +684,7 @@ mod runtime {
         let gy = up(&m, &host(&[1.0; 32], &[1, 2, 4, 4]));
 
         for bf16 in [false, true] {
-            m.set_bf16_accumulation(bf16);
+            let m = m.with_bf16_accumulation(bf16);
             let res = m.group_norm_backward(&x, &w, &b, &gy, 1, EPS);
             if matches!(
                 res,
@@ -695,7 +693,6 @@ mod runtime {
                     ..
                 })
             ) {
-                m.set_bf16_accumulation(false);
                 return;
             }
             deferred(
@@ -705,7 +702,6 @@ mod runtime {
                 "group_norm_backward",
             );
         }
-        m.set_bf16_accumulation(false);
     }
 
     #[test]
@@ -720,7 +716,7 @@ mod runtime {
         let want_fwd = ok("cpu l2 fwd ov", c.l2_normalize_forward(&x_ov, L2_EPS));
         let want_bwd = ok("cpu l2 bwd ov", c.l2_normalize_backward(&x_ov, &g_ov, L2_EPS));
         for bf16 in [false, true] {
-            m.set_bf16_accumulation(bf16);
+            let m = m.with_bf16_accumulation(bf16);
             let got_fwd = ok("metal l2 fwd ov", m.l2_normalize_forward(&dx_ov, L2_EPS));
             let got_bwd = ok("metal l2 bwd ov", m.l2_normalize_backward(&dx_ov, &dg_ov, L2_EPS));
             ok("sync", m.sync());
@@ -737,7 +733,7 @@ mod runtime {
         for eps in [1e-12f32, 1e-30f32] {
             let want_bwd_uf = ok("cpu l2 bwd uf", c.l2_normalize_backward(&x_uf, &g_uf, eps));
             for bf16 in [false, true] {
-                m.set_bf16_accumulation(bf16);
+                let m = m.with_bf16_accumulation(bf16);
                 match m.l2_normalize_backward(&dx_uf, &dg_uf, eps) {
                     Ok(got) => {
                         ok("sync", m.sync());
@@ -752,12 +748,11 @@ mod runtime {
 
         // Non-finite fail-closed
         let x_nan = up(&m, &host(&[f32::NAN, 1.0], &[1, 2]));
-        m.set_bf16_accumulation(true);
+        let m = m.with_bf16_accumulation(true);
         let r = m.l2_normalize_forward(&x_nan, L2_EPS);
         deferred(&m, "l2 fwd nan", r, "l2_normalize_forward");
         let r = m.l2_normalize_backward(&x_nan, &dg_ov, L2_EPS);
         deferred(&m, "l2 bwd nan", r, "l2_normalize_backward");
-        m.set_bf16_accumulation(false);
     }
 
     #[test]
@@ -775,7 +770,7 @@ mod runtime {
         let want_grms_bwd = ok("cpu grms bwd ov", c.gated_rms_norm_backward(&x, &z, &w, &gy, EPS));
 
         for bf16 in [false, true] {
-            m.set_bf16_accumulation(bf16);
+            let m = m.with_bf16_accumulation(bf16);
             let rtol = if bf16 { 2e-2 } else { 1e-4 };
             let got_ln = ok("metal ln fwd ov", m.layer_norm_forward(&dx, &dw, &db, EPS));
             let got_grms = ok("metal grms fwd ov", m.gated_rms_norm_forward(&dx, &dz, &dw, EPS));
@@ -796,12 +791,11 @@ mod runtime {
 
         // Non-finite fail-closed
         let x_nan = up(&m, &host(&[2.0e19, f32::NAN], &[1, 2]));
-        m.set_bf16_accumulation(true);
+        let m = m.with_bf16_accumulation(true);
         let r = m.layer_norm_forward(&x_nan, &dw, &db, EPS);
         deferred(&m, "ln fwd nan", r, "layer_norm_forward");
         let r = m.gated_rms_norm_forward(&x_nan, &dz, &dw, EPS);
         deferred(&m, "grms fwd nan", r, "gated_rms_norm_forward");
-        m.set_bf16_accumulation(false);
     }
 
     #[test]
@@ -858,7 +852,7 @@ mod runtime {
         );
 
         for bf16 in [false, true] {
-            m.set_bf16_accumulation(bf16);
+            let m = m.with_bf16_accumulation(bf16);
             let rtol = if bf16 { 2e-2 } else { 1e-4 };
             let got_ln = ok("metal ln bwd ov", m.layer_norm_backward(&dx_ln, &dw, &db, &dgy_ln, EPS));
             let got_cln = ok(
@@ -876,7 +870,7 @@ mod runtime {
 
         // Non-finite fail-closed
         let x_nan = up(&m, &host(&[2.0e19, f32::NAN, 1.0e19, -1.0e19], &[1, 4]));
-        m.set_bf16_accumulation(false);
+        let m = m.with_bf16_accumulation(false);
         let r = m.layer_norm_backward(&x_nan, &dw, &db, &dgy_ln, EPS);
         deferred(&m, "ln bwd nan", r, "layer_norm_backward");
     }

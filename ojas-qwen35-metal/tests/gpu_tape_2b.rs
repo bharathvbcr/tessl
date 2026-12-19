@@ -173,8 +173,9 @@ fn gpu_real_2b_tape_forward_backward_matches_transformers() {
     let grads = vars
         .try_map(&mut |v| {
             tape.take_grad(*v)
-                .map_err(|_| "grad error")
-                .and_then(|g| g.present().ok_or("no gradient"))
+                .map_err(|e| e.to_string())?
+                .present()
+                .ok_or_else(|| "no gradient".to_string())
         })
         .unwrap();
     drop(tape);

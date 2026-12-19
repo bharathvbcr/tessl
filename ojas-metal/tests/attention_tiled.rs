@@ -134,13 +134,13 @@ impl Operands {
     }
 }
 
-/// Whether the dispatcher runs the flash kernel for `c`: head dim 32, no
-/// key lengths, on a TensorOps device, with at least `flash_min_groups`
+/// Whether the dispatcher runs the flash kernel for `c`: head dim 16 or 32,
+/// no key lengths, on a TensorOps device, with at least `flash_min_groups`
 /// threadgroups of 32 query rows (or at least 56 threadgroups for bias).
 fn flash_dispatched(m: &MetalBackend, c: &Case) -> bool {
     let groups = (c.tq.div_ceil(32) * c.b * c.h) as u64;
     m.has_tensorops()
-        && c.d == 32
+        && matches!(c.d, 16 | 32)
         && c.lens.is_none()
         && (if c.bias.is_some() {
             groups >= 56
@@ -157,16 +157,15 @@ fn flash_dispatched(m: &MetalBackend, c: &Case) -> bool {
 fn observed_of(m: &MetalBackend, o: &Operands, causal: bool) -> (u64, u64, u64) {
     ok("sync", m.sync());
     let before = m.dispatches();
-    let kernels = (
-        m.kernel_dispatches("ojas_attn_fwd_d32"),
-        m.kernel_dispatches("ojas_attn_gen_fwd"),
-    );
+    let flash_count =
+        |m: &MetalBackend| m.kernel_dispatches("ojas_attn_fwd_d32") + m.kernel_dispatches("ojas_attn_fwd_d16");
+    let kernels = (flash_count(m), m.kernel_dispatches("ojas_attn_gen_fwd"));
     let out = ok("saving", m.attention_forward_saving(&o.q, &o.k, &o.v, o.opts(causal)));
     ok("sync", m.sync());
     drop(out);
     (
         m.dispatches() - before,
-        m.kernel_dispatches("ojas_attn_fwd_d32") - kernels.0,
+        flash_count(m) - kernels.0,
         m.kernel_dispatches("ojas_attn_gen_fwd") - kernels.1,
     )
 }
@@ -538,28 +537,25 @@ fn a_budget_without_room_for_the_partials_refuses_the_saving_form() {
         "splitk"
     );
 
-    // The inference form first: it scans the operands once, so the refusal
-    // below is measured against a warm device.
-    let (want, _) = ok(
-        "cpu",
-        cpu().attention_forward_saving(&host.q, &host.k, &host.v, host.opts(false)),
-    );
-    let scalar_before = tight.kernel_dispatches("ojas_attn_gen_fwd");
-    let inference = ok(
-        "inference",
-        tight.attention_forward(&dev.q, &dev.k, &dev.v, dev.opts(false)),
-    );
-    ok("sync", tight.sync());
-    assert_eq!(
-        tight.kernel_dispatches("ojas_attn_gen_fwd") - scalar_before,
-        1,
-        "the inference form ran the scalar kernel"
-    );
-    same_tensor("inference output", &inference, &want, tol(c.tk), 1e-4);
-    drop(inference);
-
+    // Both attention_forward and attention_forward_saving refuse with
+    // CapacityExceeded when split-K partials do not fit, rather than switching
+    // kernels under budget pressure.
     let baseline = ok("live", tight.budget().live_bytes());
     let dispatched = tight.dispatches();
+    let r = tight.attention_forward(&dev.q, &dev.k, &dev.v, dev.opts(false));
+    let err = r.err();
+    assert!(
+        matches!(err, Some(OjasError::CapacityExceeded { .. })),
+        "inference form under a tight budget: {err:?}"
+    );
+    ok("sync", tight.sync());
+    assert_eq!(ok("live", tight.budget().live_bytes()), baseline);
+    assert_eq!(
+        tight.dispatches(),
+        dispatched,
+        "inference form enqueued nothing on CapacityExceeded"
+    );
+
     let r = tight.attention_forward_saving(&dev.q, &dev.k, &dev.v, dev.opts(false));
     let err = r.err();
     assert!(

@@ -51,13 +51,7 @@ fn cfg(path: &Path, record: QuantizerRecord, activations: ActivationCheckpoint) 
 fn init(twin: &Path) -> LoraInit {
     LoraInit {
         config: config(),
-        targets: lora_targets(
-            &spec(),
-            &SafeTensors::open(twin).unwrap(),
-            PREFIX,
-            &LORA_KINDS,
-        )
-        .unwrap(),
+        targets: lora_targets(&spec(), &SafeTensors::open(twin).unwrap(), PREFIX, &LORA_KINDS).unwrap(),
         adapters: fixture_sites(&lora_file(), true),
     }
 }
@@ -83,21 +77,14 @@ fn preflighted(mut p: M) -> M {
 }
 
 fn job(t: usize, salt: usize) -> (Vec<u32>, Vec<u32>, Vec<u32>) {
-    let tokens: Vec<u32> = (0..t)
-        .map(|i| ((i * 37 + salt * 101 + 11) % 8320) as u32)
-        .collect();
+    let tokens: Vec<u32> = (0..t).map(|i| ((i * 37 + salt * 101 + 11) % 8320) as u32).collect();
     let positions: Vec<u32> = (t / 2..t).map(|p| p as u32).collect();
-    let targets = positions
-        .iter()
-        .map(|&p| tokens[(p as usize + 1) % t])
-        .collect();
+    let targets = positions.iter().map(|&p| tokens[(p as usize + 1) % t]).collect();
     (tokens, positions, targets)
 }
 
 fn bits_all(v: &[Vec<f32>]) -> Vec<Vec<u32>> {
-    v.iter()
-        .map(|x| x.iter().map(|f| f.to_bits()).collect())
-        .collect()
+    v.iter().map(|x| x.iter().map(|f| f.to_bits()).collect()).collect()
 }
 
 /// Two steps of two sequences: per step the loss bits, the gradients, the parameters after it
@@ -130,11 +117,7 @@ fn run(p: &mut M) -> Vec<Seen> {
                     },
                     hidden_at: &[],
                 };
-                let mode = if k == 0 {
-                    BankMode::Overwrite
-                } else {
-                    BankMode::Add
-                };
+                let mode = if k == 0 { BankMode::Overwrite } else { BankMode::Add };
                 let l = p.accumulate(&j, mode, None).unwrap();
                 losses.push(l.to_bits());
             }
@@ -182,11 +165,7 @@ fn pair(packed: &Path, twin: &Path, record: QuantizerRecord, config: &JsonValue,
         );
         let (mut dense, mut resident) = (preflighted(dense), preflighted(resident));
         let (a, b) = (run(&mut dense), run(&mut resident));
-        let per = if activations == ActivationCheckpoint::Off {
-            2
-        } else {
-            3
-        };
+        let per = if activations == ActivationCheckpoint::Off { 2 } else { 3 };
         for (s, (x, y)) in a.iter().zip(&b).enumerate() {
             assert_eq!(x.0, y.0, "{bits}-bit {activations:?} step {s}: losses");
             assert_eq!(x.1, y.1, "{bits}-bit {activations:?} step {s}: gradients");

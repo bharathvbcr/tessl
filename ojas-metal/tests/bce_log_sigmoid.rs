@@ -201,6 +201,9 @@ fn log_sigmoid_extremes_and_deferred_faults_match_cpu() {
     assert!(m.sync().is_ok(), "bce_loss_forward: a fault is reported once");
     assert!(matches!(
         c.bce_loss_forward(&host(&[-0.1, 0.5], &[2]), &host(&[0.0, 1.0], &[2])),
-        Err(OjasError::OutOfRange { op: "bce_loss_forward", .. })
+        Err(OjasError::OutOfRange {
+            op: "bce_loss_forward",
+            ..
+        })
     ));
 }

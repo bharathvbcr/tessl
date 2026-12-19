@@ -25,9 +25,7 @@
 mod common;
 
 use common::parity::{reference_gemm_f32, verify_inline_parity};
-use common::{
-    env_mxnxk_shapes, env_usize, fill, fill_dist, jstr, median, self_spread, Dist, SELF_SPREAD_LIMIT,
-};
+use common::{env_mxnxk_shapes, env_usize, fill, fill_dist, jstr, median, self_spread, Dist, SELF_SPREAD_LIMIT};
 use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;

@@ -31,10 +31,7 @@ fn bits(v: &[f32]) -> Vec<u32> {
 }
 
 fn fixed(run: &LoraRun) -> Vec<Vec<u32>> {
-    run.grads
-        .iter()
-        .flat_map(|(_, a, b)| [bits(a), bits(b)])
-        .collect()
+    run.grads.iter().flat_map(|(_, a, b)| [bits(a), bits(b)]).collect()
 }
 
 fn assert_same(packed: &LoraRun, dense: &LoraRun) {
@@ -110,15 +107,8 @@ fn every_frozen_weight_dequantises_to_the_fq4_field_metal() {
         };
         assert_eq!(q.backend(), BackendId::Metal, "{name}");
         assert_eq!(q.spec(), AffineSpec::q4(), "{name}");
-        assert!(
-            q.packed().device().is_some(),
-            "{name}: parts are on the device"
-        );
+        assert!(q.packed().device().is_some(), "{name}: parts are on the device");
         assert_eq!([q.rows(), q.cols()], want.shape(), "{name}");
-        assert_eq!(
-            host_bits(&m, &dequant(&m, q)),
-            want.bf16_slice().unwrap(),
-            "{name}"
-        );
+        assert_eq!(host_bits(&m, &dequant(&m, q)), want.bf16_slice().unwrap(), "{name}");
     }
 }

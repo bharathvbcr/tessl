@@ -622,17 +622,20 @@ jobs:
   # Provisioned via GitHub OIDC on single-use bare-metal Apple Silicon cloud
   # hosts (e.g. MacStadium Orka or dedicated cloud Mac hosts with Metal 4
   # command queues and M5-class TensorOps), triggered on main pushes, nightly
-  # schedules, workflow_dispatch, and pull requests carrying the maintainer-
-  # applied `run-gpu` label. `teardown-metal-gpu` runs with `if: always()` so
-  # every ephemeral host terminates immediately on completion or timeout.
+  # schedules, workflow_dispatch, and same-repository pull requests carrying
+  # the maintainer-applied `run-gpu` label. `provision-metal-gpu` is bound to
+  # the protected `gpu-runners` GitHub Environment; `teardown-metal-gpu` runs
+  # with `if: always()` (without manual approval) so every ephemeral host
+  # terminates immediately on completion or timeout.
   #
   # `bench` below remains on dedicated bare-metal (`HAS_METAL_RUNNER`) because
   # cloud throughput measurements are out of scope for ephemeral hosts.
-  # tests/ci_workflow_gates.rs holds every non-hosted job to an explicit guard.
+  # tests/ci_workflow_gates.rs holds every non-hosted job and PR OIDC job to an explicit guard.
   # ---------------------------------------------------------------------------
   provision-metal-gpu:
     name: provision ephemeral Apple Silicon Metal 4 runner
-    if: ${{ vars.EPHEMERAL_METAL_RUNNER_ENABLED == 'true' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'run-gpu'))) }}
+    if: ${{ vars.EPHEMERAL_METAL_RUNNER_ENABLED == 'true' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'run-gpu'))) }}
+    environment: gpu-runners
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -688,7 +691,7 @@ jobs:
   gpu:
     name: GPU suite on ephemeral bare-metal Apple Silicon
     needs: provision-metal-gpu
-    if: ${{ vars.EPHEMERAL_METAL_RUNNER_ENABLED == 'true' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'run-gpu'))) }}
+    if: ${{ vars.EPHEMERAL_METAL_RUNNER_ENABLED == 'true' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'run-gpu'))) }}
     runs-on: ${{ needs.provision-metal-gpu.outputs.runner_label }}
     timeout-minutes: 90
     permissions:
@@ -800,7 +803,7 @@ jobs:
   teardown-metal-gpu:
     name: teardown ephemeral Apple Silicon Metal 4 runner
     needs: [provision-metal-gpu, gpu]
-    if: ${{ always() && needs.provision-metal-gpu.outputs.instance_id != '' }}
+    if: ${{ always() && needs.provision-metal-gpu.outputs.instance_id != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

@@ -20,7 +20,11 @@ use std::path::PathBuf;
 const GUARD: &str = "vars.HAS_METAL_RUNNER == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)";
 
 /// The canonical `if:` expression for ephemeral cloud GPU jobs (`gpu`), whitespace-normalised.
-const EPHEMERAL_GPU_GUARD: &str = "vars.EPHEMERAL_METAL_RUNNER_ENABLED == 'true' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'run-gpu')))";
+const EPHEMERAL_GPU_GUARD: &str = "vars.EPHEMERAL_METAL_RUNNER_ENABLED == 'true' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'run-gpu')))";
+
+/// Same-repository pull-request conjunction clause used by `if:` guards (e.g. teardown OIDC jobs).
+const SAME_REPO_PR_CLAUSE: &str =
+    "(github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)";
 
 const HOSTED_PREFIXES: &[&str] = &["macos-", "ubuntu-", "windows-"];
 
@@ -29,6 +33,9 @@ struct Job {
     id: String,
     hosted: bool,
     guarded: bool,
+    same_repo_pr_guarded: bool,
+    has_environment: bool,
+    has_id_token_write: bool,
 }
 
 fn indent(line: &str) -> usize {
@@ -132,7 +139,7 @@ fn runs_on_is_hosted(value: &str) -> bool {
     any
 }
 
-fn guard_matches(value: &str) -> bool {
+fn normalize_if_expr(value: &str) -> String {
     let v = value.trim();
     let v = v
         .strip_prefix('"')
@@ -143,8 +150,196 @@ fn guard_matches(value: &str) -> bool {
         Some(inner) => inner.trim(),
         None => v,
     };
-    let normalized = norm(v);
+    norm(v)
+}
+
+fn guard_matches(value: &str) -> bool {
+    let normalized = normalize_if_expr(value);
     normalized == GUARD || normalized == EPHEMERAL_GPU_GUARD
+}
+
+/// Split an expression on top-level `&&` operators. Returns `None` if a top-level
+/// `||` is present (which could bypass the conjunction).
+fn top_level_and_terms(expr: &str) -> Option<Vec<&str>> {
+    let bytes = expr.as_bytes();
+    let mut terms = Vec::new();
+    let mut start = 0;
+    let mut depth: usize = 0;
+    let mut quote: Option<u8> = None;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        match quote {
+            Some(q) if b == q => quote = None,
+            Some(_) => {}
+            None if b == b'\'' || b == b'"' => quote = Some(b),
+            None if b == b'(' => depth += 1,
+            None if b == b')' => depth = depth.saturating_sub(1),
+            None if depth == 0 && i + 1 < bytes.len() && b == b'|' && bytes[i + 1] == b'|' => {
+                return None;
+            }
+            None if depth == 0 && i + 1 < bytes.len() && b == b'&' && bytes[i + 1] == b'&' => {
+                terms.push(expr[start..i].trim());
+                i += 2;
+                start = i;
+                continue;
+            }
+            None => {}
+        }
+        i += 1;
+    }
+    terms.push(expr[start..].trim());
+    Some(terms)
+}
+
+fn if_enforces_same_repo_pr(value: &str) -> bool {
+    let normalized = normalize_if_expr(value);
+    if normalized == GUARD || normalized == EPHEMERAL_GPU_GUARD {
+        return true;
+    }
+    top_level_and_terms(&normalized).is_some_and(|terms| {
+        terms.iter().any(|t| {
+            *t == SAME_REPO_PR_CLAUSE
+                || *t == "github.event.pull_request.head.repo.full_name == github.repository"
+                || *t == "github.event_name != 'pull_request'"
+        })
+    })
+}
+
+fn environment_is_declared(lines: &[&str], env_indent: usize, inline: &str) -> bool {
+    let clean = unquote(strip_comment(inline).trim());
+    if !clean.is_empty() && !matches!(clean, "{}" | "null" | "~") {
+        return true;
+    }
+    for l in &lines[1..] {
+        if is_blank_or_comment(l) {
+            continue;
+        }
+        if indent(l) <= env_indent {
+            break;
+        }
+        if let Some((k, v)) = split_key(l) {
+            if k == "name" {
+                let name = unquote(strip_comment(&v).trim());
+                if !name.is_empty() && !matches!(name, "null" | "~") {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn permissions_grants_id_token_write(lines: &[&str], perm_indent: usize, inline: &str) -> bool {
+    let clean = unquote(strip_comment(inline).trim());
+    if clean == "write-all" {
+        return true;
+    }
+    if let Some(inner) = clean.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
+        for entry in inner.split(',') {
+            if let Some((k, v)) = entry.split_once(':') {
+                if unquote(k.trim()) == "id-token" && unquote(v.trim()) == "write" {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+    if !clean.is_empty() {
+        return false;
+    }
+    for l in &lines[1..] {
+        if is_blank_or_comment(l) {
+            continue;
+        }
+        if indent(l) <= perm_indent {
+            break;
+        }
+        if let Some((k, v)) = split_key(l) {
+            if k == "id-token" && unquote(strip_comment(&v).trim()) == "write" {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn workflow_has_pull_request_trigger(text: &str) -> bool {
+    let lines: Vec<&str> = text.lines().collect();
+    for (i, line) in lines.iter().enumerate() {
+        if is_blank_or_comment(line) || indent(line) != 0 {
+            continue;
+        }
+        let Some((key, inline)) = split_key(line) else {
+            continue;
+        };
+        if key != "on" {
+            continue;
+        }
+        let clean = strip_comment(&inline).trim();
+        if !clean.is_empty() {
+            let cleaned: String = clean
+                .chars()
+                .map(|c| {
+                    if matches!(c, '[' | ']' | ',' | '"' | '\'') {
+                        ' '
+                    } else {
+                        c
+                    }
+                })
+                .collect();
+            return cleaned
+                .split_whitespace()
+                .any(|t| matches!(t, "pull_request" | "pull_request_target"));
+        }
+        let trigger_indent = lines[i + 1..]
+            .iter()
+            .take_while(|l| is_blank_or_comment(l) || indent(l) > 0)
+            .find(|l| !is_blank_or_comment(l))
+            .map(|l| indent(l));
+        let Some(ti) = trigger_indent else {
+            return false;
+        };
+        for next in &lines[i + 1..] {
+            if is_blank_or_comment(next) {
+                continue;
+            }
+            if indent(next) == 0 {
+                break;
+            }
+            if indent(next) != ti {
+                continue;
+            }
+            let trimmed = next[ti..].trim();
+            if let Some(after_dash) = trimmed.strip_prefix('-') {
+                let item = unquote(strip_comment(after_dash).trim());
+                if matches!(item, "pull_request" | "pull_request_target") {
+                    return true;
+                }
+            } else if let Some((tk, _)) = split_key(trimmed) {
+                if matches!(tk.as_str(), "pull_request" | "pull_request_target") {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+    false
+}
+
+fn top_level_grants_id_token_write(text: &str) -> bool {
+    let lines: Vec<&str> = text.lines().collect();
+    for (i, line) in lines.iter().enumerate() {
+        if is_blank_or_comment(line) || indent(line) != 0 {
+            continue;
+        }
+        if let Some((key, inline)) = split_key(line) {
+            if key == "permissions" {
+                return permissions_grants_id_token_write(&lines[i..], 0, &inline);
+            }
+        }
+    }
+    false
 }
 
 fn parse_jobs(text: &str) -> Vec<Job> {
@@ -162,6 +357,7 @@ fn parse_jobs(text: &str) -> Vec<Job> {
     let Some(job_indent) = section.iter().find(|l| !is_blank_or_comment(l)).map(|l| indent(l)) else {
         return Vec::new();
     };
+    let top_id_token_write = top_level_grants_id_token_write(text);
     let mut jobs = Vec::new();
     let mut i = 0;
     while i < section.len() {
@@ -179,7 +375,7 @@ fn parse_jobs(text: &str) -> Vec<Job> {
             .iter()
             .position(|l| !is_blank_or_comment(l) && indent(l) <= job_indent)
             .map_or(section.len(), |n| i + 1 + n);
-        jobs.push(analyse(&id, &section[i + 1..end]));
+        jobs.push(analyse(&id, &section[i + 1..end], top_id_token_write));
         i = end;
     }
     jobs
@@ -213,10 +409,12 @@ fn with_runs_on_is_hosted(lines: &[&str], with_indent: usize) -> bool {
     false
 }
 
-fn analyse(id: &str, body: &[&str]) -> Job {
+fn analyse(id: &str, body: &[&str], top_id_token_write: bool) -> Job {
     let prop_indent = body.iter().find(|l| !is_blank_or_comment(l)).map(|l| indent(l));
     let (mut hosted, mut guarded, mut uses) = (false, false, false);
     let (mut pinned_reusable, mut with_hosted) = (false, false);
+    let (mut same_repo_pr_guarded, mut has_environment) = (false, false);
+    let mut job_id_token_write: Option<bool> = None;
     if let Some(pi) = prop_indent {
         for (n, l) in body.iter().enumerate() {
             if is_blank_or_comment(l) || indent(l) != pi {
@@ -225,7 +423,15 @@ fn analyse(id: &str, body: &[&str]) -> Job {
             let Some((key, inline)) = split_key(l) else { continue };
             match key.as_str() {
                 "runs-on" => hosted = runs_on_is_hosted(&value_of(&body[n..], pi, &inline)),
-                "if" => guarded = guard_matches(&value_of(&body[n..], pi, &inline)),
+                "if" => {
+                    let val = value_of(&body[n..], pi, &inline);
+                    guarded = guard_matches(&val);
+                    same_repo_pr_guarded = if_enforces_same_repo_pr(&val);
+                }
+                "environment" => has_environment = environment_is_declared(&body[n..], pi, &inline),
+                "permissions" => {
+                    job_id_token_write = Some(permissions_grants_id_token_write(&body[n..], pi, &inline));
+                }
                 "uses" => {
                     uses = true;
                     pinned_reusable = is_pinned_ojas_reusable(&inline);
@@ -239,6 +445,9 @@ fn analyse(id: &str, body: &[&str]) -> Job {
         id: id.to_string(),
         hosted: if uses { pinned_reusable && with_hosted } else { hosted },
         guarded,
+        same_repo_pr_guarded,
+        has_environment,
+        has_id_token_write: job_id_token_write.unwrap_or(top_id_token_write),
     }
 }
 
@@ -247,6 +456,20 @@ fn violations(text: &str) -> Vec<String> {
     parse_jobs(text)
         .into_iter()
         .filter(|j| !j.hosted && !j.guarded)
+        .map(|j| j.id)
+        .collect()
+}
+
+/// Jobs on `pull_request`-triggered workflows that grant `id-token: write`
+/// without either enforcing a same-repository PR guard or declaring a protected
+/// `environment:`.
+fn id_token_pr_violations(text: &str) -> Vec<String> {
+    if !workflow_has_pull_request_trigger(text) {
+        return Vec::new();
+    }
+    parse_jobs(text)
+        .into_iter()
+        .filter(|j| j.has_id_token_write && !j.same_repo_pr_guarded && !j.has_environment)
         .map(|j| j.id)
         .collect()
 }
@@ -293,8 +516,21 @@ fn the_real_ci_workflow_guards_gpu_and_bench_and_hosts_the_rest() {
             .iter()
             .find(|j| j.id == id)
             .unwrap_or_else(|| panic!("job {id} not parsed"));
-        assert!(j.hosted, "{j:?}");
+        assert!(j.hosted && j.has_id_token_write && j.same_repo_pr_guarded, "{j:?}");
     }
+    let provision = jobs
+        .iter()
+        .find(|j| j.id == "provision-metal-gpu")
+        .expect("provision-metal-gpu");
+    assert!(provision.guarded && provision.has_environment, "{provision:?}");
+    let teardown = jobs
+        .iter()
+        .find(|j| j.id == "teardown-metal-gpu")
+        .expect("teardown-metal-gpu");
+    assert!(
+        !teardown.has_environment,
+        "teardown must not block cleanup on manual environment approval: {teardown:?}"
+    );
     for id in ["fmt", "kernel-emulator", "check", "go", "msrv"] {
         let j = jobs
             .iter()
@@ -375,6 +611,10 @@ fn adversarial_variants_are_rejected() {
         (
             "ephemeral gpu variable gate only",
             wf("  a:\n    if: ${{ vars.EPHEMERAL_METAL_RUNNER_ENABLED == 'true' }}\n    runs-on: self-hosted\n"),
+        ),
+        (
+            "ephemeral gpu label-only pull_request guard without same-repo check",
+            wf("  a:\n    if: ${{ vars.EPHEMERAL_METAL_RUNNER_ENABLED == 'true' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'run-gpu'))) }}\n    runs-on: ${{ needs.provision-metal-gpu.outputs.runner_label }}\n"),
         ),
         ("lookalike prefix", wf("  a:\n    runs-on: macosx\n")),
     ];
@@ -873,6 +1113,74 @@ fn planted_checkout_without_persist_credentials_false_is_rejected() {
         "valid checkouts must pass: {:?}",
         checkout_persist_credentials_violations(&ok)
     );
+}
+
+#[test]
+fn every_pull_request_id_token_job_is_same_repo_guarded_or_environment_gated() {
+    let files = workflow_files();
+    assert!(files.iter().any(|(n, _)| n == "ci.yml"), "ci.yml must be scanned");
+    for (name, text) in &files {
+        let v = id_token_pr_violations(text);
+        assert!(
+            v.is_empty(),
+            "{name}: pull_request workflow jobs granting id-token: write without same-repo guard or environment: {v:?}"
+        );
+    }
+}
+
+#[test]
+fn planted_unprotected_id_token_pr_jobs_are_rejected() {
+    let bad = [
+        (
+            "pr workflow id-token write without guard or environment",
+            "name: x\non:\n  pull_request:\n    types: [opened, synchronize]\njobs:\n  a:\n    runs-on: ubuntu-latest\n    permissions:\n      contents: read\n      id-token: write\n",
+        ),
+        (
+            "pr workflow id-token write with label-only guard",
+            "name: x\non: [push, pull_request]\njobs:\n  a:\n    if: ${{ vars.EPHEMERAL_METAL_RUNNER_ENABLED == 'true' && (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'run-gpu')) }}\n    runs-on: ubuntu-latest\n    permissions:\n      id-token: write\n",
+        ),
+        (
+            "pr workflow id-token write with top-level or bypass",
+            "name: x\non: pull_request\njobs:\n  a:\n    if: ${{ true || (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}\n    runs-on: ubuntu-latest\n    permissions:\n      id-token: write\n",
+        ),
+        (
+            "pr workflow id-token write with empty environment",
+            "name: x\non:\n  pull_request:\njobs:\n  a:\n    environment:\n    runs-on: ubuntu-latest\n    permissions:\n      id-token: write\n",
+        ),
+        (
+            "pr workflow inherited top-level id-token write",
+            "name: x\non:\n  pull_request:\npermissions:\n  id-token: write\njobs:\n  a:\n    runs-on: ubuntu-latest\n",
+        ),
+    ];
+    for (what, text) in bad {
+        assert_eq!(id_token_pr_violations(text), ["a"], "{what} must be rejected");
+    }
+
+    let ok = [
+        (
+            "pr workflow id-token write with scalar environment",
+            "name: x\non:\n  pull_request:\njobs:\n  a:\n    environment: gpu-runners\n    runs-on: ubuntu-latest\n    permissions:\n      id-token: write\n",
+        ),
+        (
+            "pr workflow id-token write with mapping environment",
+            "name: x\non:\n  pull_request:\njobs:\n  a:\n    environment:\n      name: gpu-runners\n    runs-on: ubuntu-latest\n    permissions:\n      id-token: write\n",
+        ),
+        (
+            "pr workflow id-token write with same-repo teardown guard",
+            "name: x\non:\n  pull_request:\njobs:\n  a:\n    if: ${{ always() && needs.provision.outputs.instance_id != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}\n    runs-on: ubuntu-latest\n    permissions:\n      id-token: write\n",
+        ),
+        (
+            "push-only workflow id-token write",
+            "name: x\non:\n  push:\n    branches: [main]\njobs:\n  a:\n    runs-on: ubuntu-latest\n    permissions:\n      id-token: write\n",
+        ),
+    ];
+    for (what, text) in ok {
+        assert!(
+            id_token_pr_violations(text).is_empty(),
+            "{what} must pass: {:?}",
+            id_token_pr_violations(text)
+        );
+    }
 }
 
 #[test]

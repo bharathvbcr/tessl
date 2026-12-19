@@ -25,6 +25,7 @@ const RMS_NORM: &str = include_str!("../kernels/rms_norm.metal");
 const SOFTCAP_SAMPLE: &str = include_str!("../kernels/softcap_sample.metal");
 const SIMD_GEMM: &str = include_str!("../kernels/matmul_simdgroup.metal");
 const UTILS: &str = include_str!("../kernels/utils.metal");
+const KV_CACHE: &str = include_str!("../kernels/kv_cache.metal");
 const KV_STORE: &str = include_str!("../kernels/kv_store.metal");
 const QKV_ROPE: &str = include_str!("../kernels/rms_qkv_rope.metal");
 const ATTN_DECODE: &str = include_str!("../kernels/flash_attn_decode.metal");
@@ -103,6 +104,7 @@ const INSPECTED_KERNELS: &[&str] = &[
     "gemv_q8.metal",
     "gqa_decode.metal",
     "i8_w8a8.metal",
+    "kv_cache.metal",
     "kv_store.metal",
     "linear_q_affine.metal",
     "matmul_simdgroup.metal",
@@ -481,6 +483,32 @@ fn attention_and_kv_cache_offsets_are_widened_before_multiplication() {
         KV_STORE,
         "if (dst_offset + count > capacity) return;",
         "KV store bounds test",
+    );
+
+    require(
+        KV_CACHE,
+        "const ulong dst_idx = (ulong)b * cap_span + (ulong)slot * row + (ulong)(r - t * row);",
+        "typed KV ring write offset",
+    );
+    require(
+        KV_CACHE,
+        "const ulong kb = (((ulong)b * cap + j % cap) * kv_heads + kh) * d;",
+        "typed cached attention KV offset",
+    );
+    require(
+        KV_CACHE,
+        "const ulong dst_idx = (ulong)slot * row + (ulong)col;",
+        "paged KV write offset",
+    );
+    require(
+        KV_CACHE,
+        "const ulong kb = (((ulong)phys_blk * block_size + blk_off) * kv_heads + kh) * d;",
+        "paged attention KV pool offset",
+    );
+    require(
+        KV_CACHE,
+        "const ulong at = pb + (ulong)s * (d + 2u);",
+        "KV split-merge partial offset",
     );
 
     require(
@@ -1019,6 +1047,20 @@ fn dequant_affine_offsets_are_widened() {
     forbid(DEQUANT_AFFINE, "const uint first", "dequant_affine first code index");
     forbid(DEQUANT_AFFINE, "const uint group", "dequant_affine group index");
     require(DEQUANT_RS, "if words > u32::MAX as usize {", "dequant host word bound");
+    require(
+        DEQUANT_RS,
+        "if elems > u32::MAX as usize {",
+        "dequant_fp8 host elem bound",
+    );
+    for (needle, what) in [
+        ("if (gid >= n_elems) return;", "fp8 grid guard"),
+        ("const ulong elem = (ulong)gid;", "fp8 elem index"),
+        ("const ulong group = elem >> group_shift;", "fp8 group index"),
+        ("data[(ulong)data_first + elem]", "fp8 data index"),
+        ("scales[(ulong)scales_first + group]", "fp8 scales index"),
+    ] {
+        require(DEQUANT_AFFINE, needle, what);
+    }
     // `plan` drops its whole-word check on this premise: every group size is a power of two, a
     // multiple of 8 and at least 32 (the smallest the kernel is documented and tested for).
     require(

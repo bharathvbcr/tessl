@@ -840,8 +840,8 @@ impl DeviceBuffer for SharedBuf {
         self
     }
 
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
+    fn as_any_mut(&mut self) -> Option<&mut dyn Any> {
+        Some(self)
     }
 }
 
@@ -944,6 +944,18 @@ mod tests {
             map_host_access_error(poisoned, 7, fence),
             FenceError::Poisoned
         ));
+    }
+
+    /// `DeviceBuffer::as_any_mut` opts `SharedBuf` in to the mutable downcast
+    /// (the trait default is `None`), and it recovers the same allocation.
+    #[test]
+    fn as_any_mut_downcasts_to_the_same_shared_buf() {
+        let rt = GpuRuntime::new().unwrap();
+        let mut buf = SharedAlloc::new(&rt, 64).unwrap().into_shared_buf();
+        let ptr = buf.host_ptr();
+        let any = DeviceBuffer::as_any_mut(&mut buf).expect("SharedBuf opts in to as_any_mut");
+        let back = any.downcast_mut::<SharedBuf>().expect("downcasts to SharedBuf");
+        assert_eq!(back.host_ptr(), ptr);
     }
 
     fn bits(i: usize) -> u32 {

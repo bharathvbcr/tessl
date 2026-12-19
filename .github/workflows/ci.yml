@@ -36,15 +36,15 @@ on:
   workflow_dispatch:
     inputs:
       ojas_ref:
-        description: ojas ref
-        default: main
+        description: Optional ojas ref override (leave empty to use the pinned rev in Cargo.toml)
+        default: ''
 
 permissions:
   contents: read
 
 env:
   CARGO_TERM_COLOR: always
-  OJAS_REF: ${{ inputs.ojas_ref || 'main' }}
+  OJAS_REF: ${{ inputs.ojas_ref }}
 
 # A push to main or nightly schedule always finishes; superseded PR runs cancel.
 concurrency:
@@ -69,12 +69,14 @@ jobs:
           path: code/research/tessl
           persist-credentials: false
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: ${{ inputs.ojas_ref != '' }}
         with:
           repository: bharathvbcr/ojas
-          ref: ${{ env.OJAS_REF }}
+          ref: ${{ inputs.ojas_ref }}
           path: code/research/ojas
           persist-credentials: false
       - name: Configure sibling ojas patch overrides
+        if: ${{ inputs.ojas_ref != '' }}
         run: |
           mkdir -p ../.cargo
           sed 's|"\.\./ojas/|"ojas/|g' .cargo/config.local.toml.example > ../.cargo/config.toml
@@ -134,16 +136,19 @@ jobs:
           cargo metadata --locked --format-version 1 >/dev/null
           ./scripts/check_siblings.sh --network
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: ${{ inputs.ojas_ref != '' }}
         with:
           repository: bharathvbcr/ojas
-          ref: ${{ env.OJAS_REF }}
+          ref: ${{ inputs.ojas_ref }}
           path: code/research/ojas
           persist-credentials: false
       - name: Configure sibling ojas patch overrides
+        if: ${{ inputs.ojas_ref != '' }}
         run: |
           mkdir -p ../.cargo
           sed 's|"\.\./ojas/|"ojas/|g' .cargo/config.local.toml.example > ../.cargo/config.toml
       - name: Sibling checkouts resolve (ojas)
+        if: ${{ inputs.ojas_ref != '' }}
         run: ./scripts/check_siblings.sh --network
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -173,12 +178,14 @@ jobs:
           path: code/research/tessl
           persist-credentials: false
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: ${{ inputs.ojas_ref != '' }}
         with:
           repository: bharathvbcr/ojas
-          ref: ${{ env.OJAS_REF }}
+          ref: ${{ inputs.ojas_ref }}
           path: code/research/ojas
           persist-credentials: false
       - name: Configure sibling ojas patch overrides
+        if: ${{ inputs.ojas_ref != '' }}
         run: |
           mkdir -p ../.cargo
           sed 's|"\.\./ojas/|"ojas/|g' .cargo/config.local.toml.example > ../.cargo/config.toml
@@ -325,12 +332,14 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: ${{ inputs.ojas_ref != '' }}
         with:
           repository: bharathvbcr/ojas
-          ref: ${{ env.OJAS_REF }}
+          ref: ${{ inputs.ojas_ref }}
           path: code/research/ojas
           persist-credentials: false
       - name: Configure sibling ojas patch overrides
+        if: ${{ inputs.ojas_ref != '' }}
         run: |
           mkdir -p ../.cargo
           sed 's|"\.\./ojas/|"ojas/|g' .cargo/config.local.toml.example > ../.cargo/config.toml
@@ -486,12 +495,14 @@ jobs:
           path: code/research/tessl
           persist-credentials: false
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: ${{ inputs.ojas_ref != '' }}
         with:
           repository: bharathvbcr/ojas
-          ref: ${{ env.OJAS_REF }}
+          ref: ${{ inputs.ojas_ref }}
           path: code/research/ojas
           persist-credentials: false
       - name: Configure sibling ojas patch overrides
+        if: ${{ inputs.ojas_ref != '' }}
         run: |
           mkdir -p ../.cargo
           sed 's|"\.\./ojas/|"ojas/|g' .cargo/config.local.toml.example > ../.cargo/config.toml
@@ -671,12 +682,14 @@ jobs:
           path: code/research/tessl
           persist-credentials: false
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: ${{ inputs.ojas_ref != '' }}
         with:
           repository: bharathvbcr/ojas
-          ref: ${{ env.OJAS_REF }}
+          ref: ${{ inputs.ojas_ref }}
           path: code/research/ojas
           persist-credentials: false
       - name: Configure sibling ojas patch overrides
+        if: ${{ inputs.ojas_ref != '' }}
         run: |
           mkdir -p ../.cargo
           sed 's|"\.\./ojas/|"ojas/|g' .cargo/config.local.toml.example > ../.cargo/config.toml
@@ -817,12 +830,14 @@ jobs:
           path: code/research/tessl
           persist-credentials: false
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: ${{ inputs.ojas_ref != '' }}
         with:
           repository: bharathvbcr/ojas
-          ref: ${{ env.OJAS_REF }}
+          ref: ${{ inputs.ojas_ref }}
           path: code/research/ojas
           persist-credentials: false
       - name: Configure sibling ojas patch overrides
+        if: ${{ inputs.ojas_ref != '' }}
         run: |
           mkdir -p ../.cargo
           sed 's|"\.\./ojas/|"ojas/|g' .cargo/config.local.toml.example > ../.cargo/config.toml
@@ -903,12 +918,14 @@ jobs:
           path: code/research/tessl
           persist-credentials: false
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: ${{ inputs.ojas_ref != '' }}
         with:
           repository: bharathvbcr/ojas
-          ref: ${{ env.OJAS_REF }}
+          ref: ${{ inputs.ojas_ref }}
           path: code/research/ojas
           persist-credentials: false
       - name: Configure sibling ojas patch overrides
+        if: ${{ inputs.ojas_ref != '' }}
         run: |
           mkdir -p ../.cargo
           sed 's|"\.\./ojas/|"ojas/|g' .cargo/config.local.toml.example > ../.cargo/config.toml
@@ -949,9 +966,9 @@ jobs:
       timeout-minutes: 30
       checkout-path: code/research/tessl
       working-directory: code/research/tessl
-      doc-args-list: '--config .cargo/config.local.toml.example'
+      doc-args-list: ${{ inputs.ojas_ref != '' && '--config .cargo/config.local.toml.example' || '--locked' }}
       install-metal-toolchain: true
-      checkout-ojas: true
+      checkout-ojas: ${{ inputs.ojas_ref != '' }}
       ojas-ref: ${{ inputs.ojas_ref || 'main' }}
 
   # Uses the pinned canonical deny baseline and merger from bharathvbcr/ojas,
@@ -984,10 +1001,20 @@ jobs:
           path: .ci-policy
           persist-credentials: false
 
+      - name: Resolve pinned ojas rev from Cargo.toml
+        id: ojas_rev
+        shell: bash
+        working-directory: code/research/tessl
+        run: |
+          set -euo pipefail
+          rev=$(sed -n 's/.*git = "https:\/\/github\.com\/bharathvbcr\/ojas\.git", rev = "\([0-9a-f]\{40\}\)".*/\1/p' Cargo.toml | head -n 1)
+          test -n "$rev"
+          printf 'rev=%s\n' "$rev" >> "$GITHUB_OUTPUT"
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: bharathvbcr/ojas
-          ref: ${{ inputs.ojas_ref || 'main' }}
+          ref: ${{ inputs.ojas_ref || steps.ojas_rev.outputs.rev }}
           path: code/research/ojas
           persist-credentials: false
 

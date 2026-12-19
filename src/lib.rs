@@ -240,6 +240,8 @@
 //! If you add an `unsafe` block that is not a bare message send, it belongs in
 //! the second class: write the comment.
 
+#![deny(missing_docs)]
+
 pub mod ab_flags;
 pub mod attn_prefill_bf16;
 pub mod attn_train;

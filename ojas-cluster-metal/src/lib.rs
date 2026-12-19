@@ -4,6 +4,7 @@
 //! engine fails closed with [`ojas_core::OjasError::Unsupported`].
 
 #![forbid(unsafe_code)]
+#![deny(missing_docs)]
 
 #[cfg(not(all(target_os = "macos", feature = "metal")))]
 use ojas_core::{Budget, OjasError};

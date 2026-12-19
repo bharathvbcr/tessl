@@ -205,7 +205,9 @@ impl Matrix {
 /// `2^(depth-8)` above eight bits).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Range {
+    /// Video/studio range (Y in `16..=235`, Cb/Cr in `16..=240` for 8-bit).
     Limited,
+    /// Full-swing/JPEG range (`0..=255` for 8-bit).
     Full,
 }
 
@@ -258,6 +260,7 @@ pub enum Chroma {
 /// A sample format the converter accepts: bit depth and chroma layout.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Layout {
+    /// Chroma subsampling geometry (e.g. 4:2:0, 4:2:2, 4:4:4).
     pub chroma: Chroma,
     /// 8 or 10.
     pub depth: u8,
@@ -279,10 +282,15 @@ pub enum Threads {
 /// The settings of a conversion.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Params {
+    /// YCbCr-to-RGB color matrix coefficients.
     pub matrix: Matrix,
+    /// Quantization range (limited or full) of the input YCbCr samples.
     pub range: Range,
+    /// Target swscale rounding/arithmetic flavor.
     pub flavor: Flavor,
+    /// Chroma upsampling filter applied for subsampled layouts.
     pub filter: ChromaFilter,
+    /// Threading strategy for frame conversion.
     pub threads: Threads,
 }
 
@@ -308,25 +316,46 @@ pub enum YuvError {
     /// leaves the last column of an odd-width 8-bit picture unwritten and
     /// resamples chroma unevenly for an odd height, which this module does not
     /// reproduce; H.264 and HEVC cannot code those shapes).
-    Size { width: usize, height: usize },
+    Size {
+        /// Unsupported frame width in pixels.
+        width: usize,
+        /// Unsupported frame height in pixels.
+        height: usize,
+    },
     /// A 10-bit 4:2:0 picture shorter than the heights the vertical chroma filter
     /// was measured for (14 rows for bicubic, 8 for bilinear): below them the
     /// scaler builds another filter.
     TooShort {
+        /// Actual picture height in pixels.
         height: usize,
+        /// Active vertical chroma filter.
         filter: ChromaFilter,
+        /// Minimum supported height in pixels for `filter`.
         min: usize,
     },
     /// A bit depth other than 8 or 10.
-    Depth { depth: u8 },
+    Depth {
+        /// Unsupported sample bit depth.
+        depth: u8,
+    },
     /// A plane is shorter than its stride and height need.
     Plane {
+        /// Name of the undersized plane (`"y"` or `"uv"`).
         plane: &'static str,
+        /// Actual number of samples provided in the slice.
         have: usize,
+        /// Minimum number of samples required by stride and height.
         need: usize,
     },
     /// A sample does not fit the bit depth.
-    Sample { plane: &'static str, value: u32, depth: u8 },
+    Sample {
+        /// Name of the plane containing the out-of-range sample.
+        plane: &'static str,
+        /// Out-of-range sample value encountered.
+        value: u32,
+        /// Declared bit depth of the picture.
+        depth: u8,
+    },
 }
 
 impl fmt::Display for YuvError {
@@ -385,12 +414,19 @@ impl Sample for u16 {
 /// each row starts `*_stride` samples after the last.
 #[derive(Clone, Copy, Debug)]
 pub struct Picture<'a, T: Sample> {
+    /// Picture width in luma samples.
     pub width: usize,
+    /// Picture height in luma samples.
     pub height: usize,
+    /// Chroma subsampling and bit-depth layout.
     pub layout: Layout,
+    /// Luma (`Y`) plane samples.
     pub y: &'a [T],
+    /// Row stride of `y` in samples.
     pub y_stride: usize,
+    /// Interleaved chroma (`CbCr` / `UV`) plane samples.
     pub uv: &'a [T],
+    /// Row stride of `uv` in samples.
     pub uv_stride: usize,
 }
 
@@ -399,11 +435,17 @@ pub struct Picture<'a, T: Sample> {
 /// each row starts `*_stride` bytes after the last.
 #[derive(Clone, Copy, Debug)]
 pub struct Nv12<'a> {
+    /// Picture width in luma pixels.
     pub width: usize,
+    /// Picture height in luma pixels.
     pub height: usize,
+    /// 8-bit luma (`Y`) plane bytes.
     pub y: &'a [u8],
+    /// Row stride of `y` in bytes.
     pub y_stride: usize,
+    /// 8-bit interleaved chroma (`UV`) plane bytes.
     pub uv: &'a [u8],
+    /// Row stride of `uv` in bytes.
     pub uv_stride: usize,
 }
 

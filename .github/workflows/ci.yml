@@ -111,6 +111,9 @@ jobs:
       - name: Go and Cargo gusset versions match
         run: ./scripts/check_gusset_parity.sh
 
+      - name: Generated docs are up to date
+        run: python3 scripts/sync_docs.py --check
+
   # ---------------------------------------------------------------------------
   # Fast Linux checks for the ojas adapter crates and ojas-test-support:
   # runs ojas-test-support clippy + tests and verifies that ojas-metal and
@@ -161,6 +164,13 @@ jobs:
         run: cargo check --no-default-features -p ojas-metal -p ojas-cluster-metal
       - name: Verify adapter crates.io packaging (ojas-metal, ojas-cluster-metal, ojas-qwen35-metal)
         run: ./scripts/publish_adapters.sh --list-only --allow-dirty
+      - name: Rustdoc and doc tests (Linux stubs + test-support)
+        run: |
+          cargo doc --no-deps --no-default-features -p ojas-metal -p ojas-cluster-metal
+          cargo doc --no-deps --manifest-path ojas-test-support/Cargo.toml
+          cargo test --doc --manifest-path ojas-test-support/Cargo.toml
+        env:
+          RUSTDOCFLAGS: -D warnings
 
   # ---------------------------------------------------------------------------
   # Dedicated macOS job for the three ojas workspace adapter crates in parallel
@@ -428,6 +438,9 @@ jobs:
           cargo doc --no-deps --features quant-prep
         env:
           RUSTDOCFLAGS: -D warnings
+
+      - name: Doc tests
+        run: cargo test --doc
 
       - name: Device-free tests, device hidden
         # Every cargo test that constructs no GpuRuntime, run on every push

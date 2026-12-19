@@ -7,8 +7,16 @@
 //! LM head of inference, written once in `Qwen35Model::layer` for the
 //! prefill, the staged prefill and decode alike, and what
 //! `tests/qwen35_model.rs` checks end to end against transformers' logits.
-//! Training (ojas's Tape over `ojas-metal`; tessl's own step retired with ABI 14)
-//! runs the training kernels, not this forward.
+//!
+//! # Scope (ABI 14)
+//!
+//! Whole-model Qwen3.5 training steps, gradient banks, and host AdamW retired
+//! in [`crate::capi::TESSL_ABI_VERSION`] 14 to `ojas` (`TapeStepProvider` in
+//! `ojas-model` over `ojas-metal`). `tessl` retains inference here, parameter
+//! table inspection and read/write (`Qwen35Model::parameter_table`,
+//! `read_parameter_host`, `write_parameter_host`), and the per-op training
+//! kernel modules: [`crate::qwen35_bwd`], [`crate::gdn_train`],
+//! [`crate::attn_train`], [`crate::cross_entropy`], and [`crate::qwen35_adamw`].
 //!
 //! # Layer
 //!

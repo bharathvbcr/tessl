@@ -24,6 +24,7 @@ on:
       - "build.rs"
       - "Cargo.toml"
       - "Cargo.lock"
+      - "scripts/check_generated_metal.sh"
       - ".github/workflows/metal-compile.yml"
   pull_request:
     paths:
@@ -37,6 +38,7 @@ on:
       - "build.rs"
       - "Cargo.toml"
       - "Cargo.lock"
+      - "scripts/check_generated_metal.sh"
       - ".github/workflows/metal-compile.yml"
   workflow_dispatch:
     inputs:
@@ -85,6 +87,11 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: code/research/tessl
+
+      - name: generated_math.metal matches the pinned ojas-kernelgen
+        # ojas generates these kernels but no longer builds Metal (ojas #362);
+        # this is the only freshness check they have.
+        run: ./scripts/check_generated_metal.sh --check
 
       - name: Report the toolchain
         run: |

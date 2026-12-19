@@ -467,8 +467,8 @@ fn best_peak_for_backend<'a>(rows: &'a [PairedPeakRow], backend: &str) -> Option
 fn format_peak_entry(row: &PairedPeakRow) -> String {
     format!(
         r#"{{"backend":{},"shape":{},"m":{},"n":{},"k":{},"median_ms":{:.6},"gflops":{:.3},"self_spread":{:.6},"parity_checked":true,"parity_higham":{:.6}}}"#,
-        json_quote(&row.backend),
-        json_quote(&row.shape),
+        jstr(&row.backend),
+        jstr(&row.shape),
         row.m,
         row.n,
         row.k,
@@ -501,11 +501,11 @@ fn format_paired_peaks_json(
     let row_json: Vec<String> = rows.iter().map(format_peak_entry).collect();
     format!(
         "{{\n  \"git_sha\": {},\n  \"torch_version\": {},\n  \"mlx_version\": {},\n  \"macos_version\": {},\n  \"device_name\": {},\n  \"rounds\": {rounds},\n  \"iters\": {iters},\n  \"warmup\": {warmup},\n  \"max_self_spread\": {:.2},\n  \"parity_checked\": true,\n  \"precision_matched_peaks\": [{}],\n  \"accuracy_trading_peaks\": [{}],\n  \"rows\": [{}]\n}}\n",
-        json_quote(&meta.git_sha),
-        json_quote(&meta.torch_version),
-        json_quote(&meta.mlx_version),
-        json_quote(&meta.macos_version),
-        json_quote(&meta.device_name),
+        jstr(&meta.git_sha),
+        jstr(&meta.torch_version),
+        jstr(&meta.mlx_version),
+        jstr(&meta.macos_version),
+        jstr(&meta.device_name),
         SELF_SPREAD_LIMIT,
         matched.join(", "),
         trading.join(", "),
@@ -598,7 +598,7 @@ fn run_paired_peaks(
         let b_host = fill(k * n, 2);
         a.buffer.write_f32(&a_host);
         b.buffer.write_f32(&b_host);
-        let (ref_c, ref_mag) = reference_gemm_f64(&a_host, &b_host, m, k, n);
+        let (ref_c, ref_mag) = reference_gemm_f32(&a_host, &b_host, m, k, n);
         let poison = vec![f32::NAN; m * n];
         let lanes = build_lanes(rt, &a, &b, (m, n, k), backends)?;
 

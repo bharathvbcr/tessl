@@ -18,6 +18,49 @@ and post-release `-dev` versioning are added for subsequent releases.
 
 ### Added
 
+- **Workspace hosting for Metal adapters** (`ojas-metal/`, `ojas-cluster-metal/`,
+  `ojas-qwen35-metal/`, PR `#15`). Moved `ojas-metal`, `ojas-cluster-metal`, and
+  `ojas-qwen35-metal` into the `tessl` repository so Metal kernels and adapter
+  code evolve together under one CI pipeline.
+- **21 new `ojas-metal` ops** (`ojas-metal/`, PR `#26`). Added Metal kernels and
+  backend overrides expanding `ojas-core::Backend` coverage on Apple silicon.
+- **Fused MLX-affine Q4/Q8 kernels** (`kernels/`, `src/qwen35_q4.rs`, `src/nn.rs`,
+  PR `#25`). Added fused MLX-affine 4-bit and 8-bit quantization/dequantization
+  kernels.
+- **`SharedBuf::from_gpu_buffer` and lazy function-constant specialization**
+  (`src/shared_buf.rs`, `src/runtime.rs`, PRs `#18`, `#19`). Added zero-copy
+  `SharedBuf::from_gpu_buffer` construction and lazy pipeline specialization for
+  Metal function constants.
+- **Fused NT bias epilogue and `RelaxedF32` GEMM mode** (`src/gemm.rs`,
+  `kernels/`, PRs `#13`, `#14`, `#16`). Added fused NT bias support and
+  `RelaxedF32` precision mode selection.
+- **Documentation parity and `[Unreleased]` release-check gates**
+  (`scripts/check_docs_parity.py`, `tests/docs_name_real_tools.rs`,
+  `src/bin/release_check.rs`, `scripts/check_release_ready.sh`,
+  `.github/workflows/ci.yml`). Added a Python/kernel-count parity gate and
+  `--features quant-prep` rustdoc check in CI, and added a `release_check
+  unreleased` gate enforced on `--release` runs.
+
+### Changed
+
+- **Safe Metal math-mode default (`-fmetal-math-mode=safe`)** (`build.rs`,
+  PR `#11`). Switched shader compilation defaults to `-fmetal-math-mode=safe`
+  for deterministic IEEE-754 edge-case behavior.
+- **ABI 14 Python and Qwen3.5 documentation cleanup**
+  (`python/tessl_torch/__init__.py`, `python/README.md`, `docs/qwen35.md`,
+  `docs/architecture.md`). Removed the `DO-NOT-MERGE-BEFORE-AB` banner and
+  retired ABI 13 training examples from the Python docs, archived the retired
+  whole-model training surface in `docs/qwen35.md`, and updated
+  `docs/architecture.md` to the live `50 sources, 435 entry points` counts.
+
+### Removed
+
+- **`ojas_metal::BudgetLedger` removed in favor of `tessl::OjasBudgetLedger`**
+  (`ojas-metal/`, `src/pool_ledger.rs`, PR `#22`). **Migration:** replace
+  `ojas_metal::BudgetLedger` imports and types with `tessl::OjasBudgetLedger`.
+
+### Added (earlier)
+
 - **The fence's bind and map cost, measured** (`bench/results/bind_fence_m5pro/`). A paired run
   of `bench_bind_fence` (before the w11 fence merge, after it, and an after-binary control, 8
   rounds) puts a plain bind at +0.47 ns (1.146x to 1.187x, control 0.978x to 1.023x) and a fenced

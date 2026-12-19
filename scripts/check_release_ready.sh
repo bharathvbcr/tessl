@@ -169,6 +169,9 @@ fi
 
 "$RUN_DIR/release_check" ${rc_flags[@]+"${rc_flags[@]}"} readme README.md "$version"
 "$RUN_DIR/release_check" ${rc_flags[@]+"${rc_flags[@]}"} changelog CHANGELOG.md "$version"
+if [[ "$release_mode" -eq 1 ]]; then
+  "$RUN_DIR/release_check" unreleased CHANGELOG.md
+fi
 
 footer_ver="$version"
 if [[ "$is_dev" -eq 1 ]]; then

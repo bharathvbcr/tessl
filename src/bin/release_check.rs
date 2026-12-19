@@ -4,6 +4,7 @@
 //! ```text
 //! release_check readme            README.md    VERSION
 //! release_check changelog         CHANGELOG.md VERSION
+//! release_check unreleased        CHANGELOG.md
 //! release_check lock              Cargo.lock   CRATE VERSION
 //! release_check changelog-section CHANGELOG.md VERSION
 //! ```
@@ -162,6 +163,21 @@ fn changelog_section(text: &str, version: &str) -> Option<String> {
     })
 }
 
+/// The body of the `## [Unreleased]` section up to the next `## [` heading line
+/// (including one immediately on the following line) or EOF.
+fn unreleased_section(text: &str) -> Option<&str> {
+    let at = line_starts(text).find(|&i| text[i..].starts_with("## [Unreleased]"))?;
+    let after = at + "## [Unreleased]".len();
+    let Some(nl) = text[after..].find('\n') else {
+        return Some("");
+    };
+    let body = &text[after + nl + 1..];
+    let end = line_starts(body)
+        .find(|&i| body[i..].starts_with("## ["))
+        .unwrap_or(body.len());
+    Some(&body[..end])
+}
+
 fn read(path: &str) -> Result<String, String> {
     let raw = std::fs::read(path).map_err(|e| format!("error: cannot read {path}: {e}"))?;
     let text = String::from_utf8(raw).map_err(|e| format!("error: {path} is not UTF-8: {e}"))?;
@@ -237,9 +253,27 @@ fn run(args: &[String]) -> Result<Option<String>, String> {
             Some(body) => Ok(Some(body)),
             None => Err(format!("CHANGELOG section for {} not found", args[2])),
         },
+        (Some("unreleased"), 2) => {
+            let text = read(&args[1])?;
+            if let Some(body) = unreleased_section(&text) {
+                let bullets: Vec<&str> = body
+                    .lines()
+                    .map(str::trim_start)
+                    .filter(|l| l.starts_with("- ") || l.starts_with("* ") || l.starts_with("+ "))
+                    .collect();
+                if !bullets.is_empty() {
+                    return Err(format!(
+                        "error: CHANGELOG.md still has {} item(s) under ## [Unreleased]; \
+                         move them into the release section before tagging",
+                        bullets.len()
+                    ));
+                }
+            }
+            Ok(None)
+        }
         _ => Err(
             "usage: release_check [--release] readme README VERSION | changelog CHANGELOG VERSION | \
-                  changelog-version CHANGELOG | lock CARGO_LOCK CRATE VERSION | \
+                  changelog-version CHANGELOG | unreleased CHANGELOG | lock CARGO_LOCK CRATE VERSION | \
                   changelog-section CHANGELOG VERSION"
                 .to_string(),
         ),

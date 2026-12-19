@@ -320,3 +320,40 @@ fn dev_prerelease_versions_pass_on_main_and_fail_under_release_flag() {
     assert_eq!(r.code, Some(0));
     assert_eq!(r.out, "0.3.0\n");
 }
+
+#[test]
+fn unreleased_rejects_pending_bullets_and_ignores_consecutive_release_heading() {
+    let empty = fixture(
+        "unreleased_empty",
+        "CHANGELOG.md",
+        "## [Unreleased]\n\n## [0.3.0] — 2026-12-13\n\n- released item\n",
+    );
+    passes(&run(&["unreleased", empty.to_str().unwrap()]));
+
+    // A release heading immediately on the line after ## [Unreleased] must not
+    // be swallowed into the Unreleased section.
+    let consecutive = fixture(
+        "unreleased_consecutive",
+        "CHANGELOG.md",
+        "## [Unreleased]\n## [0.3.0] — 2026-12-13\n- released item\n",
+    );
+    passes(&run(&["unreleased", consecutive.to_str().unwrap()]));
+
+    let missing = fixture(
+        "unreleased_missing",
+        "CHANGELOG.md",
+        "## [0.3.0] — 2026-12-13\n\n- released item\n",
+    );
+    passes(&run(&["unreleased", missing.to_str().unwrap()]));
+
+    let pending = fixture(
+        "unreleased_pending",
+        "CHANGELOG.md",
+        "## [Unreleased]\n\n### Added\n\n- dash item\n* star item\n+ plus item\n\n\
+         ## [0.3.0] — 2026-12-13\n\n- released item\n",
+    );
+    fails_with(
+        &run(&["unreleased", pending.to_str().unwrap()]),
+        "error: CHANGELOG.md still has 3 item(s) under ## [Unreleased]; move them into the release section before tagging",
+    );
+}

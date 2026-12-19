@@ -1,13 +1,12 @@
 # tessl_torch
 
-> **ABI 14 (DO-NOT-MERGE-BEFORE-AB, owner decision D5): the Qwen3.5 training surface below is retired.**
-> `Qwen35.train_step`, `train_forward`, `train_backward`, `train_discard`, `hidden`, `grads`,
-> `grad_sq_norm`, the `adamw_*` methods, `chunk_gated_delta_rule` and
-> `patch_transformers_qwen3_5` no longer exist; ojas (the Tape over `ojas-metal`) owns Metal
-> training. What remains: `cross_entropy`, `cross_entropy_rows`, `clip_coef`, and `Qwen35` for
-> loading a checkpoint and reading or writing its parameters (`parameters`, `load_parameters`,
-> `read_parameter`, `write_parameter`, `describe`). The sections that describe the retired methods
-> are kept as the record of what ABI 13 offered.
+> **ABI 14 (owner decision D5):** The Qwen3.5 whole-model training surface from ABI 13
+> (training steps, gradient bank, device AdamW, `chunk_gated_delta_rule`, and
+> `patch_transformers_qwen3_5`) has been removed; `ojas` (`Tape` over `ojas-metal`) owns
+> Metal training. The supported Python surface in ABI 14 is `cross_entropy`,
+> `cross_entropy_rows`, `clip_coef`, `EmbedGemma2`, and `Qwen35` checkpoint loading and
+> parameter I/O (`parameters`, `load_parameters`, `read_parameter`, `write_parameter`,
+> `describe`).
 
 torch bindings for tessl's Metal kernels, loaded with `ctypes` from the C ABI
 in `src/capi.rs` (`libtessl.dylib`). Nothing beyond torch and the standard
@@ -38,130 +37,45 @@ the margin exceeds ~16.6 in f32, ensuring every row sums to 0. Classification
 of `-inf` and zero uses raw bit patterns to prevent fast-math compiler
 optimizations from mishandling `-FLT_MAX` comparisons.
 
-## Training a whole Qwen3.5 model
+## Loading and inspecting a Qwen3.5 checkpoint
 
-`Qwen35` runs tessl's `Qwen35Model::train_step`: the forward, the causal-LM
-loss and every parameter's gradient happen in tessl. AdamW can run in tessl
-too, on the model's own parameters, which is what fits the 2B on a 64 GB Mac
-(params, gradients and both moments: 32 GB plus the step's scratch):
-
-```python
-model = tessl_torch.Qwen35("model.safetensors", "config.json")  # prefix "model.language_model."
-model.adamw_init()                    # both moments, inside tessl
-for step, ids in enumerate(batches):  # one sequence of token ids per step
-    loss = model.train_step(ids, operands="bf16")
-    coef = tessl_torch.clip_coef(model.grad_sq_norm() ** 0.5, max_norm=1.0)
-    model.adamw_step(lr=schedule(step), weight_decay=0.1, grad_scale=coef)  # Trainer's exclusions take none
-```
-
-`adamw_step` is `torch.optim.AdamW`'s update (checked against it to 1e-6);
-`weight_decay` is a float for every parameter transformers' Trainer decays
-(not the norms or `linear_attn.dt_bias`), or a dict giving each name its own.
-`adamw_step_count` is torch's `state["step"]`. `adamw_state()` returns the step
-and both moments by name (torch's `exp_avg` and `exp_avg_sq`); saved with
-`parameters()` and restored with `load_parameters()`, `adamw_init()` and
-`load_adamw_state()`, the run resumes bit for bit. `grad_scale=clip_coef(...)`
-is `clip_grad_norm_` before the step (the coefficient is Rust's `tessl_clip_coef`,
-checked against torch's bit for bit); with a head of
-your own, add its gradients' squares to `grad_sq_norm()` and scale them by
-the same coefficient.
-
-`precision="bf16"` keeps the matrices, their gradients and each layer's
-saved input in bf16 (arithmetic, GDN state, softmax and log-sum-exp stay
-f32), and `adamw_init` then names how the bf16 weights take their updates
-and how the moments are stored. That is what fits the 4B's training in a
-48 GiB working set (`docs/qwen35.md`, "Training on bf16 storage"):
+`Qwen35` loads a Qwen3.5 safetensors checkpoint into tessl and exposes its
+parameter table for bulk GPU copies (`parameters`, `load_parameters`) or
+single-parameter host reads and writes (`read_parameter`, `write_parameter`):
 
 ```python
-model = tessl_torch.Qwen35("model.safetensors", "config.json", precision="bf16")
-model.adamw_init(update="bf16-kahan", moments="block8")  # or "f32-master", or "bf16-stochastic" with seed=
-model.describe()  # "... matrices bf16 ...; AdamW update=bf16-kahan moments=block8/256 step=0"
+with tessl_torch.Qwen35("model.safetensors", "config.json") as model:  # prefix "model.language_model."
+    print(model.describe())                                            # shapes and stored precision
+    norm_w = model.read_parameter("norm.weight")                       # CPU f32 tensor, no GPU copy
+    model.write_parameter("norm.weight", norm_w)                       # single-parameter host write
+    params = model.parameters(device="mps")                            # full f32 copy on MPS
+    model.load_parameters(params)                                      # copy updated weights back
 ```
 
-Its steps take `operands="bf16"`. `adamw_state()` then also records the
-configuration (`"config"`) and the f32 masters or Kahan compensations
-(`"aux"`), and `load_adamw_state` refuses a checkpoint made under another
-configuration; a run resumes bit for bit under every rule.
+`precision="bf16"` stores the weight matrices in bf16 (widening to f32 on read
+and rounding to nearest on write). `tessl_torch.clip_coef(total_norm, max_norm=1.0)`
+computes the `clip_grad_norm_` scaling coefficient via Rust's `tessl_clip_coef`
+(bit-identical to torch).
 
-A padded batch with a loss on chosen positions, and a head of your own on
-the final hidden states, runs row by row: each row trimmed to its length
-(right padding is never attended, so this is exact), its gradients added
-into tessl's with `accumulate=True`. A batch mean over `N` supervised
-positions is `scale=1/N` on every row:
-
-```python
-n_letter = sum(1 for r in rows if not r.is_span)
-n_span_decisions = 2 * sum(1 for r in rows if r.is_span)  # a start and an end per span row
-for i, r in enumerate(rows):
-    ids = r.tokens[: r.length]
-    if r.is_span:                       # scored by your head, not tessl's
-        model.train_forward(ids, positions=[], targets=[], operands="bf16")
-        at = [r.query] + r.candidates
-        h = model.hidden(at).requires_grad_(True)
-        loss = head_loss(h[0], h[1:]) / n_span_decisions
-        loss.backward()                 # your head's gradients land in torch
-        model.train_backward(dh=h.grad, positions=at, accumulate=i > 0)
-    else:                               # the tied LM head, in tessl
-        model.train_forward(ids, positions=[r.target_index], targets=[r.answer],
-                            scale=1.0 / n_letter, operands="bf16")
-        model.train_backward(accumulate=i > 0)
-```
-
-`train_forward` returns its loss (the sum over its positions, unscaled).
-`train_discard()` drops a step whose backward will not run; while a step is
-pending, another step, the gradients and AdamW are refused.
-
-With torch's own optimizer instead, which holds its own copy of every
-parameter and gradient (about 55 GB on the 2B):
-
-```python
-params = model.parameters()           # an f32 copy on MPS, transformers' names and shapes
-opt = torch.optim.AdamW(params.values(), lr=1e-5)
-grads = None
-for ids in batches:                   # one sequence of token ids per step
-    loss = model.train_step(ids, operands="bf16")  # tessl: the loss and every gradient
-    grads = model.grads(into=grads)   # the same tensors every step after the first
-    for name, g in grads.items():
-        params[name].grad = g
-    opt.step()
-    model.load_parameters(params)     # write the update back to tessl
-```
-
-`operands="bf16"` (also on `cross_entropy`) rounds every GEMM's operands to bf16 and accumulates in f32; the weights,
-activations and gradients stay f32. The default, `"f32"`, is exact. On the
-2B's cross-entropy at T = 2048 bf16 is 3.15x faster; its gradients differ
-from transformers' f32 ones by up to 3.6e-2 of a parameter's peak on the 2B
-(the exact step: 3.9e-3; `docs/qwen35.md`, "A training step"). Every
-parity bound this project states is for the exact default.
-
-`grads(into=...)` writes into tensors an earlier `grads()` returned instead
-of allocating another 8 GB copy on the 2B while the previous one is still
-attached to the parameters.
+`operands="bf16"` on `cross_entropy` rounds the GEMM operands to bf16 and
+accumulates in f32 while keeping weights, activations, and gradients in f32;
+the default, `"f32"`, is exact. Every parity bound this project states is for
+the exact default.
 
 Names are transformers' below the text tower (`layers.3.mlp.gate_proj.weight`),
 and values are the parameters' own (the zero-centred norms as `w`, as tessl
 stores them). Linear weights come back as transposed views, because
 tessl keeps them as `[in, out]`. `load_parameters` needs every parameter,
 checks them all before writing any, and accepts any layout, dtype or device.
-An f32 model runs entirely in f32, the tied embedding included, so a write
-is exact and the parameters torch holds are the ones tessl differentiates; a
-bf16 model rounds the matrices it is given to nearest.
-`parameters()` and
-`load_parameters()` are GPU copies of the whole model (about 8 GB of f32 each
-way on the 2B), and torch holds its own copy of the parameters and gradients
-beside tessl's. To read or set one parameter, use `read_parameter(name)` and
-`write_parameter(name, value)`: they move only that parameter's bytes, on the
-host (`tessl_qwen35_read_parameter_host` / `write_parameter_host`, which are
-`Qwen35Model::read_parameter_host` / `write_parameter_host`), with no GPU copy
-and no wait on torch's queue. `read_parameter` returns a CPU tensor unless you
-pass `device=`; `write_parameter` is refused while a step is pending, and
-refused for a bf16 matrix whose AdamW state keeps auxiliary state
-(`update="f32-master"` or `"bf16-kahan"`): the next `adamw_step` rebuilds the
-weight from the master or the compensation and would overwrite the write, and
-there is no per-parameter write of that state. Restore the parameters and the
-state together (`load_parameters` then `load_adamw_state`, whose `"aux"` carries
-it), or write before `adamw_init`; `load_parameters` has the same caveat (the
-state must be restored with it for the write to stick).
+An f32 model stores every parameter in f32, the tied embedding included, so a write
+is exact; a bf16 model rounds the matrices it is given to nearest.
+`parameters()` and `load_parameters()` are GPU copies of the whole model (about
+8 GB of f32 each way on the 2B). To read or set one parameter, use
+`read_parameter(name)` and `write_parameter(name, value)`: they move only that
+parameter's bytes, on the host (`tessl_qwen35_read_parameter_host` /
+`write_parameter_host`, which are `Qwen35Model::read_parameter_host` /
+`write_parameter_host`), with no GPU copy and no wait on torch's queue.
+`read_parameter` returns a CPU tensor unless you pass `device=`.
 
 ## Embedding text with EmbeddingGemma 2
 
@@ -248,12 +162,11 @@ error. The binding therefore:
   call is closed, and a panic in a runtime call (cross-entropy, GDN) drops that
   thread's runtime so the next call builds a new one. An ordinary refusal
   (status 1) stays a plain `TesslError` and the object stays usable;
-- range-checks every integer headed for a C field (`chunk` below 2**32, the
-  AdamW `step` and `seed` below 2**64, tensor dimensions) and raises
-  `TesslError` naming it, before any tensor is touched. ctypes would wrap
-  `-1` or `2**32` silently.
-  Integer arguments must be integers (no floats, no `bool`; `accumulate`
-  takes a bool or 0/1), and id tensors must have an integer dtype.
+- range-checks every integer headed for a C field (`chunk` below 2**32,
+  tensor dimensions) and raises `TesslError` naming it, before any tensor is
+  touched. ctypes would wrap `-1` or `2**32` silently.
+  Integer arguments must be integers (no floats, no `bool`), and id tensors
+  must have an integer dtype.
 - reports a failed free: `close()` raises `TesslPanic` if the free hit a bug
   in tessl and `TesslError` if called from another thread (the handle is then
   leaked); either way the object is closed. A finalizer issues a
@@ -278,12 +191,11 @@ checks each view against the storage's size, because the MTLBuffer is larger
 torch's stream and tessl's queue are separate, and each side's wait is
 there for a reason:
 
-- **torch to tessl.** A call that gives tessl a torch buffer (cross-entropy,
-  GDN, `hidden`, `copy`, and `train_backward` with a `dh`) first runs
+- **torch to tessl.** A call that gives tessl a torch buffer (cross-entropy
+  and `parameters` / `load_parameters` GPU copies) first runs
   `torch.mps.synchronize()`, once, so tessl never reads a buffer torch is
-  still writing. Calls that pass only host arrays (`train_step`,
-  `train_forward`, `adamw_step`, `train_backward` without `dh`) do not wait on
-  torch at all. This stays a CPU wait: a shared-event handoff would need
+  still writing. Calls that pass only host arrays (`read_parameter`,
+  `write_parameter`) do not wait on torch at all. This stays a CPU wait: a shared-event handoff would need
   torch to signal an `MTLSharedEvent` tessl then waits on, and torch 2.14
   has no way to do that (`torch.mps.Event` owns an event Python cannot
   share, and nothing encodes a wait or signal for an external one). Signalling

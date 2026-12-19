@@ -263,7 +263,7 @@ for lock in $RESOLVE_LOCKS; do
        removed — in which case update RESOLVE_LOCKS and say why — or this
        checkout is incomplete."
   manifest="$(dirname "$lock")/Cargo.toml"
-  if ! err="$(cargo metadata $LOCKED $OFFLINE "${LOCAL_CONFIG_ARGS[@]}" --format-version 1 --manifest-path "$manifest" 2>&1 >/dev/null)"; then
+  if ! err="$(cargo metadata $LOCKED $OFFLINE ${LOCAL_CONFIG_ARGS[@]+"${LOCAL_CONFIG_ARGS[@]}"} --format-version 1 --manifest-path "$manifest" 2>&1 >/dev/null)"; then
     echo "$err" >&2
     # A cold registry cache fails --offline for a reason that has nothing to do
     # with this repository's layout, and must not be reported as if it had.

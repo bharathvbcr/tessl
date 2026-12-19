@@ -162,6 +162,12 @@ const EXEMPT_KERNELS: &[(&str, &str)] = &[
     ),
     ("mlp_silu.metal", "Elementwise over a 1D grid, as mlp_gelu_tanh.metal."),
     (
+        "log_sigmoid.metal",
+        "Elementwise over a 1D grid, as mlp_gelu_tanh.metal: forward and \
+         backward index every buffer by the thread id alone, with no offset \
+         arithmetic.",
+    ),
+    (
         "matmul_fixed_order.metal",
         "One output per thread. Every address is a ulong product of the \
          uint extents. The only host entry points are gemm_fixed_order_nn, \

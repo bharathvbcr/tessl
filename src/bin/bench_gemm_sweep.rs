@@ -17,10 +17,11 @@
 
 mod common;
 
-use common::{env_usize, fill, fill_dist, median, Dist};
+use common::parity::{reference_gemm_f32, verify_inline_parity};
+use common::{env_mxnxk_shapes, env_usize, fill, fill_dist, jstr, median, Dist};
 use std::path::Path;
 use std::process::Command;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Instant;
 use tessl::gemm::{cast_f32_to_bf16, gemm, GemmBackend};
 use tessl::npy::write_npy_f32;
@@ -80,43 +81,6 @@ fn time_backend(
         samples.push(t0.elapsed().as_secs_f64() * 1000.0);
     }
     Ok(samples)
-}
-
-/// `BENCH_SHAPES="MxNxK,MxNxK,..."` overrides the built-in ladder so this lane
-/// and the Python lane can be pointed at an identical diagnostic grid.
-///
-/// Every rejection names the offending entry. The previous `parse().unwrap()`
-/// reported a malformed grid as `called Option::unwrap() on a None value`.
-fn shapes_from_env() -> Result<Option<Vec<Shape>>, String> {
-    let raw = match std::env::var("BENCH_SHAPES") {
-        Ok(v) => v,
-        Err(std::env::VarError::NotPresent) => return Ok(None),
-        Err(e) => return Err(format!("BENCH_SHAPES: {e}")),
-    };
-    let mut out = Vec::new();
-    for spec in raw.split(',').filter(|s| !s.trim().is_empty()) {
-        let spec = spec.trim();
-        let parts: Vec<&str> = spec.split('x').collect();
-        if parts.len() != 3 {
-            return Err(format!("BENCH_SHAPES entry must be MxNxK, got {spec:?}"));
-        }
-        let mut dims = [0usize; 3];
-        for (slot, text) in dims.iter_mut().zip(parts.iter()) {
-            *slot = text
-                .trim()
-                .parse()
-                .map_err(|_| format!("BENCH_SHAPES entry {spec:?}: {text:?} is not an integer"))?;
-            if *slot == 0 {
-                return Err(format!("BENCH_SHAPES entry {spec:?} has a zero dimension"));
-            }
-        }
-        let (m, n, k) = (dims[0], dims[1], dims[2]);
-        out.push((m, n, k, format!("{m}x{n}x{k}")));
-    }
-    if out.is_empty() {
-        return Err("BENCH_SHAPES is set but parsed to no shapes".to_string());
-    }
-    Ok(Some(out))
 }
 
 /// Resolve `BENCH_PARITY_SHAPE` against the ladder.
@@ -376,151 +340,6 @@ fn main() -> Result<(), String> {
     outcome
 }
 
-/// Unit roundoff of f32, which every lane accumulates in.
-const U_F32: f64 = 1.0 / 16_777_216.0; // 2^-24
-/// Unit roundoff of bf16 operands (and upper bound for tf32-class relaxed precision).
-const U_BF16: f64 = 1.0 / 256.0; // 2^-8
-
-/// Operand unit roundoff for each timed lane of `bench_gemm_sweep`.
-/// Matches `LANE_PRECISION` in `src/bin/common/parity.rs`; unknown lanes fail closed.
-fn lane_operand_u(lane: &str) -> Result<f64, String> {
-    match lane {
-        "tensorops-f32" | "simdgroup-f32" => Ok(0.0),
-        "tensorops-bf16" | "tensorops-tf32" => Ok(U_BF16),
-        other => Err(format!(
-            "lane {other:?} has no inline f64 parity precision budget; refusing to report GFLOP/s"
-        )),
-    }
-}
-
-/// Classical Higham dot-product factor `gamma_n = n*u / (1 - n*u)`.
-fn gamma(n: usize, u: f64) -> Result<f64, String> {
-    let nu = n as f64 * u;
-    if nu >= 1.0 {
-        return Err(format!(
-            "inline parity error bound degenerate at K={n}: n*u = {nu} >= 1"
-        ));
-    }
-    Ok(nu / (1.0 - nu))
-}
-
-/// Deterministic multi-threaded float64 reference: `(C = A @ B, S = |A| @ |B|)`.
-///
-/// Runs once per shape outside the timed GPU loop so inline verification never
-/// perturbs GFLOP/s timings.
-fn reference_gemm_f64(a: &[f32], b: &[f32], m: usize, k: usize, n: usize) -> (Vec<f64>, Vec<f64>) {
-    assert_eq!(a.len(), m * k);
-    assert_eq!(b.len(), k * n);
-    let a64: Vec<f64> = a.iter().map(|&v| f64::from(v)).collect();
-    let b64: Vec<f64> = b.iter().map(|&v| f64::from(v)).collect();
-    let mut c = vec![0.0f64; m * n];
-    let mut s = vec![0.0f64; m * n];
-    if m == 0 || n == 0 || k == 0 {
-        return (c, s);
-    }
-    const ROWS: usize = 4;
-    const NB: usize = 512;
-    const KB: usize = 256;
-    type Band<'a> = (usize, (&'a mut [f64], &'a mut [f64]));
-    let bands: Vec<Band<'_>> = c
-        .chunks_mut(ROWS * n)
-        .zip(s.chunks_mut(ROWS * n))
-        .enumerate()
-        .map(|(i, cs)| (i * ROWS, cs))
-        .collect();
-    let queue = Mutex::new(bands.into_iter());
-    let workers = std::thread::available_parallelism()
-        .map_or(1, |p| p.get())
-        .min(m.div_ceil(ROWS));
-    std::thread::scope(|scope| {
-        for _ in 0..workers {
-            scope.spawn(|| loop {
-                let next = queue.lock().unwrap_or_else(|p| p.into_inner()).next();
-                let Some((row0, (cb, sb))) = next else { break };
-                let rows = cb.len() / n;
-                for jb in (0..n).step_by(NB) {
-                    let jn = NB.min(n - jb);
-                    for kb in (0..k).step_by(KB) {
-                        for kk in kb..(kb + KB).min(k) {
-                            let brow = &b64[kk * n + jb..kk * n + jb + jn];
-                            for r in 0..rows {
-                                let av = a64[(row0 + r) * k + kk];
-                                let aa = av.abs();
-                                let cr = &mut cb[r * n + jb..r * n + jb + jn];
-                                let sr = &mut sb[r * n + jb..r * n + jb + jn];
-                                for ((&bv, crj), srj) in brow.iter().zip(cr.iter_mut()).zip(sr.iter_mut()) {
-                                    *crj = av.mul_add(bv, *crj);
-                                    *srj = aa.mul_add(bv.abs(), *srj);
-                                }
-                            }
-                        }
-                    }
-                }
-            });
-        }
-    });
-    (c, s)
-}
-
-/// Verify a timed lane's read-back `C` against the float64 reference using the
-/// Higham per-element error budget (`err / ((gamma_{K+8} + 2*u_in) * sum|a*b|)`).
-///
-/// Returns the worst per-element budget ratio (`<= 1.0`) on success, or an error
-/// on any non-finite element, length mismatch, or budget breach.
-#[allow(clippy::too_many_arguments)]
-fn verify_inline_parity(
-    label: &str,
-    lane: &str,
-    out: &[f32],
-    m: usize,
-    n: usize,
-    k: usize,
-    ref_c: &[f64],
-    ref_mag: &[f64],
-) -> Result<f64, String> {
-    let expected = m * n;
-    if expected == 0 || out.len() != expected || ref_c.len() != expected || ref_mag.len() != expected {
-        return Err(format!(
-            "{label}/{lane}: inline f64 parity shape mismatch (got {} elements, expected {expected})",
-            out.len()
-        ));
-    }
-    let operand_u = lane_operand_u(lane)?;
-    let bound = gamma(k + 8, U_F32)? + 2.0 * operand_u;
-    let mut worst = 0.0f64;
-    let mut breach: Option<(usize, f64, f64, f64)> = None;
-    for (i, ((&got_f32, &rv), &mv)) in out.iter().zip(ref_c).zip(ref_mag).enumerate() {
-        if !got_f32.is_finite() {
-            return Err(format!(
-                "{label}/{lane}: inline f64 parity failed: non-finite output {got_f32} at element {i}"
-            ));
-        }
-        let got = f64::from(got_f32);
-        let err = (got - rv).abs();
-        let budget = bound * mv;
-        let ratio = if budget > 0.0 {
-            err / budget.max(f64::MIN_POSITIVE)
-        } else if err == 0.0 {
-            0.0
-        } else {
-            f64::INFINITY
-        };
-        if ratio > worst || ratio.is_nan() {
-            worst = ratio;
-        }
-        if (ratio > 1.0 || ratio.is_nan()) && breach.is_none_or(|(_, br, _, _)| ratio.is_nan() || ratio > br) {
-            breach = Some((i, ratio, got, rv));
-        }
-    }
-    if let Some((i, ratio, got, rv)) = breach {
-        return Err(format!(
-            "{label}/{lane}: inline f64 parity failed (higham ratio {ratio:.3}x > 1.0x at element {i}: \
-             got {got}, ref {rv})"
-        ));
-    }
-    Ok(worst)
-}
-
 /// Runtime and host provenance stamped on every emitted JSON row.
 struct SweepMetadata {
     git_sha: String,
@@ -528,24 +347,6 @@ struct SweepMetadata {
     mlx_version: String,
     macos_version: String,
     device_name: String,
-}
-
-fn json_quote(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push('"');
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
 }
 
 fn probe_command_stdout(program: &str, args: &[&str]) -> Option<String> {
@@ -611,7 +412,7 @@ impl SweepPlan {
     fn from_env() -> Result<Self, String> {
         let warmup = env_usize("BENCH_WARMUP", 10, 0)?;
         let iters = env_usize("BENCH_ITERS", 50, 1)?;
-        let shapes = match shapes_from_env()? {
+        let shapes = match env_mxnxk_shapes()? {
             Some(v) => v,
             None => SHAPES.iter().map(|&(m, n, k, l)| (m, n, k, l.to_string())).collect(),
         };
@@ -676,7 +477,7 @@ fn run() -> Result<(), String> {
         let b_host = fill(k * n, 2);
         a.buffer.write_f32(&a_host);
         b.buffer.write_f32(&b_host);
-        let (ref_c, ref_mag) = reference_gemm_f64(&a_host, &b_host, m, k, n);
+        let (ref_c, ref_mag) = reference_gemm_f32(&a_host, &b_host, m, k, n);
         let poison = vec![f32::NAN; m * n];
 
         // 2*M*N*K FLOP per GEMM.
@@ -718,13 +519,13 @@ fn run() -> Result<(), String> {
             );
             rows.push(format!(
                 r#"{{"shape":{},"backend":{},"runtime":"metal-native","m":{m},"n":{n},"k":{k},"median_ms":{med:.6},"best_ms":{best:.6},"gflops":{gflops:.3},"parity_checked":true,"parity_higham":{parity_higham:.6},"git_sha":{},"torch_version":{},"mlx_version":{},"macos_version":{},"device_name":{}}}"#,
-                json_quote(label),
-                json_quote(&reported_backend),
-                json_quote(&meta.git_sha),
-                json_quote(&meta.torch_version),
-                json_quote(&meta.mlx_version),
-                json_quote(&meta.macos_version),
-                json_quote(&meta.device_name),
+                jstr(label),
+                jstr(&reported_backend),
+                jstr(&meta.git_sha),
+                jstr(&meta.torch_version),
+                jstr(&meta.mlx_version),
+                jstr(&meta.macos_version),
+                jstr(&meta.device_name),
             ));
         }
     }
@@ -742,7 +543,7 @@ mod tests {
         let (m, n, k) = (8, 6, 12);
         let a = fill(m * k, 1);
         let b = fill(k * n, 2);
-        let (ref_c, ref_mag) = reference_gemm_f64(&a, &b, m, k, n);
+        let (ref_c, ref_mag) = reference_gemm_f32(&a, &b, m, k, n);
         let c_exact: Vec<f32> = ref_c.iter().map(|&v| v as f32).collect();
         let ratio = verify_inline_parity("tiny", "tensorops-f32", &c_exact, m, n, k, &ref_c, &ref_mag).unwrap();
         assert!(ratio <= 1.0, "exact f32 ratio {ratio}");
@@ -757,7 +558,7 @@ mod tests {
         let (m, n, k) = (4, 4, 8);
         let a = fill(m * k, 1);
         let b = fill(k * n, 2);
-        let (ref_c, ref_mag) = reference_gemm_f64(&a, &b, m, k, n);
+        let (ref_c, ref_mag) = reference_gemm_f32(&a, &b, m, k, n);
         let mut corrupted: Vec<f32> = ref_c.iter().map(|&v| v as f32).collect();
         corrupted[3] += 1.0;
         let err = verify_inline_parity("tiny", "tensorops-f32", &corrupted, m, n, k, &ref_c, &ref_mag).unwrap_err();
@@ -781,7 +582,7 @@ mod tests {
         assert!(!meta.mlx_version.is_empty());
         assert!(!meta.macos_version.is_empty());
         assert_eq!(meta.device_name, "Apple \"M5\" Pro");
-        assert_eq!(json_quote(&meta.device_name), "\"Apple \\\"M5\\\" Pro\"");
+        assert_eq!(jstr(&meta.device_name), "\"Apple \\\"M5\\\" Pro\"");
         let fallback = collect_metadata("   ".to_string());
         assert_eq!(fallback.device_name, "unknown");
     }

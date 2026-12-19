@@ -113,6 +113,15 @@ jobs:
 
       - name: Generated docs are up to date
         run: python3 scripts/sync_docs.py --check
+      - name: README dependency docs match Cargo.toml
+        run: |
+          if grep -Eq '^[[:space:]]*ojas-core[[:space:]]*=[[:space:]]*"' Cargo.toml \
+            && grep -Eq '^[[:space:]]*ojas-io[[:space:]]*=[[:space:]]*"' Cargo.toml; then
+            if grep -Fq '../ojas/ojas-core' README.md; then
+              echo "ERROR: README.md cites ../ojas/ojas-core path dependency, but Cargo.toml declares versioned ojas-core/ojas-io dependencies" >&2
+              exit 1
+            fi
+          fi
 
   # ---------------------------------------------------------------------------
   # Fast Linux checks for the ojas adapter crates and ojas-test-support:

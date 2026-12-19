@@ -10,7 +10,7 @@
 //! # What is here
 //!
 //! - (a) `gpu_tape_provider_matches_the_cpu_over_accumulate_and_adamw_steps`:
-//!   the tiny two-layer fixture (`ojas-model/tests/fixtures/qwen35_tiny`, rank
+//!   the tiny two-layer fixture (`ojas-metal/tests/fixtures/qwen35_tiny`, rank
 //!   4 / alpha 8 adapters from `qwen35_tiny_lora`), three optimizer steps of
 //!   two sequences each (an outside loss on the first, a clip scale and
 //!   per-entry learning-rate and weight-decay vectors), once through
@@ -22,7 +22,7 @@
 //!   the CPU's).
 //! - (b) `gpu_three_row_accumulate_matches_the_torch_fixture`: the CPU test's
 //!   three sequences of unequal width over
-//!   `ojas-model/tests/fixtures/qwen35_tiny_accum/accum.safetensors` (its
+//!   `ojas-metal/tests/fixtures/qwen35_tiny_accum/accum.safetensors` (its
 //!   header, `qwen35_step_provider.rs`, says what the file holds; the torch
 //!   generator is run in the owner's batch), on Metal, at the Metal bounds
 //!   above. A missing file fails loudly.
@@ -170,7 +170,7 @@ fn peak_ratio(got: &[f32], want: &[f32], what: &str) -> f32 {
 // ---- the tiny fixture -------------------------------------------------------
 
 fn fixtures() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../ojas-model/tests/fixtures")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../ojas-metal/tests/fixtures")
 }
 
 /// The tiny base, its spec and its LoRA targets.

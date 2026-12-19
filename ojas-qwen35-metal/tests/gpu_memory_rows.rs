@@ -1387,7 +1387,7 @@ fn provider_clip_rounds(
 #[test]
 #[ignore = "opens a Metal runtime; run in the GPU window with --release -- --ignored --test-threads=1"]
 fn gpu_lora_step_trains_only_the_adapters() {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ojas-model/tests/fixtures/qwen35_tiny");
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ojas-metal/tests/fixtures/qwen35_tiny");
     let snap = Snapshot::from_dir(&dir).unwrap();
     let cfg = snap.config.clone();
     let spec = cfg.tape_spec();

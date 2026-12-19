@@ -124,6 +124,29 @@ jobs:
           fi
 
   # ---------------------------------------------------------------------------
+  # Device-free benchmark provenance gate: runs on hosted Linux without a GPU,
+  # PyTorch, or MLX. Blocks any PR that publishes unverified, imported,
+  # retired, or noisy (> 1.25x spread) performance claims in README.md.
+  # ---------------------------------------------------------------------------
+  bench-provenance:
+    name: bench provenance (README + paired scripts)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: code/research/tessl
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          path: code/research/tessl
+          persist-credentials: false
+      - name: Verify README.md benchmark provenance
+        run: python3 scripts/check_bench_provenance.py
+      - name: Provenance checker and paired script contract tests
+        run: python3 -m unittest bench/test_bench_provenance.py -v
+      - name: Shell syntax check for paired benchmark scripts
+        run: bash -n scripts/bench_gemm_paired.sh scripts/bench_panel_walk_paired.sh
+
+  # ---------------------------------------------------------------------------
   # Fast Linux checks for the ojas adapter crates and ojas-test-support:
   # runs ojas-test-support clippy + tests and verifies that ojas-metal and
   # ojas-cluster-metal compile cleanly as non-macOS stubs without waiting for

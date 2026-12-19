@@ -361,20 +361,31 @@ sequenceDiagram
 cargo add tessl
 ```
 
-That fetches the crates.io release, 0.2.0 (published 2026-09-18). It predates the
-`ojas-core` and `ojas-io` path dependencies, so it lacks the API this README
-describes. `ojas-core` and `ojas-io` are not on crates.io, so current `main` builds
-only from source, with an ojas checkout beside this one:
+That fetches the crates.io release, 0.2.0 (published 2026-09-18). Current `main`
+depends on versioned `ojas-core = "0.1.0"` and `ojas-io = "0.1.0"` entries in
+`Cargo.toml` (with no out-of-repository path dependencies).
+
+To build from source against a local sibling `ojas` checkout (required while
+`ojas-core` / `ojas-io` are not yet published to crates.io or during local
+co-development), configure `[patch.crates-io]` overrides from
+`.cargo/config.local.toml.example` (either per-command via
+`--config .cargo/config.local.toml` or in `<parent>/.cargo/config.toml` so Cargo
+picks it up automatically, as CI does):
 
 ```bash
 git clone https://github.com/bharathvbcr/ojas.git  research/ojas
 git clone https://github.com/bharathvbcr/tessl.git research/tessl
-cd research/tessl && ./scripts/check_siblings.sh
+mkdir -p research/.cargo
+sed 's|"\.\./ojas/|"ojas/|g' research/tessl/.cargo/config.local.toml.example > research/.cargo/config.toml
+cd research/tessl && ./scripts/check_siblings.sh --network
 ```
 
-The directories must be named `ojas` and `tessl` and sit side by side (`Cargo.toml`
-points at `../ojas/ojas-core`). To set up ojas, tessl and gusset together, with a
-copy-paste prompt for a coding agent, see ojas's README, "Quick start"
+`./scripts/check_siblings.sh` defaults to `--offline` so a network outage is not
+misreported as a layout error; pass `--network` on a cold Cargo registry cache (as
+CI does), and provide the `[patch.crates-io]` `ojas` override above whenever
+versioned `ojas-core` / `ojas-io` crates are resolved from a local sibling checkout.
+To set up `ojas` (which also vendors `extensions/tessl` and `ffi/gusset` in-tree)
+with a copy-paste prompt for a coding agent, see ojas's README, "Quick start"
 (<https://github.com/bharathvbcr/ojas#quick-start>).
 
 Both snippets below are compiled and run as examples, so they cannot drift from

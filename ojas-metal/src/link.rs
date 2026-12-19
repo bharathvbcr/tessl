@@ -13,12 +13,48 @@
 
 use std::any::Any;
 use std::fmt;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::Duration;
 
-use ojas_core::{
-    cached_attention_partial_elems, window_start, BackendId, CeChunk, CeGrads, OjasError, MAX_PERMUTE_RANK,
-};
+use ojas_core::backend_contract::{cached_attention_partial_elems, window_start};
+use ojas_core::{BackendId, CeChunk, CeGrads, DType, OjasError, MAX_PERMUTE_RANK};
+
+/// Element storage dtype for KV-cache and paged-KV Metal kernels.
+/// Tag values match `KV_DTYPE_*` in `ojas_backend.metal`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum KvDtype {
+    F32 = 0,
+    Bf16 = 1,
+    Fp8E4M3 = 2,
+}
+
+impl KvDtype {
+    pub(crate) fn from_dtype(op: &'static str, dtype: DType) -> Res<Self> {
+        match dtype {
+            DType::F32 => Ok(Self::F32),
+            DType::Bf16 => Ok(Self::Bf16),
+            DType::Fp8E4M3 => Ok(Self::Fp8E4M3),
+            got => Err(OjasError::Dtype {
+                op,
+                expected: DType::F32,
+                got,
+            }),
+        }
+    }
+
+    pub(crate) fn tag(self) -> u32 {
+        self as u32
+    }
+
+    pub(crate) fn elem_bytes(self) -> usize {
+        match self {
+            Self::F32 => 4,
+            Self::Bf16 => 2,
+            Self::Fp8E4M3 => 1,
+        }
+    }
+}
 
 pub(crate) type Res<T> = Result<T, OjasError>;
 
@@ -217,13 +253,18 @@ impl Waits {
 /// addition to its route.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct UploadCounts {
+    /// Inline (`inline`).
     pub inline: (u64, u64),
+    /// Mapped write (`mapped_write`).
     pub mapped_write: (u64, u64),
+    /// Fresh ids (`fresh_ids`).
     pub fresh_ids: (u64, u64),
+    /// Adopted (`adopted`).
     pub adopted: (u64, u64),
     /// Written once by a source (`ojas_core::upload_from`) into the new
     /// buffer: nothing copied from a host tensor.
     pub sourced: (u64, u64),
+    /// Id snapshots (`id_snapshots`).
     pub id_snapshots: (u64, u64),
 }
 
@@ -258,20 +299,32 @@ impl UploadCounts {
 /// wait and is not counted.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WaitCounts {
+    /// Upload (`upload`).
     pub upload: u64,
+    /// Read (`read`).
     pub read: u64,
+    /// Sync (`sync`).
     pub sync: u64,
+    /// Clip norm (`clip_norm`).
     pub clip_norm: u64,
+    /// Mem cap (`mem_cap`).
     pub mem_cap: u64,
+    /// Working set (`working_set`).
     pub working_set: u64,
+    /// Slab full (`slab_full`).
     pub slab_full: u64,
+    /// Fault ring (`fault_ring`).
     pub fault_ring: u64,
+    /// Recycle (`recycle`).
     pub recycle: u64,
+    /// Freed (`freed`).
     pub freed: u64,
+    /// Lend (`lend`).
     pub lend: u64,
 }
 
 impl WaitCounts {
+    /// Executes or returns total.
     pub fn total(&self) -> u64 {
         self.upload
             + self.read
@@ -417,7 +470,7 @@ pub(crate) fn cached_attn_splits(rows: usize, kv_len: usize) -> usize {
 
 /// The first cached position `ojas_cached_attn` reads for `tq` new queries
 /// over `kv_len` positions: query 0's window start, or 0 with no window.
-/// Its splits cover `origin..kv_len`. The rule is `ojas_core::window_start`;
+/// Its splits cover `origin..kv_len`. The rule is `ojas_core::backend_contract::window_start`;
 /// this only maps the device's raw counts (`window` 0 meaning none) to it.
 pub(crate) fn cached_attn_origin(tq: u32, kv_len: u32, window: u32) -> u32 {
     let first = kv_len.saturating_sub(tq) as usize;
@@ -512,6 +565,25 @@ pub(crate) struct GdnArgs {
     pub ws_elems: usize,
 }
 
+/// Input precision for Metal TensorOps attention kernels.
+///
+/// - [`AttentionPrecision::F32`] (default): `f32` inputs and `f32` accumulation
+///   on the matrix units (`DType::Bf16` operands are widened to `f32` so mixed
+///   and `Bf16` operands match all-`F32` bits).
+/// - [`AttentionPrecision::Bf16Native`]: native `bfloat` inputs on the Metal
+///   TensorOps matrix units with `f32` cooperative register accumulation for
+///   both forward and backward, without widening `DType::Bf16` operands.
+///   Unlike [`crate::MetalBackend::with_bf16_accumulation`], attention backward
+///   is supported under this mode.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AttentionPrecision {
+    /// `f32` inputs and `f32` accumulation on the matrix units (default).
+    #[default]
+    F32,
+    /// Native `bfloat` inputs on the matrix units with `f32` register accumulation.
+    Bf16Native,
+}
+
 /// One causal attention launch: `bh` query planes of `[t, d]`, `rep` query
 /// planes per KV plane (`bh / rep` KV planes), and the sliding window, `0`
 /// for every earlier key (the backend sends a window below `t`, or `0`).
@@ -522,13 +594,15 @@ pub(crate) struct SdpaGeom {
     pub d: u32,
     pub rep: u32,
     pub window: u32,
+    /// Run native `bfloat` inputs with `f32` accumulation on TensorOps.
+    pub bf16_native: bool,
 }
 
-/// One general attention launch (`ojas_attn_gen_fwd`): `bh` query planes of
-/// `[q_len, d]` over `bh / rep` KV planes of `[kv_len, d]`, `heads` query
-/// heads per batch row. `window` is `0` for none. `bias` is the extents
-/// `[batch, heads, queries]` of an additive bias whose last axis is `kv_len`
-/// (each `1` to broadcast); `has_lens` says the key-length buffer is bound.
+/// One general attention launch: `bh` query planes of `[q_len, d]` over
+/// `bh / rep` KV planes of `[kv_len, d]`, `heads` query heads per batch row.
+/// `window` is `0` for none. `bias` is the extents `[batch, heads, queries]`
+/// of an additive bias whose last axis is `kv_len` (each `1` to broadcast);
+/// `has_lens` says the key-length buffer is bound.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct AttnGeom {
     pub bh: u32,
@@ -540,25 +614,26 @@ pub(crate) struct AttnGeom {
     pub causal: bool,
     pub window: u32,
     pub bias: Option<[u32; 3]>,
+    pub mask: Option<[u32; 3]>,
     pub has_lens: bool,
-    /// Key ranges of the split-K tiled kernel (`ojas_xattn_part_dD`), each
-    /// `per_split` keys; `0` runs the scalar `ojas_attn_gen_fwd`. Only a
-    /// non-causal call at head dim 16 or 32 may ask for it.
+    /// Key ranges of the unified TensorOps split-K pass, each `per_split` keys
+    /// (a multiple of `ATT_FWD_BK = 64`); `0` means single-pass direct output.
     pub splits: u32,
     pub per_split: u32,
-    /// Run the TensorOps flash kernel (`ojas_attn_fwd_d32` with `cross`):
-    /// one dispatch, no partials. Only a non-causal call at head dim 32 with
-    /// no window, bias or key lengths may ask for it, and `splits` is 0.
-    pub flash: bool,
+    /// Run the unified TensorOps forward (`ojas_attn_fwd_d{width}` with
+    /// function constants); `false` runs the scalar `ojas_attn_gen_fwd`
+    /// oracle/fallback.
+    pub tensorops: bool,
+    /// Run native `bfloat` inputs with `f32` accumulation on TensorOps.
+    pub bf16_native: bool,
 }
 
 /// One general attention backward launch (`attn_gen_bwd.metal`): the forward's
-/// geometry (`splits`, `per_split` and `flash` are 0 and false), the score
-/// `scale`, the symmetric `radius` (`0`: none; bidirectional, `Tq == Tk` only)
-/// and whether query rows past the key length are dead (`key_lens` with `Tq ==
-/// Tk`: they sit outside the sequence, see no key and have no gradient). With
-/// `bias_grad` the bias is bound and its gradient is returned after dQ, dK
-/// and dV.
+/// geometry (`splits` and `per_split` are 0), the score `scale`, the symmetric
+/// `radius` (`0`: none; bidirectional, `Tq == Tk` only) and whether query rows
+/// past the key length are dead (`key_lens` with `Tq == Tk`: they sit outside
+/// the sequence, see no key and have no gradient). With `bias_grad` the bias
+/// is bound and its gradient is returned after dQ, dK and dV.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct AttnBwdGeom {
     pub attn: AttnGeom,
@@ -566,49 +641,21 @@ pub(crate) struct AttnBwdGeom {
     pub radius: u32,
     pub dead_rows: bool,
     pub bias_grad: bool,
+    pub allow_neg_inf_bias: bool,
 }
 
-/// What `AttentionOpts` adds to one general attention launch
-/// (`ojas_attn_gen_fwd` and the tiled kernels): the score `scale`, the
-/// symmetric `radius` (`0`: none; bidirectional, `Tq == Tk` only) and
-/// whether query rows past the key length are dead (`key_lens` with `Tq ==
-/// Tk`: they sit outside the sequence, see no key and write zeros and an
-/// lse of 0). A radius or a dead row runs only the scalar kernel: the
-/// split-K and flash kernels have neither.
+/// What `AttentionOpts` adds to one general attention launch: the score
+/// `scale`, the symmetric `radius` (`0`: none; bidirectional, `Tq == Tk` only)
+/// and whether query rows past the key length are dead (`key_lens` with
+/// `Tq == Tk`: they sit outside the sequence, see no key and write zeros and
+/// an lse of 0).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct AttnExtra {
     pub scale: f32,
     pub radius: u32,
     pub dead_rows: bool,
-}
-
-impl AttnExtra {
-    /// Whether only the scalar kernel can run the call.
-    pub(crate) fn scalar_only(&self) -> bool {
-        self.radius != 0 || self.dead_rows
-    }
-}
-
-/// One bidirectional attention launch on tessl's `encoder_attn`: `q` is
-/// `[batch, heads, q_len, d]` with `q_len <= seq`, `k` and `v` are `[batch,
-/// kv_heads, seq, d]` (grouped-query heads are read in place, never
-/// expanded). A shorter `q` is zero-padded to `seq` rows, attends like any
-/// other, and only its first `q_len` output rows are kept. Without a length
-/// buffer every key is visible; with one (`Cmd::EncoderAttn::lens`, `q_len
-/// == seq`) keys at or past a batch row's length are masked and its query
-/// rows at or past it are written as zeros. `radius` is `0` for every key,
-/// else only keys with `|i - j| <= radius` (`q_len == seq`). `scale`
-/// multiplies `q . k`.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct EncAttnGeom {
-    pub batch: u32,
-    pub heads: u32,
-    pub kv_heads: u32,
-    pub seq: u32,
-    pub q_len: u32,
-    pub d: u32,
-    pub radius: u32,
-    pub scale: f32,
+    pub has_mask: bool,
+    pub allow_neg_inf_bias: bool,
 }
 
 /// GroupNorm over `rows` (image, group) rows of `width` contiguous values,
@@ -683,28 +730,15 @@ pub(crate) struct AxisTable {
 /// a backend opens, unless `OJAS_METAL_CONV2D_TENSOROPS` is `f32` or `f16`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Conv2dTensorOps {
+    /// `Off` variant (off).
     Off,
+    /// `F32` variant (f32).
     F32,
+    /// `F16` variant (f16).
     F16,
 }
 
 impl Conv2dTensorOps {
-    const fn bits(self) -> u8 {
-        match self {
-            Self::Off => 0,
-            Self::F32 => 1,
-            Self::F16 => 2,
-        }
-    }
-
-    const fn from_bits(b: u8) -> Self {
-        match b {
-            1 => Self::F32,
-            2 => Self::F16,
-            _ => Self::Off,
-        }
-    }
-
     /// `OJAS_METAL_CONV2D_TENSOROPS`: unset or `off` is `Off`; any other value
     /// than `f32` or `f16` is refused, so a typo cannot silently run the old route.
     pub(crate) fn from_env() -> Res<Self> {
@@ -752,6 +786,8 @@ pub(crate) enum RopeMode {
     Same,
     /// x is `[batch, time, heads, dim]`, cos/sin are `[time, dim]`.
     TimeDim { time: u32, heads: u32 },
+    /// x is `[batch, time, heads, dim]`, cos/sin are `[batch, time, dim]`.
+    BatchTimeDim { time: u32, heads: u32 },
     /// Interleaved pairs (`2i`, `2i + 1`) over `[batch, time, heads, dim]`
     /// with cos/sin `[time, dim / 2]`; `rotary == dim`.
     Interleaved { time: u32, heads: u32 },
@@ -878,6 +914,16 @@ impl fmt::Debug for RunBox {
 /// backward workspace charge equal to tessl's bytes (`device.rs:4707`), and
 /// weight-gradient scratch charged equal to the scratch needed (`part()`,
 /// `device.rs:4786`), and the dequant operands (whole parts at offset 0, `device.rs:5105`).
+/// One entry of [`Cmd::AdamWBatch`].
+#[derive(Debug)]
+pub(crate) struct AdamWBatchArgs {
+    pub(crate) p: Arg,
+    pub(crate) g: Arg,
+    pub(crate) m: Arg,
+    pub(crate) v: Arg,
+    pub(crate) scalars: [f32; 8],
+}
+
 #[derive(Debug)]
 pub(crate) enum Cmd {
     /// A host tensor's contiguous window, encoded by the device thread
@@ -1154,10 +1200,14 @@ pub(crate) enum Cmd {
         nout: usize,
         lane: Lane,
     },
-    /// `LinearBwd`'s `grad_w` alone: no input gradient is computed and no
-    /// weight is read, `x` and `gy` feed the one GEMM.
+    /// `LinearBwd`'s `grad_w` alone: no input gradient is computed. `x` and
+    /// `gy` feed the one GEMM; `w` is scanned in place (as f32, or packed
+    /// bf16 when `w_half` is set) without widening scratch, and a
+    /// `freeze_checked` clean mark skips the scan.
     LinearBwdWeight {
         x: Arg,
+        w: Arg,
+        w_half: bool,
         gy: Arg,
         rows: usize,
         kin: usize,
@@ -1201,6 +1251,7 @@ pub(crate) enum Cmd {
         v: Arg,
         bias: Option<Arg>,
         lens: Option<Arg>,
+        mask: Option<Arg>,
         geom: AttnGeom,
         extra: AttnExtra,
     },
@@ -1232,19 +1283,6 @@ pub(crate) enum Cmd {
         bias: Option<Arg>,
         geom: ConvGeom,
     },
-    /// Bidirectional attention without a bias or causal window on tessl's
-    /// tiled `encoder_attn` (head dim 32, 64, 256 or 512), `q_len <= seq`:
-    /// permutes in (padding a shorter Q), attends, permutes out. `lens` is
-    /// the `[batch]` U32 key-length buffer (`q_len == seq`), or `None` for
-    /// every key. Replies with the output alone; `op` names a fault.
-    EncoderAttn {
-        op: &'static str,
-        q: Arg,
-        k: Arg,
-        v: Arg,
-        lens: Option<Arg>,
-        geom: EncAttnGeom,
-    },
     /// `conv2d_forward` with `groups == c == o`: one direct kernel, no
     /// im2col. `geom.c == geom.o`; `bias` is read when present.
     DepthwiseConv2d {
@@ -1262,6 +1300,107 @@ pub(crate) enum Cmd {
         b: Arg,
         geom: GroupNormGeom,
         eps: f32,
+    },
+    /// `group_norm_backward` in multi-pass reduction (`ojas_gn_sum`,
+    /// `ojas_gn_sq`, `ojas_gn_bwd_stats`, `ojas_gn_bwd_dx`, `ojas_gn_bwd_param`).
+    GroupNormBwd {
+        x: Arg,
+        w: Arg,
+        b: Arg,
+        gy: Arg,
+        geom: GroupNormGeom,
+        batch: u32,
+        eps: f32,
+    },
+    /// Declarative elementwise kernel generated by `ojas-kernelgen`
+    /// (`kernels/generated_math.metal`).
+    GenPointwise {
+        op: &'static str,
+        kernel: &'static str,
+        inputs: Vec<Arg>,
+        n_outputs: usize,
+        scalars: Vec<u32>,
+    },
+    /// Two-stage deterministic scalar reduction generated by `ojas-kernelgen`
+    /// (`ojas_gen_*_fwd_partial` + `ojas_gen_reduce_mean_finish`).
+    GenLossReduce {
+        op: &'static str,
+        partial_kernel: &'static str,
+        pred: Arg,
+        target: Arg,
+        extra: Option<f32>,
+    },
+    /// Two-pass max-rescaled deterministic scalar reduction generated by `ojas-kernelgen`
+    /// (`ojas_gen_diff_max_{partial,finish}` + `ojas_gen_*_fwd_partial` +
+    /// `ojas_gen_reduce_max_scaled_finish`).
+    GenMaxScaledLossReduce {
+        op: &'static str,
+        partial_kernel: &'static str,
+        loss_kind: u32,
+        pred: Arg,
+        target: Arg,
+        extra: Option<f32>,
+    },
+    /// `log_sigmoid_forward` on tessl's `tessl_log_sigmoid_fwd`.
+    LogSigmoidFwd {
+        input: Arg,
+    },
+    /// `log_sigmoid_backward` on tessl's `tessl_log_sigmoid_bwd`.
+    LogSigmoidBwd {
+        input: Arg,
+        grad_output: Arg,
+    },
+    /// Row-wise log-softmax forward/backward generated by `ojas-kernelgen`.
+    GenLogSoftmax {
+        op: &'static str,
+        kernel: &'static str,
+        x: Arg,
+        g: Option<Arg>,
+        rows: u32,
+        cols: u32,
+    },
+    /// NLL loss forward generated by `ojas-kernelgen`.
+    GenNllFwd {
+        op: &'static str,
+        log_probs: Arg,
+        targets: Arg,
+        rows: u32,
+        cols: u32,
+        ignore: Option<u32>,
+        valid: u32,
+    },
+    /// NLL loss backward generated by `ojas-kernelgen`.
+    GenNllBwd {
+        op: &'static str,
+        log_probs: Arg,
+        targets: Arg,
+        rows: u32,
+        cols: u32,
+        ignore: Option<u32>,
+        scale: f32,
+    },
+    /// Configurable BCE / BCE-with-logits forward generated by `ojas-kernelgen`.
+    GenBceOptsFwd {
+        op: &'static str,
+        from_logits: bool,
+        x: Arg,
+        target: Arg,
+        pos_weight: Option<Arg>,
+        weight: Option<Arg>,
+        mask: Option<Arg>,
+        mode: u32,
+    },
+    /// Configurable BCE / BCE-with-logits backward generated by `ojas-kernelgen`.
+    GenBceOptsBwd {
+        op: &'static str,
+        from_logits: bool,
+        x: Arg,
+        target: Arg,
+        pos_weight: Option<Arg>,
+        weight: Option<Arg>,
+        mask: Option<Arg>,
+        grad_output: Option<Arg>,
+        mode: u32,
     },
     /// `concat` of `xs` along an axis: one `ojas_concat_part` per input into
     /// the output, whose rows are `axis_lens.sum() * inner` long. Every
@@ -1453,6 +1592,30 @@ pub(crate) enum Cmd {
     ToF32 {
         x: Arg,
     },
+    /// An `F16` window (`n` 2-byte elements) widened exactly into a new `F32` buffer.
+    ToF32F16 {
+        x: Arg,
+    },
+    /// Zero-copy strided + broadcasted F32/F16 binary forward (`mode`: 0=add, 1=mul, 2=sub, 3=div).
+    StridedBinary {
+        a: Arg,
+        b: Arg,
+        geom: Vec<u32>,
+        out_elems: usize,
+        rank: u32,
+        mode: u32,
+        flags: u32,
+    },
+    /// Zero-copy strided F32/F16 unary forward.
+    StridedUnary {
+        x: Arg,
+        geom: Vec<u32>,
+        out_elems: usize,
+        rank: u32,
+        mode: u32,
+        is_f16: u32,
+        scalar: f32,
+    },
     /// An `F32` (or, with `half`, `Bf16`) window checked once for NaN and
     /// infinity, then marked frozen: later ops skip their scan of it and
     /// refuse to write its buffer. Answers `Done`.
@@ -1470,6 +1633,15 @@ pub(crate) enum Cmd {
     },
     SiluBwd {
         x: Arg,
+        gy: Arg,
+    },
+    Swiglu {
+        gate: Arg,
+        up: Arg,
+    },
+    SwigluBwd {
+        gate: Arg,
+        up: Arg,
         gy: Arg,
     },
     Sigmoid {
@@ -1526,6 +1698,14 @@ pub(crate) enum Cmd {
         valid: u32,
         grad: bool,
     },
+    SeqLogProbs {
+        logits: Arg,
+        targets: Arg,
+        grad_output: Option<Arg>,
+        rows: u32,
+        vocab: u32,
+        ignore: Option<u32>,
+    },
     /// Checks every gradient, waits, reports a pending fault (this
     /// command's included), and otherwise returns the global L2 norm.
     ClipNorm {
@@ -1557,6 +1737,7 @@ pub(crate) enum Cmd {
         q: Arg,
         k: Arg,
         v: Arg,
+        kv_dtype: KvDtype,
         batch: u32,
         tq: u32,
         heads: u32,
@@ -1571,11 +1752,48 @@ pub(crate) enum Cmd {
     KvWrite {
         cache: Arg,
         src: Arg,
+        cache_dtype: KvDtype,
+        src_dtype: KvDtype,
         batch: u32,
         tn: u32,
         cap: u32,
         row: u32,
         at: u32,
+    },
+    /// Paged KV cache write: `pool[slot_mapping[t]] = src[t]`, in place, only
+    /// if `src` is finite and every slot is in `0..total_slots`.
+    PagedKvWrite {
+        pool: Arg,
+        src: Arg,
+        slot_mapping: Arg,
+        pool_dtype: KvDtype,
+        src_dtype: KvDtype,
+        num_tokens: u32,
+        row: u32,
+        total_slots: u32,
+        check_slots: bool,
+    },
+    /// Paged grouped-query causal attention over `k_pool`, `v_pool`
+    /// `[num_blocks, block_size, Hkv, D]` with `U32` `block_tables`,
+    /// `context_lens`, and `query_offsets`.
+    PagedAttn {
+        q: Arg,
+        k_pool: Arg,
+        v_pool: Arg,
+        block_tables: Arg,
+        context_lens: Arg,
+        query_offsets: Arg,
+        kv_dtype: KvDtype,
+        total_q: u32,
+        num_seqs: u32,
+        max_blocks_per_seq: u32,
+        num_blocks: u32,
+        block_size: u32,
+        heads: u32,
+        kv_heads: u32,
+        d: u32,
+        window: u32,
+        splits: u32,
     },
     /// `acc += g`, written only if every input and sum is finite. In place
     /// when `in_place`; otherwise into a new buffer that starts as a copy of
@@ -1593,6 +1811,17 @@ pub(crate) enum Cmd {
         v: Arg,
         /// tessl's `Qwen35AdamW` (`qwen35_adamw_math.h`), in field order.
         scalars: [f32; 8],
+    },
+    /// Batched multi-tensor AdamW step: checks all entries into one shared
+    /// status slot before applying any update, all in one command buffer.
+    AdamWBatch {
+        entries: Vec<AdamWBatchArgs>,
+    },
+    /// Checks all gradient buffers for finiteness and optional `|v| <= max_abs`
+    /// on device and settles synchronously.
+    CheckGradsFinite {
+        grads: Vec<Arg>,
+        max_abs: Option<f32>,
     },
     /// Writes `p` and `m` only if the whole step is finite.
     Muon {
@@ -1695,6 +1924,7 @@ pub(crate) enum Cmd {
         args: [Arg; 6],
         bias: Option<Arg>,
         lens: Option<Arg>,
+        mask: Option<Arg>,
         geom: AttnBwdGeom,
     },
     /// `gelu_tanh_forward` (`kernels/gemma_ops.metal`): torch's
@@ -1758,19 +1988,170 @@ pub(crate) enum Cmd {
         eps: f32,
     },
     /// `dequant_affine_bf16`: the packed codes, scales and biases (whole
-    /// buffers, byte offset 0: tessl binds them there) expanded into a new
-    /// `Bf16` buffer of `rows * cols` elements. `bits` is the **ojas**
-    /// width, because this file also builds without tessl; the device
-    /// thread maps it (`affine.rs`). The kernel's non-finite flag goes to
-    /// one word of the fault ring, which the next scan turns into
+    /// buffers, byte offset 0) expanded into a new `Bf16` buffer of
+    /// `rows * cols` elements for any supported `group_size` (32, 64, 128, 256).
+    /// `bits` is the **ojas** width, because this file also builds without
+    /// tessl; the device thread maps it (`affine.rs`). Any non-finite result
+    /// is reported at the next sync point as
     /// `NonFinite { op: "dequant_affine_bf16" }`.
     DequantAffine {
         packed: Arg,
         scales: Arg,
         biases: Arg,
         bits: ojas_core::AffineBits,
+        group_size: u32,
         rows: u32,
         cols: u32,
+    },
+    /// `dequant_fp8_bf16`: OCP FP8 E4M3FN codes and per-group `Bf16` scales
+    /// expanded on device into a new `Bf16` buffer of `rows * cols` elements.
+    /// Any NaN code, non-finite scale, or overflowing product raises the op's
+    /// status slot, reported at the next sync point as
+    /// `NonFinite { op: "dequant_fp8_bf16" }`.
+    DequantFp8 {
+        data: Arg,
+        scales: Arg,
+        group_size: u32,
+        rows: u32,
+        cols: u32,
+    },
+    /// Safe-math fixed-order `Numerics::Exact` non-GEMM ops (`tessl::exact_ops`).
+    ExactRmsNormFwd {
+        x: Arg,
+        w: Arg,
+        rows: u32,
+        dim: u32,
+        eps: f32,
+    },
+    ExactRmsNormBwd {
+        x: Arg,
+        w: Arg,
+        gy: Arg,
+        rows: u32,
+        dim: u32,
+        eps: f32,
+    },
+    ExactSoftmaxFwd {
+        x: Arg,
+        rows: u32,
+        dim: u32,
+    },
+    ExactSoftmaxBwd {
+        y: Arg,
+        gy: Arg,
+        rows: u32,
+        dim: u32,
+    },
+    ExactCausalSdpaFwd {
+        q: Arg,
+        k: Arg,
+        v: Arg,
+        total_heads: u32,
+        time: u32,
+        dim: u32,
+        scale: f32,
+        kv_heads: u32,
+        heads: u32,
+        window: u32,
+    },
+    ExactCausalSdpaBwd {
+        q: Arg,
+        k: Arg,
+        v: Arg,
+        out: Arg,
+        lse: Arg,
+        gy: Arg,
+        total_heads: u32,
+        time: u32,
+        dim: u32,
+        scale: f32,
+        kv_heads: u32,
+        heads: u32,
+        window: u32,
+    },
+    ExactCeFwd {
+        logits: Arg,
+        targets: Arg,
+        rows: u32,
+        vocab: u32,
+        has_ignore: bool,
+        ignore_index: u32,
+        denom: f32,
+    },
+    ExactCeBwd {
+        logits: Arg,
+        targets: Arg,
+        rows: u32,
+        vocab: u32,
+        has_ignore: bool,
+        ignore_index: u32,
+        denom: f32,
+    },
+    ExactUnary {
+        kernel: &'static str,
+        x: Arg,
+    },
+    ExactBinary {
+        kernel: &'static str,
+        a: Arg,
+        b: Arg,
+    },
+    ExactScaleFwd {
+        x: Arg,
+        scale: f32,
+    },
+    ExactStridedUnary {
+        x: Arg,
+        geom: Vec<u32>,
+        out_elems: usize,
+        rank: u32,
+        mode: u32,
+        is_f16: u32,
+        scalar: f32,
+    },
+    ExactStridedBinary {
+        a: Arg,
+        b: Arg,
+        geom: Vec<u32>,
+        out_elems: usize,
+        rank: u32,
+        mode: u32,
+        flags: u32,
+    },
+    ExactAdamW {
+        p: Arg,
+        g: Arg,
+        m: Arg,
+        v: Arg,
+        flags: u32,
+        f64_scalars: [f64; 8],
+    },
+    /// Fused `linear_q_forward`: `y = x @ dequant(packed, scales, biases)^T`
+    /// without materialising `[out, in]` bf16 weights.
+    LinearQForward {
+        x: Arg,
+        packed: Arg,
+        scales: Arg,
+        biases: Arg,
+        bits: ojas_core::AffineBits,
+        rows: u32,
+        kin: u32,
+        nout: u32,
+        exact: bool,
+    },
+    /// Fused `linear_q_backward_input`: `dx = gy @ dequant(packed, scales, biases)`
+    /// without materialising `[out, in]` bf16 weights.
+    LinearQBackwardInput {
+        x: Arg,
+        packed: Arg,
+        scales: Arg,
+        biases: Arg,
+        gy: Arg,
+        bits: ojas_core::AffineBits,
+        rows: u32,
+        kin: u32,
+        nout: u32,
+        exact: bool,
     },
 }
 
@@ -1794,6 +2175,139 @@ pub(crate) struct Msg {
     pub reply: Option<mpsc::SyncSender<Res<Reply>>>,
 }
 
+/// Per-call cancellation predicate polled between bounded GPU batches and
+/// wait slices. Returning `Err(msg)` aborts non-commit operations promptly.
+pub type CancelPoll = Arc<dyn Fn() -> Result<(), String> + Send + Sync>;
+
+/// Default wait slice between cancellation polls on blocking Metal waits.
+pub const DEFAULT_CHUNK_WAIT: Duration = Duration::from_millis(25);
+
+/// Default maximum compute dispatches encoded before committing a chunk when
+/// cancellation is armed.
+pub const DEFAULT_CHUNK_DISPATCHES: usize = 32;
+
+/// Process-wide Metal device memory telemetry reported to external allocators
+/// (`gusset::set_external_memory_hook`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MetalProcessMemory {
+    /// Process-wide `MTLDevice.currentAllocatedSize` across all active Metal
+    /// backends and tessl pool caches (excludes Rust host staging buffers).
+    pub device_live_bytes: u64,
+    /// Unified-memory portion of `device_live_bytes` (equal to
+    /// `device_live_bytes` on Apple Silicon / unified memory, `0` on discrete).
+    pub unified_device_bytes: u64,
+}
+
+static METAL_LIVE_BYTES: AtomicU64 = AtomicU64::new(0);
+static METAL_UNIFIED_BYTES: AtomicU64 = AtomicU64::new(0);
+static METAL_ACTIVE_DEVICES: AtomicUsize = AtomicUsize::new(0);
+
+/// Returns the latest process-wide Metal device residency snapshot.
+///
+/// Safe to call from any thread without taking locks or allocating.
+pub fn process_memory_stats() -> MetalProcessMemory {
+    if METAL_ACTIVE_DEVICES.load(Ordering::Acquire) == 0 {
+        return MetalProcessMemory::default();
+    }
+    MetalProcessMemory {
+        device_live_bytes: METAL_LIVE_BYTES.load(Ordering::Relaxed),
+        unified_device_bytes: METAL_UNIFIED_BYTES.load(Ordering::Relaxed),
+    }
+}
+
+pub(crate) fn record_process_memory(allocated: u64, has_unified_memory: bool) {
+    METAL_LIVE_BYTES.store(allocated, Ordering::Relaxed);
+    METAL_UNIFIED_BYTES.store(if has_unified_memory { allocated } else { 0 }, Ordering::Relaxed);
+}
+
+pub(crate) struct MetalDeviceLease;
+
+impl MetalDeviceLease {
+    pub(crate) fn acquire() -> Self {
+        METAL_ACTIVE_DEVICES.fetch_add(1, Ordering::AcqRel);
+        Self
+    }
+}
+
+impl Drop for MetalDeviceLease {
+    fn drop(&mut self) {
+        if METAL_ACTIVE_DEVICES.fetch_sub(1, Ordering::AcqRel) == 1 {
+            METAL_LIVE_BYTES.store(0, Ordering::Relaxed);
+            METAL_UNIFIED_BYTES.store(0, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Shared cancellation and chunking configuration between [`Link`] and the
+/// Metal device thread.
+pub(crate) struct CancelState {
+    poll: Mutex<Option<CancelPoll>>,
+    in_commit_phase: AtomicBool,
+    chunk_wait_ns: AtomicU64,
+    chunk_dispatches: AtomicUsize,
+}
+
+impl Default for CancelState {
+    fn default() -> Self {
+        Self {
+            poll: Mutex::new(None),
+            in_commit_phase: AtomicBool::new(false),
+            chunk_wait_ns: AtomicU64::new(DEFAULT_CHUNK_WAIT.as_nanos() as u64),
+            chunk_dispatches: AtomicUsize::new(DEFAULT_CHUNK_DISPATCHES),
+        }
+    }
+}
+
+impl CancelState {
+    pub(crate) fn set_poll(&self, poll: Option<CancelPoll>) {
+        *self.poll.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = poll;
+    }
+
+    pub(crate) fn is_armed(&self) -> bool {
+        self.poll
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some()
+    }
+
+    pub(crate) fn check_cancel(&self) -> Result<(), String> {
+        let poll = self
+            .poll
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        match poll {
+            Some(f) => f(),
+            None => Ok(()),
+        }
+    }
+
+    pub(crate) fn set_commit_phase(&self, in_commit: bool) {
+        self.in_commit_phase.store(in_commit, Ordering::Release);
+    }
+
+    pub(crate) fn in_commit_phase(&self) -> bool {
+        self.in_commit_phase.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn set_chunk_wait(&self, wait: Duration) {
+        let ns = wait.as_nanos().clamp(1, u64::MAX as u128) as u64;
+        self.chunk_wait_ns.store(ns, Ordering::Relaxed);
+    }
+
+    pub(crate) fn chunk_wait(&self) -> Duration {
+        Duration::from_nanos(self.chunk_wait_ns.load(Ordering::Relaxed).max(1))
+    }
+
+    pub(crate) fn set_chunk_dispatches(&self, dispatches: usize) {
+        self.chunk_dispatches.store(dispatches.max(1), Ordering::Relaxed);
+    }
+
+    pub(crate) fn chunk_dispatches(&self) -> usize {
+        self.chunk_dispatches.load(Ordering::Relaxed).max(1)
+    }
+}
+
 /// The sending end. Shared by a backend, its clones, and every buffer it
 /// made; the device thread exits when the last one drops.
 pub(crate) struct Link {
@@ -1804,8 +2318,7 @@ pub(crate) struct Link {
     /// ([`check_mem_cap`]). Fixed when the device opens, so it is read
     /// here, on the host, without a command.
     budget_cap: u64,
-    bf16_accum: AtomicBool,
-    conv_tops: AtomicU8,
+    cancel: Arc<CancelState>,
 }
 
 /// Whether `bytes` may be the memory cap of a device opened with a budget of
@@ -1878,32 +2391,35 @@ impl Link {
         device: DeviceInfo,
         waits: Arc<Waits>,
         budget_cap: u64,
-        conv_tops: Conv2dTensorOps,
+        cancel: Arc<CancelState>,
     ) -> Self {
         Self {
             tx,
             device,
             waits,
             budget_cap,
-            bf16_accum: AtomicBool::new(false),
-            conv_tops: AtomicU8::new(conv_tops.bits()),
+            cancel,
         }
     }
 
-    pub(crate) fn set_conv2d_tensorops(&self, mode: Conv2dTensorOps) {
-        self.conv_tops.store(mode.bits(), Ordering::Relaxed);
+    pub(crate) fn set_cancel_poll(&self, poll: Option<CancelPoll>) {
+        self.cancel.set_poll(poll);
     }
 
-    pub(crate) fn conv2d_tensorops(&self) -> Conv2dTensorOps {
-        Conv2dTensorOps::from_bits(self.conv_tops.load(Ordering::Relaxed))
+    pub(crate) fn set_commit_phase(&self, in_commit: bool) {
+        self.cancel.set_commit_phase(in_commit);
     }
 
-    pub(crate) fn set_bf16_accumulation(&self, on: bool) {
-        self.bf16_accum.store(on, Ordering::Relaxed);
+    pub(crate) fn set_chunk_wait(&self, wait: Duration) {
+        self.cancel.set_chunk_wait(wait);
     }
 
-    pub(crate) fn bf16_accumulation(&self) -> bool {
-        self.bf16_accum.load(Ordering::Relaxed)
+    pub(crate) fn chunk_wait(&self) -> Duration {
+        self.cancel.chunk_wait()
+    }
+
+    pub(crate) fn set_chunk_dispatches(&self, dispatches: usize) {
+        self.cancel.set_chunk_dispatches(dispatches);
     }
 
     /// The budget the device opened with, the bound of a memory cap.
@@ -1956,9 +2472,9 @@ impl Link {
         self.waits.kernel_count(name)
     }
 
-    /// Run `cmd` on the device thread and wait for its result.
+    /// Run `cmd` on the device thread and wait for its result (with `bf16_accum = false`).
     pub(crate) fn call(&self, cmd: Cmd) -> Res<Reply> {
-        self.call_with(cmd, self.bf16_accumulation())
+        self.call_with(cmd, false)
     }
 
     /// Run `cmd` on the device thread with an explicit `bf16_accum` flag.
@@ -1971,6 +2487,16 @@ impl Link {
     /// ends only if that thread is not itself waiting back on this one, and
     /// two closures that each call the other's backend are exactly that
     /// cycle. [`Link::post`] never waits and stays allowed.
+    fn cmd_abortable(&self, cmd: &Cmd) -> bool {
+        if self.cancel.in_commit_phase() {
+            return false;
+        }
+        !matches!(
+            cmd,
+            Cmd::AdamW { .. } | Cmd::Muon { .. } | Cmd::Free { .. } | Cmd::Memory { .. } | Cmd::TrimPool
+        )
+    }
+
     pub(crate) fn call_with(&self, cmd: Cmd, bf16_accum: bool) -> Res<Reply> {
         if on_device_thread() {
             return Err(metal_err(
@@ -1978,6 +2504,12 @@ impl Link {
                  made a blocking call into a Metal backend from a device thread; calls into the \
                  backend it runs on, and cross-backend waits, are refused",
             ));
+        }
+        let abortable = self.cmd_abortable(&cmd);
+        if abortable {
+            if let Err(msg) = self.cancel.check_cancel() {
+                return Err(metal_err(msg));
+            }
         }
         let (reply, rx) = mpsc::sync_channel(1);
         self.tx
@@ -1987,7 +2519,21 @@ impl Link {
                 reply: Some(reply),
             })
             .map_err(|_| gone())?;
-        rx.recv().map_err(|_| gone())?
+        if !abortable {
+            return rx.recv().map_err(|_| gone())?;
+        }
+        let chunk_wait = self.cancel.chunk_wait();
+        loop {
+            match rx.recv_timeout(chunk_wait) {
+                Ok(res) => return res,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if let Err(msg) = self.cancel.check_cancel() {
+                        return Err(metal_err(msg));
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Err(gone()),
+            }
+        }
     }
 
     /// Queue `cmd` without waiting. Used for frees, which cannot fail in a
@@ -2170,5 +2716,107 @@ pub(crate) fn device_lost(detail: impl Into<String>) -> OjasError {
     OjasError::DeviceLost {
         backend: BackendId::Metal,
         detail: detail.into(),
+    }
+}
+
+#[cfg(test)]
+mod cancel_tests {
+    use super::*;
+    use std::time::Instant;
+
+    #[test]
+    fn link_call_aborts_on_cancel_outside_commit_phase_and_completes_in_commit_phase() {
+        let (tx, rx) = mpsc::channel::<Msg>();
+        let cancel = Arc::new(CancelState::default());
+        let link = Link::new(
+            tx,
+            DeviceInfo {
+                name: "mock-metal".to_string(),
+                tensorops: false,
+            },
+            Arc::new(Waits::default()),
+            1 << 20,
+            cancel,
+        );
+        link.set_chunk_wait(Duration::from_millis(10));
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&cancelled);
+        link.set_cancel_poll(Some(Arc::new(move || {
+            if flag.load(Ordering::Acquire) {
+                Err("cancelled: Deadline".to_string())
+            } else {
+                Ok(())
+            }
+        })));
+
+        // Worker thread that delays reply by 150ms for the first command, then replies immediately.
+        let worker = std::thread::spawn(move || {
+            if let Ok(msg) = rx.recv() {
+                std::thread::sleep(Duration::from_millis(150));
+                if let Some(reply) = msg.reply {
+                    let _ = reply.send(Ok(Reply::Done));
+                }
+            }
+            if let Ok(msg) = rx.recv() {
+                if let Some(reply) = msg.reply {
+                    let _ = reply.send(Ok(Reply::Done));
+                }
+            }
+        });
+
+        // Trigger cancel after 25ms while Sync is waiting outside commit phase.
+        let flag_bg = Arc::clone(&cancelled);
+        let cancel_thread = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(25));
+            flag_bg.store(true, Ordering::Release);
+        });
+
+        let t0 = Instant::now();
+        let err = link
+            .call(Cmd::Sync)
+            .expect_err("sync outside commit phase must abort promptly on cancel");
+        assert!(
+            matches!(err, OjasError::Backend { ref detail, .. } if detail.contains("cancelled")),
+            "unexpected error: {err:?}"
+        );
+        assert!(
+            t0.elapsed() < Duration::from_millis(140),
+            "abortable wait took too long: {:?}",
+            t0.elapsed()
+        );
+        cancel_thread.join().unwrap();
+
+        // Now enter commit phase: Sync must NOT abort even though cancel is tripped.
+        link.set_commit_phase(true);
+        let reply = link
+            .call(Cmd::Sync)
+            .expect("sync inside commit phase must stay uninterruptible");
+        assert!(matches!(reply, Reply::Done));
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn process_memory_stats_tracks_unified_and_clears_on_last_device_drop() {
+        assert_eq!(process_memory_stats(), MetalProcessMemory::default());
+        {
+            let _lease = MetalDeviceLease::acquire();
+            record_process_memory(128 << 20, true);
+            assert_eq!(
+                process_memory_stats(),
+                MetalProcessMemory {
+                    device_live_bytes: 128 << 20,
+                    unified_device_bytes: 128 << 20,
+                }
+            );
+            record_process_memory(64 << 20, false);
+            assert_eq!(
+                process_memory_stats(),
+                MetalProcessMemory {
+                    device_live_bytes: 64 << 20,
+                    unified_device_bytes: 0,
+                }
+            );
+        }
+        assert_eq!(process_memory_stats(), MetalProcessMemory::default());
     }
 }

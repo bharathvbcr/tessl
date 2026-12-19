@@ -12,6 +12,19 @@ exclude = [
     "go/engine",
 ]
 
+[workspace.dependencies]
+ojas-core = { version = "0.1.0", git = "https://github.com/bharathvbcr/ojas.git", rev = "3608ee918aaf8d008a495aa34f14ceeae70ffe84" }
+ojas-io = { version = "0.1.0", git = "https://github.com/bharathvbcr/ojas.git", rev = "3608ee918aaf8d008a495aa34f14ceeae70ffe84" }
+ojas-device = { version = "0.1.0", git = "https://github.com/bharathvbcr/ojas.git", rev = "3608ee918aaf8d008a495aa34f14ceeae70ffe84" }
+ojas-cpu = { version = "0.1.0", git = "https://github.com/bharathvbcr/ojas.git", rev = "3608ee918aaf8d008a495aa34f14ceeae70ffe84" }
+ojas-autograd = { version = "0.1.0", git = "https://github.com/bharathvbcr/ojas.git", rev = "3608ee918aaf8d008a495aa34f14ceeae70ffe84" }
+ojas-data = { version = "0.1.0", git = "https://github.com/bharathvbcr/ojas.git", rev = "3608ee918aaf8d008a495aa34f14ceeae70ffe84" }
+ojas-train = { version = "0.1.0", git = "https://github.com/bharathvbcr/ojas.git", rev = "3608ee918aaf8d008a495aa34f14ceeae70ffe84" }
+ojas-model = { version = "0.1.0", git = "https://github.com/bharathvbcr/ojas.git", rev = "3608ee918aaf8d008a495aa34f14ceeae70ffe84" }
+ojas-oracle = { version = "0.1.0", git = "https://github.com/bharathvbcr/ojas.git", rev = "3608ee918aaf8d008a495aa34f14ceeae70ffe84" }
+ojas-cluster = { version = "0.1.0", git = "https://github.com/bharathvbcr/ojas.git", rev = "3608ee918aaf8d008a495aa34f14ceeae70ffe84" }
+ojas-qwen35 = { version = "0.1.0", git = "https://github.com/bharathvbcr/ojas.git", rev = "3608ee918aaf8d008a495aa34f14ceeae70ffe84" }
+
 [package]
 name = "tessl"
 version = "0.3.0"
@@ -143,8 +156,8 @@ dispatch2 = "0.3"
 # Already the block crate objc2-metal uses for MTL4CommitFeedbackHandler.
 block2 = "0.6"
 libc = "0.2"
-ojas-core = "0.1.0"
-ojas-io = "0.1.0"
+ojas-core = { workspace = true }
+ojas-io = { workspace = true }
 
 [dev-dependencies]
 # Card ft-29323ca4. One std-only home. reduction_bound delegates to it.

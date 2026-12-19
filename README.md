@@ -79,7 +79,7 @@ The name is short for *tessellation* — the design centers around how matrix op
 - **Whisper Transcription & Word-Level Timestamps (`tessl::whisper`, `tessl_whisper`):** Native Metal 4 / MPP TensorOps Whisper (`tiny`..`large-v3-turbo` in `f32`, `bf16`, IEEE `f16` via zero-transpose `gemm_nt_f16`, and `i8`) directly from HuggingFace safetensors with AudioToolbox media decoding, GPU 400-pt STFT + Slaney log-mel, Conv1d `k=3` im2col, fused `D=64` cross-attention alignment-head capture, GPU median/z-score post-processing, DTW word alignment, and HyperFrames `caption-skin.html` / SRT / VTT export — see [Whisper](docs/whisper.md).
 - **Qwen3.5 bf16 Storage Training & Optimizers (retired with ABI 14; the kernels remain):** Trained `Precision::Bf16` models with matrices kept in bf16 and arithmetic in f32. Supports `UpdateRule` strategies (`F32Master`, `Bf16Kahan`, `Bf16Stochastic`) and `MomentStorage::Block8` (8-bit quantized moments with one f32 scale per 256 elements), fitting 4B training into a 48 GiB working set. Features scaled per-parameter learning rates (`adamw_step_scaled`) and unwaited AdamW execution.
 - **Device AdamW (`tessl::qwen35_adamw`):** `adamw_step` on any f32 tensor (the model-level optimizer retired with ABI 14); it was also `Qwen35Model::adamw_step` over the model's own parameters in place — packed windows included — with `clip_grad_norm_`-style clipping and checkpoint/restore of the moments and step count. Params, gradients and both moments for the 2B come to 32 GB, which is what lets it fit a 64 GB Mac.
-- **bf16 Operands per Call (`GemmOperands`):** `gemm_bf16`, `gemm_tn_bf16`, `gemm_nt_bf16` and `qwen35_train` / `cross_entropy` options choose bf16 operands (f32 accumulate) for one call without changing the model's f32 storage; the 2B `train_step` on bf16 operands measured 2.44× the exact step at T = 2048 on 2026-09-30 (both runs on battery in low-power mode, so the ratio is the claim, not the seconds; `bench/results/qwen35_train_step_bf16_m5pro.txt`; not re-measured since).
+- **bf16 Operands per Call (`GemmOperands`):** `gemm_bf16`, `gemm_tn_bf16`, `gemm_nt_bf16`, and `cross_entropy` options choose bf16 operands (f32 accumulate) for one call without changing f32 storage. The historical `qwen35_train` binary was retired with ABI 14 (and its 2026-09-30 battery low-power ratio is no longer cited); bf16 vs exact f32 training-step timing and gradient parity are now measured on AC power via `ojas`'s `Tape`-based runner (`cargo run --release -p ojas-model --example bf16_train_step_bench -- --backend metal`, pending a quiet AC-powered Apple Silicon run).
 - **C ABI and torch binding (`src/capi.rs`, `python/tessl_torch`):** `libtessl.dylib` exposes, at ABI version 14 (`tessl_abi_version`), the cross-entropy, the Qwen3.5 parameter table and its copies, and `clip_coef` (the Qwen3.5 training step, its gradient bank, AdamW and `chunk_gated_delta_rule` retired with ABI 14: ojas owns Metal training), so a torch loop can call into tessl, and EmbeddingGemma 2 from raw texts, pixels, PCM and video frames (`tessl_embedgemma2_*`). See [python/README.md](python/README.md).
 - **Go binding (`go/`):** `github.com/bharathvbcr/tessl/go/embedgemma2` embeds text, images, audio, video (with or without timestamps), mixed items and files or bytes from Go, in-process on Metal with no Python, through [gusset](https://github.com/bharathvbcr/gusset) and a one-archive Rust engine (`go/engine`). Concurrent goroutines share one worker thread per model, `ctx` cancellation is bounded by what a GPU wait allows (documented), and errors are typed with tessl's own message. Equal to the Rust C ABI bit for bit, and to sentence-transformers within 4e-7 on the real checkpoint — see [the Go README](go/README.md) and [EmbeddingGemma 2 from Go](docs/embedgemma2.md#go).
 - **Ollama-Compatible Embedding Server (`tessl-embed`):** `go/cmd/tessl-embed` serves EmbeddingGemma 2 over Ollama's `/api/embed` on `127.0.0.1` via [gusset](https://github.com/bharathvbcr/gusset) in-process without Python, matching sentence-transformers float32 on the real checkpoint to max abs 5.4e-7 and cosine 1.000000000 with 9–13 µs boundary overhead.
@@ -206,29 +206,21 @@ Raw file: `bench/results/qwen35_prefill_score_h2h_m5pro.txt`, which also records
 open follow-up to profile the MLX lead at 1k and 8k. The same comparison is in
 [docs/qwen35.md](docs/qwen35.md).
 
-Peak observed throughput, `cargo run --release --bin bench_gemm_sweep`, medians
-over 50 iterations after 10 warmup:
-
-| Precision | Peak | Shape |
-|---|---:|---|
-| bf16 | **26,642 GFLOP/s** | `square_4096` |
-| tf32-relaxed | 16,293 GFLOP/s | `mlp_up` |
-| f32 exact | 6,431 GFLOP/s | `square_2048` |
+Paired peak-throughput numbers (`bf16`, exact `f32`, and `tf32-relaxed` reported separately from precision-matched lanes) are pending a quiet AC-powered Apple Silicon Metal 4 run via `cargo run --release --bin bench_gemm_sweep -- --paired-peaks --out <path>` (interleaved rounds, inline `f64` Higham parity, 10% baseline self-spread guard, and provenance stamping; earlier single-run figures without a committed provenance artifact have been retracted).
 
 > [!WARNING]
 > **Benchmarking rigor.**
 > - **Clock drift.** Single-run cross-runtime numbers fluctuate 15–20% on identical
 >   work as the power governor moves. Use the paired sweep
->   (`bench_paired`, [docs/benchmarking.md](docs/benchmarking.md)); for kernel-vs-kernel A/B use
+>   (`bench_paired`, [docs/benchmarking.md](docs/benchmarking.md)) or
+>   `bench_gemm_sweep --paired-peaks`; for kernel-vs-kernel A/B use
 >   `bench_gemm_tile_tune` or `bench_gemm_tnnt_tune` behind `TESSL_GEMM_TUNE=1`.
 > - **Dispatch floor.** Below ~2 GFLOP of total work both runtimes sit on a
 >   ~0.25 ms host submit-and-wait floor, which measures driver dispatch latency
 >   rather than shader throughput.
-> - **These figures are reproducible, and were reproduced.** The f32 and tf32
->   peaks previously published here (10,897 and 18,040 GFLOP/s) are not: the
->   crate's own committed sweep in `bench/results/` records 6,606 for f32, and a
->   fresh run gives 6,431. Two independent sources agreeing against a third is
->   why they were replaced rather than averaged.
+> - **Precision separation.** `tf32-relaxed` trades input mantissa precision for
+>   speed and is always reported separately from precision-matched `bf16` and
+>   exact `f32` lanes.
 
 ---
 
@@ -314,7 +306,7 @@ flowchart TD
 2. **Zero Pre-Zero Overhead:** Register accumulators are initialized via `.set(i, 0.0f)` in shader code. The host-side `zero_f32(C)` pre-pass is completely eliminated.
 3. **Single Store to Memory:** Device memory $C$ is written **exactly once** (`cT.store(tC)`) at threadgroup termination.
 4. **Ragged Edge Handling:** Boundary tiles use origin-shifted full-extent tensor slices (`mA.slice(...)`, `mB.slice(...)`, `mC.slice(...)`), executing the same cooperative register accumulation without dropping tail elements.
-5. **Column-Panel Grid Swizzling:** For large dispatch grids ($\text{tiles}_n \times \text{tiles}_m \ge 2048$), threadgroups are swizzled into 8-tile-row bands to bound operand $B$ cache rereads, delivering $+11\%$ throughput at $4096^3$. The exact-f32 kernels (NN, TN, NT and their accumulate forms), the bf16 TN/NT coop kernels (plain and accumulate) and the int8 dequant kernel use the same walk (`tile_walk`) in bands of 512 rows of C, chosen by the size of $B$ rather than the grid: once $N \times K \ge 2^{23}$ elements (32 MiB of f32, 16 MiB of bf16, 8 MiB of int8), at which point row-major order re-reads all of $B$ from DRAM for every tile row. Square power-of-two grids keep their Morton order. On M5 Pro that took a 4096×50304×768 f32 LM-head NT from 135–138 ms to 64 ms, a bf16 768×50304×4096 TN accumulate to 0.60× and an int8 4096×50304×768 NN to 0.76× of their earlier times.
+5. **Column-Panel Grid Swizzling:** For large dispatch grids ($\text{tiles}_n \times \text{tiles}_m \ge 2048$), threadgroups are swizzled into 8-tile-row bands to bound operand $B$ cache rereads. The exact-f32 kernels (NN, TN, NT and their accumulate forms), the bf16 TN/NT coop kernels (plain and accumulate) and the int8 dequant kernel use the same walk (`tile_walk`) in bands of 512 rows of C, chosen by the size of $B$ rather than the grid: once $N \times K \ge 2^{23}$ elements (32 MiB of f32, 16 MiB of bf16, 8 MiB of int8), at which point row-major order re-reads all of $B$ from DRAM for every tile row. Square power-of-two grids keep their Morton order. Paired panel-swizzle measurements on `4096^3` and `4096×50304×768` are collected via `TESSL_GEMM_TUNE=1 cargo run --release --bin bench_gemm_tile_tune -- --panel-swizzle --json-out <path>` (with 10% baseline self-spread guard and provenance stamping; pending a quiet Apple Silicon run, earlier unbacked speedup figures have been retracted).
 
 ---
 

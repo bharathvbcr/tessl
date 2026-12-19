@@ -64,6 +64,18 @@ exclude = [
     "ojas-qwen35-metal/**",
     # Repo-local Cargo config (the dependency cooldown); not part of the package.
     ".cargo/**",
+    # Test fixtures, benchmarks, docs, bindings, tooling, specs, and CI metadata
+    # are not needed by downstream crates.io consumers and keep the .crate well
+    # below crates.io's 10 MiB archive limit.
+    "tests/fixtures/**",
+    "bench/**",
+    "docs/**",
+    "python/**",
+    "scripts/**",
+    "tools/**",
+    "specs/**",
+    ".github/**",
+    ".claude/**",
 ]
 
 # tessl is Apple-silicon only: `objc2-metal` is an unconditional dependency and

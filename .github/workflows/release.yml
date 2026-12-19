@@ -141,6 +141,42 @@ jobs:
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run == true }}
         run: cargo publish --locked --dry-run
 
+      - name: Enforce 10 MiB .crate size gate
+        run: |
+          set -euo pipefail
+          CRATE_PATH="target/package/tessl-${VERSION}.crate"
+          if [[ ! -f "$CRATE_PATH" ]]; then
+            echo "error: expected packaged crate at $CRATE_PATH" >&2
+            exit 1
+          fi
+          MAX_BYTES=$((10 * 1024 * 1024))
+          SIZE_BYTES="$(wc -c < "$CRATE_PATH" | tr -d ' ')"
+          echo "Packaged ${CRATE_PATH}: ${SIZE_BYTES} bytes (limit ${MAX_BYTES} bytes)"
+          if (( SIZE_BYTES > MAX_BYTES )); then
+            echo "error: ${CRATE_PATH} is ${SIZE_BYTES} bytes, exceeding crates.io 10 MiB (${MAX_BYTES} bytes) limit" >&2
+            exit 1
+          fi
+
+      - name: Check crates.io for version collision
+        if: ${{ !endsWith(steps.version.outputs.version, '-dev') }}
+        run: |
+          set -euo pipefail
+          URL="https://crates.io/api/v1/crates/tessl/${VERSION}"
+          HTTP_CODE="$(curl -sS -o /dev/null -w '%{http_code}' -A 'tessl-release/1.0' "$URL")"
+          case "$HTTP_CODE" in
+            404)
+              echo "crates.io collision check passed: tessl@${VERSION} is not yet published"
+              ;;
+            200)
+              echo "error: tessl@${VERSION} already exists on crates.io; bump version before releasing" >&2
+              exit 1
+              ;;
+            *)
+              echo "error: unexpected HTTP ${HTTP_CODE} querying ${URL}" >&2
+              exit 1
+              ;;
+          esac
+
       - name: Stage packaged crate, checksum, and release notes
         run: |
           set -euo pipefail

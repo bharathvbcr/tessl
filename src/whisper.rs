@@ -1193,6 +1193,117 @@ impl EncoderOutput {
     }
 }
 
+/// Borrowed view of scratch buffers used by [`WhisperModel::decode_tokens_inner`].
+struct DecoderScratch<'a> {
+    resid: &'a Tensor,
+    ln_f32: &'a Tensor,
+    ln_low: Option<&'a Tensor>,
+    q: &'a Tensor,
+    k: &'a Tensor,
+    v: &'a Tensor,
+    q_low: Option<&'a Tensor>,
+    attn: &'a Tensor,
+    attn_low: Option<&'a Tensor>,
+    y: &'a Tensor,
+    ffn_mid: &'a Tensor,
+    ffn_low: Option<&'a Tensor>,
+    logits: &'a Tensor,
+    i8_q_d: Option<&'a GpuBuffer>,
+    i8_q_ffn: Option<&'a GpuBuffer>,
+    i8_s: Option<&'a GpuBuffer>,
+}
+
+/// Owned set of Whisper decoder scratch buffers sized for `rows` tokens.
+struct DecoderStepBuffers {
+    resid: Tensor,
+    ln_f32: Tensor,
+    ln_low: Option<Tensor>,
+    q: Tensor,
+    k: Tensor,
+    v: Tensor,
+    q_low: Option<Tensor>,
+    attn: Tensor,
+    attn_low: Option<Tensor>,
+    y: Tensor,
+    ffn_mid: Tensor,
+    ffn_low: Option<Tensor>,
+    logits: Tensor,
+    i8_q_d: Option<GpuBuffer>,
+    i8_q_ffn: Option<GpuBuffer>,
+    i8_s: Option<GpuBuffer>,
+}
+
+impl DecoderStepBuffers {
+    fn new(
+        rt: &Arc<GpuRuntime>,
+        cfg: &WhisperConfig,
+        precision: WhisperPrecision,
+        rows: usize,
+    ) -> Result<Self, String> {
+        let d = cfg.d_model as usize;
+        let ffn = cfg.decoder_ffn_dim as usize;
+        let low_dt = match precision {
+            WhisperPrecision::Bf16 => Some(DType::BF16),
+            WhisperPrecision::F16 => Some(DType::F16),
+            _ => None,
+        };
+        let alloc_low = |shape: &[usize]| -> Result<Option<Tensor>, String> {
+            match low_dt {
+                Some(dt) => Ok(Some(rt.alloc_tensor_unzeroed(shape, dt)?)),
+                None => Ok(None),
+            }
+        };
+        let (i8_q_d, i8_q_ffn, i8_s) = if precision == WhisperPrecision::Int8 {
+            (
+                Some(rt.alloc_buffer((rows * d).max(1))?),
+                Some(rt.alloc_buffer((rows * ffn).max(1))?),
+                Some(rt.alloc_buffer(rows.max(1) * 4)?),
+            )
+        } else {
+            (None, None, None)
+        };
+        Ok(Self {
+            resid: rt.alloc_tensor_unzeroed(&[rows, d], DType::F32)?,
+            ln_f32: rt.alloc_tensor_unzeroed(&[rows, d], DType::F32)?,
+            ln_low: alloc_low(&[rows, d])?,
+            q: rt.alloc_tensor_unzeroed(&[rows, d], DType::F32)?,
+            k: rt.alloc_tensor_unzeroed(&[rows, d], DType::F32)?,
+            v: rt.alloc_tensor_unzeroed(&[rows, d], DType::F32)?,
+            q_low: alloc_low(&[rows, d])?,
+            attn: rt.alloc_tensor_unzeroed(&[rows, d], DType::F32)?,
+            attn_low: alloc_low(&[rows, d])?,
+            y: rt.alloc_tensor_unzeroed(&[rows, d], DType::F32)?,
+            ffn_mid: rt.alloc_tensor_unzeroed(&[rows, ffn], DType::F32)?,
+            ffn_low: alloc_low(&[rows, ffn])?,
+            logits: rt.alloc_tensor_unzeroed(&[rows, cfg.vocab_size as usize], DType::F32)?,
+            i8_q_d,
+            i8_q_ffn,
+            i8_s,
+        })
+    }
+
+    fn as_scratch(&self) -> DecoderScratch<'_> {
+        DecoderScratch {
+            resid: &self.resid,
+            ln_f32: &self.ln_f32,
+            ln_low: self.ln_low.as_ref(),
+            q: &self.q,
+            k: &self.k,
+            v: &self.v,
+            q_low: self.q_low.as_ref(),
+            attn: &self.attn,
+            attn_low: self.attn_low.as_ref(),
+            y: &self.y,
+            ffn_mid: &self.ffn_mid,
+            ffn_low: self.ffn_low.as_ref(),
+            logits: &self.logits,
+            i8_q_d: self.i8_q_d.as_ref(),
+            i8_q_ffn: self.i8_q_ffn.as_ref(),
+            i8_s: self.i8_s.as_ref(),
+        }
+    }
+}
+
 /// Stateful autoregressive GPU decoder session holding per-layer self-attention KV caches.
 pub struct WhisperDecoderSession {
     self_k: Vec<GpuBuffer>,
@@ -1201,22 +1312,7 @@ pub struct WhisperDecoderSession {
     kv_capacity: u32,
     pos: u32,
     // Reusable single-token decode scratch buffers to avoid per-step allocation churn.
-    step_resid: Tensor,
-    step_ln_f32: Tensor,
-    step_ln_low: Option<Tensor>,
-    step_q: Tensor,
-    step_k: Tensor,
-    step_v: Tensor,
-    step_q_low: Option<Tensor>,
-    step_attn: Tensor,
-    step_attn_low: Option<Tensor>,
-    step_y: Tensor,
-    step_ffn: Tensor,
-    step_ffn_low: Option<Tensor>,
-    step_logits: Tensor,
-    step_i8_q_d: Option<GpuBuffer>,
-    step_i8_q_ffn: Option<GpuBuffer>,
-    step_i8_s: Option<GpuBuffer>,
+    step: DecoderStepBuffers,
 }
 
 impl WhisperDecoderSession {
@@ -2402,7 +2498,6 @@ impl WhisperModel {
         let rt = &self.rt;
         let cfg = &self.cfg;
         let d = cfg.d_model as usize;
-        let ffn = cfg.decoder_ffn_dim as usize;
         let cap = cfg.max_target_positions as usize;
         let kv_bytes = cap
             .checked_mul(d)
@@ -2416,28 +2511,7 @@ impl WhisperModel {
             self_v.push(rt.alloc_buffer(kv_bytes)?);
         }
         let decode_scratch = DecodeScratch::new(rt, 1, cfg.decoder_attention_heads, cap, WHISPER_HEAD_DIM)?;
-
-        let low_dt = match self.precision {
-            WhisperPrecision::Bf16 => Some(DType::BF16),
-            WhisperPrecision::F16 => Some(DType::F16),
-            _ => None,
-        };
-        let alloc_low = |shape: &[usize]| -> Result<Option<Tensor>, String> {
-            match low_dt {
-                Some(dt) => Ok(Some(rt.alloc_tensor_unzeroed(shape, dt)?)),
-                None => Ok(None),
-            }
-        };
-
-        let (step_i8_q_d, step_i8_q_ffn, step_i8_s) = if self.precision == WhisperPrecision::Int8 {
-            (
-                Some(rt.alloc_buffer(d.max(1))?),
-                Some(rt.alloc_buffer(ffn.max(1))?),
-                Some(rt.alloc_buffer(4)?),
-            )
-        } else {
-            (None, None, None)
-        };
+        let step = DecoderStepBuffers::new(rt, cfg, self.precision, 1)?;
 
         Ok(WhisperDecoderSession {
             self_k,
@@ -2445,22 +2519,7 @@ impl WhisperModel {
             decode_scratch,
             kv_capacity: cfg.max_target_positions,
             pos: 0,
-            step_resid: rt.alloc_tensor_unzeroed(&[1, d], DType::F32)?,
-            step_ln_f32: rt.alloc_tensor_unzeroed(&[1, d], DType::F32)?,
-            step_ln_low: alloc_low(&[1, d])?,
-            step_q: rt.alloc_tensor_unzeroed(&[1, d], DType::F32)?,
-            step_k: rt.alloc_tensor_unzeroed(&[1, d], DType::F32)?,
-            step_v: rt.alloc_tensor_unzeroed(&[1, d], DType::F32)?,
-            step_q_low: alloc_low(&[1, d])?,
-            step_attn: rt.alloc_tensor_unzeroed(&[1, d], DType::F32)?,
-            step_attn_low: alloc_low(&[1, d])?,
-            step_y: rt.alloc_tensor_unzeroed(&[1, d], DType::F32)?,
-            step_ffn: rt.alloc_tensor_unzeroed(&[1, ffn], DType::F32)?,
-            step_ffn_low: alloc_low(&[1, ffn])?,
-            step_logits: rt.alloc_tensor_unzeroed(&[1, cfg.vocab_size as usize], DType::F32)?,
-            step_i8_q_d,
-            step_i8_q_ffn,
-            step_i8_s,
+            step,
         })
     }
 
@@ -2646,575 +2705,9 @@ impl WhisperModel {
         enc: &EncoderOutput,
         token: u32,
     ) -> Result<GpuBuffer, String> {
-        let rt = &self.rt;
-        let cfg = &self.cfg;
-        let pos = s.pos;
-        let d = cfg.d_model;
-        let eps = cfg.layer_norm_eps;
-        let scale = 1.0 / (WHISPER_HEAD_DIM as f32).sqrt();
-
-        let ids_buf = rt.alloc_buffer_from_u32(&[token])?;
-        embed_token_pos_f32(
-            rt,
-            &ids_buf,
-            &self.dec_embed_tokens_f32,
-            &self.dec_embed_positions,
-            &s.step_resid.buffer,
-            1,
-            d,
-            cfg.vocab_size,
-            pos,
-            cfg.max_target_positions,
-        )?;
-
-        let kv_offset_buf = rt.alloc_buffer_from_u32(&[pos * d])?;
-        let kv_cap_elems = s.kv_capacity * d;
-        let self_attn_dims = AttnDims {
-            batch: 1,
-            tq: 1,
-            heads: cfg.decoder_attention_heads,
-            heads_kv: cfg.decoder_attention_heads,
-            window: 0,
-            scale,
-        };
-
-        for (layer_idx, layer) in self.dec_layers.iter().enumerate() {
-            // 1. Causal self-attention.
-            match self.precision {
-                WhisperPrecision::F32 => {
-                    layer_norm_f32(
-                        rt,
-                        &s.step_resid.buffer,
-                        &layer.self_attn_ln.w,
-                        &layer.self_attn_ln.b,
-                        &s.step_ln_f32.buffer,
-                        1,
-                        d,
-                        eps,
-                    )?;
-                    run_linear(rt, LinearInput::F32(&s.step_ln_f32), &layer.self_q, &s.step_q, true)?;
-                    run_linear(rt, LinearInput::F32(&s.step_ln_f32), &layer.self_k, &s.step_k, false)?;
-                    run_linear(rt, LinearInput::F32(&s.step_ln_f32), &layer.self_v, &s.step_v, true)?;
-                }
-                WhisperPrecision::Bf16 => {
-                    let ll = s.step_ln_low.as_ref().unwrap();
-                    layer_norm_cast_bf16(
-                        rt,
-                        &s.step_resid.buffer,
-                        &layer.self_attn_ln.w,
-                        &layer.self_attn_ln.b,
-                        &ll.buffer,
-                        1,
-                        d,
-                        eps,
-                    )?;
-                    run_linear(rt, LinearInput::Bf16(ll), &layer.self_q, &s.step_q, true)?;
-                    run_linear(rt, LinearInput::Bf16(ll), &layer.self_k, &s.step_k, false)?;
-                    run_linear(rt, LinearInput::Bf16(ll), &layer.self_v, &s.step_v, true)?;
-                }
-                WhisperPrecision::F16 => {
-                    let ll = s.step_ln_low.as_ref().unwrap();
-                    layer_norm_cast_f16(
-                        rt,
-                        &s.step_resid.buffer,
-                        &layer.self_attn_ln.w,
-                        &layer.self_attn_ln.b,
-                        &ll.buffer,
-                        1,
-                        d,
-                        eps,
-                    )?;
-                    run_linear(rt, LinearInput::F16(ll), &layer.self_q, &s.step_q, true)?;
-                    run_linear(rt, LinearInput::F16(ll), &layer.self_k, &s.step_k, false)?;
-                    run_linear(rt, LinearInput::F16(ll), &layer.self_v, &s.step_v, true)?;
-                }
-                WhisperPrecision::Int8 => {
-                    let (qa, sa) = (s.step_i8_q_d.as_ref().unwrap(), s.step_i8_s.as_ref().unwrap());
-                    layer_norm_f32(
-                        rt,
-                        &s.step_resid.buffer,
-                        &layer.self_attn_ln.w,
-                        &layer.self_attn_ln.b,
-                        &s.step_ln_f32.buffer,
-                        1,
-                        d,
-                        eps,
-                    )?;
-                    nn::quantize_i8_rows(rt, &s.step_ln_f32.buffer, qa, sa, 1, d)?;
-                    run_linear(
-                        rt,
-                        LinearInput::Int8 {
-                            q: qa,
-                            scales: sa,
-                            m: 1,
-                            k: d,
-                        },
-                        &layer.self_q,
-                        &s.step_q,
-                        true,
-                    )?;
-                    run_linear(
-                        rt,
-                        LinearInput::Int8 {
-                            q: qa,
-                            scales: sa,
-                            m: 1,
-                            k: d,
-                        },
-                        &layer.self_k,
-                        &s.step_k,
-                        false,
-                    )?;
-                    run_linear(
-                        rt,
-                        LinearInput::Int8 {
-                            q: qa,
-                            scales: sa,
-                            m: 1,
-                            k: d,
-                        },
-                        &layer.self_v,
-                        &s.step_v,
-                        true,
-                    )?;
-                }
-            }
-
-            nn::kv_store_timestep_pair(
-                rt,
-                &s.step_k.buffer,
-                &s.step_v.buffer,
-                &s.self_k[layer_idx],
-                &s.self_v[layer_idx],
-                &kv_offset_buf,
-                d,
-                kv_cap_elems,
-            )?;
-
-            nn::flash_attn_decode_values(
-                rt,
-                &s.step_q.buffer,
-                &s.self_k[layer_idx],
-                &s.self_v[layer_idx],
-                &s.step_attn.buffer,
-                &s.decode_scratch,
-                pos + 1,
-                pos,
-                0,
-                self_attn_dims,
-                WHISPER_HEAD_DIM,
-                s.kv_capacity as usize,
-                false,
-            )?;
-
-            self.run_proj_residual_step(
-                &s.step_attn,
-                s.step_attn_low.as_ref(),
-                s.step_i8_q_d.as_ref(),
-                s.step_i8_s.as_ref(),
-                &layer.self_out,
-                &s.step_y,
-                &s.step_resid,
-            )?;
-
-            // 2. Cross-attention against precomputed K_cross / V_cross.
-            match self.precision {
-                WhisperPrecision::F32 => {
-                    layer_norm_f32(
-                        rt,
-                        &s.step_resid.buffer,
-                        &layer.cross_attn_ln.w,
-                        &layer.cross_attn_ln.b,
-                        &s.step_ln_f32.buffer,
-                        1,
-                        d,
-                        eps,
-                    )?;
-                    run_linear(rt, LinearInput::F32(&s.step_ln_f32), &layer.cross_q, &s.step_q, true)?;
-                    cross_attn_h64_f32(
-                        rt,
-                        &s.step_q.buffer,
-                        &enc.cross_kv[layer_idx].0,
-                        &enc.cross_kv[layer_idx].1,
-                        &s.step_attn.buffer,
-                        1,
-                        enc.t_enc,
-                        cfg.decoder_attention_heads,
-                        scale,
-                        None,
-                    )?;
-                }
-                WhisperPrecision::Bf16 => {
-                    let ll = s.step_ln_low.as_ref().unwrap();
-                    let ql = s.step_q_low.as_ref().unwrap();
-                    layer_norm_cast_bf16(
-                        rt,
-                        &s.step_resid.buffer,
-                        &layer.cross_attn_ln.w,
-                        &layer.cross_attn_ln.b,
-                        &ll.buffer,
-                        1,
-                        d,
-                        eps,
-                    )?;
-                    run_linear(rt, LinearInput::Bf16(ll), &layer.cross_q, &s.step_q, true)?;
-                    cast_f32_to_bf16_into(&s.step_q, ql)?;
-                    cross_attn_h64_bf16(
-                        rt,
-                        &ql.buffer,
-                        &enc.cross_kv[layer_idx].0,
-                        &enc.cross_kv[layer_idx].1,
-                        &s.step_attn.buffer,
-                        1,
-                        enc.t_enc,
-                        cfg.decoder_attention_heads,
-                        scale,
-                        None,
-                    )?;
-                }
-                WhisperPrecision::F16 => {
-                    let ll = s.step_ln_low.as_ref().unwrap();
-                    let ql = s.step_q_low.as_ref().unwrap();
-                    layer_norm_cast_f16(
-                        rt,
-                        &s.step_resid.buffer,
-                        &layer.cross_attn_ln.w,
-                        &layer.cross_attn_ln.b,
-                        &ll.buffer,
-                        1,
-                        d,
-                        eps,
-                    )?;
-                    run_linear(rt, LinearInput::F16(ll), &layer.cross_q, &s.step_q, true)?;
-                    cast_f32_to_f16_into(&s.step_q, ql)?;
-                    cross_attn_h64_f16(
-                        rt,
-                        &ql.buffer,
-                        &enc.cross_kv[layer_idx].0,
-                        &enc.cross_kv[layer_idx].1,
-                        &s.step_attn.buffer,
-                        1,
-                        enc.t_enc,
-                        cfg.decoder_attention_heads,
-                        scale,
-                        None,
-                    )?;
-                }
-                WhisperPrecision::Int8 => {
-                    let (qa, sa) = (s.step_i8_q_d.as_ref().unwrap(), s.step_i8_s.as_ref().unwrap());
-                    layer_norm_f32(
-                        rt,
-                        &s.step_resid.buffer,
-                        &layer.cross_attn_ln.w,
-                        &layer.cross_attn_ln.b,
-                        &s.step_ln_f32.buffer,
-                        1,
-                        d,
-                        eps,
-                    )?;
-                    nn::quantize_i8_rows(rt, &s.step_ln_f32.buffer, qa, sa, 1, d)?;
-                    run_linear(
-                        rt,
-                        LinearInput::Int8 {
-                            q: qa,
-                            scales: sa,
-                            m: 1,
-                            k: d,
-                        },
-                        &layer.cross_q,
-                        &s.step_q,
-                        true,
-                    )?;
-                    cross_attn_h64_f32(
-                        rt,
-                        &s.step_q.buffer,
-                        &enc.cross_kv[layer_idx].0,
-                        &enc.cross_kv[layer_idx].1,
-                        &s.step_attn.buffer,
-                        1,
-                        enc.t_enc,
-                        cfg.decoder_attention_heads,
-                        scale,
-                        None,
-                    )?;
-                }
-            }
-
-            self.run_proj_residual_step(
-                &s.step_attn,
-                s.step_attn_low.as_ref(),
-                s.step_i8_q_d.as_ref(),
-                s.step_i8_s.as_ref(),
-                &layer.cross_out,
-                &s.step_y,
-                &s.step_resid,
-            )?;
-
-            // 3. FFN.
-            match self.precision {
-                WhisperPrecision::F32 => {
-                    layer_norm_f32(
-                        rt,
-                        &s.step_resid.buffer,
-                        &layer.final_ln.w,
-                        &layer.final_ln.b,
-                        &s.step_ln_f32.buffer,
-                        1,
-                        d,
-                        eps,
-                    )?;
-                    run_linear(rt, LinearInput::F32(&s.step_ln_f32), &layer.fc1, &s.step_ffn, false)?;
-                    bias_gelu_erf_f32(
-                        rt,
-                        &s.step_ffn.buffer,
-                        layer.fc1.bias.as_ref().map(|b| &b.buffer),
-                        1,
-                        cfg.decoder_ffn_dim,
-                    )?;
-                    run_linear(rt, LinearInput::F32(&s.step_ffn), &layer.fc2, &s.step_y, false)?;
-                    residual_add_f32(
-                        rt,
-                        &s.step_resid.buffer,
-                        &s.step_y.buffer,
-                        layer.fc2.bias.as_ref().map(|b| &b.buffer),
-                        1,
-                        d,
-                    )?;
-                }
-                WhisperPrecision::Bf16 => {
-                    let ll = s.step_ln_low.as_ref().unwrap();
-                    let fl = s.step_ffn_low.as_ref().unwrap();
-                    layer_norm_cast_bf16(
-                        rt,
-                        &s.step_resid.buffer,
-                        &layer.final_ln.w,
-                        &layer.final_ln.b,
-                        &ll.buffer,
-                        1,
-                        d,
-                        eps,
-                    )?;
-                    run_linear(rt, LinearInput::Bf16(ll), &layer.fc1, &s.step_ffn, false)?;
-                    bias_gelu_erf_cast_bf16(
-                        rt,
-                        &s.step_ffn.buffer,
-                        layer.fc1.bias.as_ref().map(|b| &b.buffer),
-                        &fl.buffer,
-                        1,
-                        cfg.decoder_ffn_dim,
-                    )?;
-                    run_linear(rt, LinearInput::Bf16(fl), &layer.fc2, &s.step_y, true)?;
-                    residual_add_f32(rt, &s.step_resid.buffer, &s.step_y.buffer, None, 1, d)?;
-                }
-                WhisperPrecision::F16 => {
-                    let ll = s.step_ln_low.as_ref().unwrap();
-                    let fl = s.step_ffn_low.as_ref().unwrap();
-                    layer_norm_cast_f16(
-                        rt,
-                        &s.step_resid.buffer,
-                        &layer.final_ln.w,
-                        &layer.final_ln.b,
-                        &ll.buffer,
-                        1,
-                        d,
-                        eps,
-                    )?;
-                    run_linear(rt, LinearInput::F16(ll), &layer.fc1, &s.step_ffn, false)?;
-                    bias_gelu_erf_cast_f16(
-                        rt,
-                        &s.step_ffn.buffer,
-                        layer.fc1.bias.as_ref().map(|b| &b.buffer),
-                        &fl.buffer,
-                        1,
-                        cfg.decoder_ffn_dim,
-                    )?;
-                    run_linear(rt, LinearInput::F16(fl), &layer.fc2, &s.step_y, true)?;
-                    residual_add_f32(rt, &s.step_resid.buffer, &s.step_y.buffer, None, 1, d)?;
-                }
-                WhisperPrecision::Int8 => {
-                    let (qa, qf, sa) = (
-                        s.step_i8_q_d.as_ref().unwrap(),
-                        s.step_i8_q_ffn.as_ref().unwrap(),
-                        s.step_i8_s.as_ref().unwrap(),
-                    );
-                    layer_norm_f32(
-                        rt,
-                        &s.step_resid.buffer,
-                        &layer.final_ln.w,
-                        &layer.final_ln.b,
-                        &s.step_ln_f32.buffer,
-                        1,
-                        d,
-                        eps,
-                    )?;
-                    nn::quantize_i8_rows(rt, &s.step_ln_f32.buffer, qa, sa, 1, d)?;
-                    run_linear(
-                        rt,
-                        LinearInput::Int8 {
-                            q: qa,
-                            scales: sa,
-                            m: 1,
-                            k: d,
-                        },
-                        &layer.fc1,
-                        &s.step_ffn,
-                        true,
-                    )?;
-                    bias_gelu_erf_f32(rt, &s.step_ffn.buffer, None, 1, cfg.decoder_ffn_dim)?;
-                    nn::quantize_i8_rows(rt, &s.step_ffn.buffer, qf, sa, 1, cfg.decoder_ffn_dim)?;
-                    run_linear(
-                        rt,
-                        LinearInput::Int8 {
-                            q: qf,
-                            scales: sa,
-                            m: 1,
-                            k: cfg.decoder_ffn_dim,
-                        },
-                        &layer.fc2,
-                        &s.step_y,
-                        true,
-                    )?;
-                    residual_add_f32(rt, &s.step_resid.buffer, &s.step_y.buffer, None, 1, d)?;
-                }
-            }
-        }
-
-        // Final decoder LayerNorm + LM head.
-        match self.precision {
-            WhisperPrecision::F32 => {
-                layer_norm_f32(
-                    rt,
-                    &s.step_resid.buffer,
-                    &self.dec_ln.w,
-                    &self.dec_ln.b,
-                    &s.step_ln_f32.buffer,
-                    1,
-                    d,
-                    eps,
-                )?;
-                run_linear(
-                    rt,
-                    LinearInput::F32(&s.step_ln_f32),
-                    &self.lm_head,
-                    &s.step_logits,
-                    false,
-                )?;
-            }
-            WhisperPrecision::Bf16 => {
-                let ll = s.step_ln_low.as_ref().unwrap();
-                layer_norm_cast_bf16(
-                    rt,
-                    &s.step_resid.buffer,
-                    &self.dec_ln.w,
-                    &self.dec_ln.b,
-                    &ll.buffer,
-                    1,
-                    d,
-                    eps,
-                )?;
-                run_linear(rt, LinearInput::Bf16(ll), &self.lm_head, &s.step_logits, false)?;
-            }
-            WhisperPrecision::F16 => {
-                let ll = s.step_ln_low.as_ref().unwrap();
-                layer_norm_cast_f16(
-                    rt,
-                    &s.step_resid.buffer,
-                    &self.dec_ln.w,
-                    &self.dec_ln.b,
-                    &ll.buffer,
-                    1,
-                    d,
-                    eps,
-                )?;
-                run_linear(rt, LinearInput::F16(ll), &self.lm_head, &s.step_logits, false)?;
-            }
-            WhisperPrecision::Int8 => {
-                let (qa, sa) = (s.step_i8_q_d.as_ref().unwrap(), s.step_i8_s.as_ref().unwrap());
-                layer_norm_f32(
-                    rt,
-                    &s.step_resid.buffer,
-                    &self.dec_ln.w,
-                    &self.dec_ln.b,
-                    &s.step_ln_f32.buffer,
-                    1,
-                    d,
-                    eps,
-                )?;
-                nn::quantize_i8_rows(rt, &s.step_ln_f32.buffer, qa, sa, 1, d)?;
-                run_linear(
-                    rt,
-                    LinearInput::Int8 {
-                        q: qa,
-                        scales: sa,
-                        m: 1,
-                        k: d,
-                    },
-                    &self.lm_head,
-                    &s.step_logits,
-                    false,
-                )?;
-            }
-        }
-
-        Ok(s.step_logits.buffer.clone())
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn run_proj_residual_step(
-        &self,
-        attn_f32: &Tensor,
-        attn_low: Option<&Tensor>,
-        i8_q: Option<&GpuBuffer>,
-        i8_s: Option<&GpuBuffer>,
-        proj: &DeviceLinear,
-        y: &Tensor,
-        resid: &Tensor,
-    ) -> Result<(), String> {
-        let rt = &self.rt;
-        let rows = attn_f32.shape[0] as u32;
-        let d = self.cfg.d_model;
-        match self.precision {
-            WhisperPrecision::F32 => {
-                run_linear(rt, LinearInput::F32(attn_f32), proj, y, false)?;
-                residual_add_f32(
-                    rt,
-                    &resid.buffer,
-                    &y.buffer,
-                    proj.bias.as_ref().map(|b| &b.buffer),
-                    rows,
-                    d,
-                )
-            }
-            WhisperPrecision::Bf16 => {
-                let al = attn_low.expect("bf16 attn");
-                cast_f32_to_bf16_into(attn_f32, al)?;
-                run_linear(rt, LinearInput::Bf16(al), proj, y, true)?;
-                residual_add_f32(rt, &resid.buffer, &y.buffer, None, rows, d)
-            }
-            WhisperPrecision::F16 => {
-                let al = attn_low.expect("f16 attn");
-                cast_f32_to_f16_into(attn_f32, al)?;
-                run_linear(rt, LinearInput::F16(al), proj, y, true)?;
-                residual_add_f32(rt, &resid.buffer, &y.buffer, None, rows, d)
-            }
-            WhisperPrecision::Int8 => {
-                let (qa, sa) = (i8_q.expect("i8 q"), i8_s.expect("i8 s"));
-                nn::quantize_i8_rows(rt, &attn_f32.buffer, qa, sa, rows, d)?;
-                run_linear(
-                    rt,
-                    LinearInput::Int8 {
-                        q: qa,
-                        scales: sa,
-                        m: rows,
-                        k: d,
-                    },
-                    proj,
-                    y,
-                    true,
-                )?;
-                residual_add_f32(rt, &resid.buffer, &y.buffer, None, rows, d)
-            }
-        }
+        let scratch = s.step.as_scratch();
+        self.decode_tokens_inner(s, enc, &[token], &scratch, None)?;
+        Ok(s.step.logits.buffer.clone())
     }
 
     /// Batched decoder forward (`tokens.len() >= 1`, writes into `s`'s KV cache at `s.pos`,
@@ -3226,26 +2719,37 @@ impl WhisperModel {
         tokens: &[u32],
         align_out: Option<(&GpuBuffer, u32)>,
     ) -> Result<GpuBuffer, String> {
+        let bufs = DecoderStepBuffers::new(&self.rt, &self.cfg, self.precision, tokens.len())?;
+        let scratch = bufs.as_scratch();
+        self.decode_tokens_inner(s, enc, tokens, &scratch, align_out)?;
+        Ok(bufs.logits.buffer)
+    }
+
+    /// Shared Whisper decoder forward pass for both single-token (`tokens.len() == 1`)
+    /// and batched (`tokens.len() > 1`) decoding, parameterized over a borrowed
+    /// [`DecoderScratch`] view.
+    fn decode_tokens_inner(
+        &self,
+        s: &WhisperDecoderSession,
+        enc: &EncoderOutput,
+        tokens: &[u32],
+        scratch: &DecoderScratch<'_>,
+        align_out: Option<(&GpuBuffer, u32)>,
+    ) -> Result<(), String> {
         let rt = &self.rt;
         let cfg = &self.cfg;
         let tq = tokens.len() as u32;
-        let tq_us = tokens.len();
         let d = cfg.d_model;
-        let d_us = d as usize;
-        let ffn = cfg.decoder_ffn_dim;
-        let ffn_us = ffn as usize;
         let pos = s.pos;
-        let eps = cfg.layer_norm_eps;
         let scale = 1.0 / (WHISPER_HEAD_DIM as f32).sqrt();
 
         let ids_buf = rt.alloc_buffer_from_u32(tokens)?;
-        let resid = rt.alloc_tensor_unzeroed(&[tq_us, d_us], DType::F32)?;
         embed_token_pos_f32(
             rt,
             &ids_buf,
             &self.dec_embed_tokens_f32,
             &self.dec_embed_positions,
-            &resid.buffer,
+            &scratch.resid.buffer,
             tq,
             d,
             cfg.vocab_size,
@@ -3253,49 +2757,17 @@ impl WhisperModel {
             cfg.max_target_positions,
         )?;
 
-        let ln_f32 = rt.alloc_tensor_unzeroed(&[tq_us, d_us], DType::F32)?;
-        let low_dt = match self.precision {
-            WhisperPrecision::Bf16 => Some(DType::BF16),
-            WhisperPrecision::F16 => Some(DType::F16),
-            _ => None,
-        };
-        let ln_low = match low_dt {
-            Some(dt) => Some(rt.alloc_tensor_unzeroed(&[tq_us, d_us], dt)?),
-            None => None,
-        };
-        let q = rt.alloc_tensor_unzeroed(&[tq_us, d_us], DType::F32)?;
-        let k = rt.alloc_tensor_unzeroed(&[tq_us, d_us], DType::F32)?;
-        let v = rt.alloc_tensor_unzeroed(&[tq_us, d_us], DType::F32)?;
-        let q_low = match low_dt {
-            Some(dt) => Some(rt.alloc_tensor_unzeroed(&[tq_us, d_us], dt)?),
-            None => None,
-        };
-        let attn = rt.alloc_tensor_unzeroed(&[tq_us, d_us], DType::F32)?;
-        let attn_low = match low_dt {
-            Some(dt) => Some(rt.alloc_tensor_unzeroed(&[tq_us, d_us], dt)?),
-            None => None,
-        };
-        let y = rt.alloc_tensor_unzeroed(&[tq_us, d_us], DType::F32)?;
-        let ffn_mid = rt.alloc_tensor_unzeroed(&[tq_us, ffn_us], DType::F32)?;
-        let ffn_low = match low_dt {
-            Some(dt) => Some(rt.alloc_tensor_unzeroed(&[tq_us, ffn_us], dt)?),
-            None => None,
-        };
-        let (i8_q_d, i8_q_ffn, i8_s) = if self.precision == WhisperPrecision::Int8 {
-            (
-                Some(rt.alloc_buffer((tq_us * d_us).max(1))?),
-                Some(rt.alloc_buffer((tq_us * ffn_us).max(1))?),
-                Some(rt.alloc_buffer(tq_us.max(1) * 4)?),
-            )
-        } else {
-            (None, None, None)
-        };
-
         let kv_offset_buf = rt.alloc_buffer_from_u32(&[pos * d])?;
         let kv_cap_elems = s.kv_capacity * d;
-        let tkv_buf = rt.alloc_buffer_from_u32(&[pos + tq])?;
-        let q_pos_buf = rt.alloc_buffer_from_u32(&[pos])?;
-        let kv_pos_buf = rt.alloc_buffer_from_u32(&[0])?;
+        let batch_attn_pos = if tq > 1 {
+            Some((
+                rt.alloc_buffer_from_u32(&[pos + tq])?,
+                rt.alloc_buffer_from_u32(&[pos])?,
+                rt.alloc_buffer_from_u32(&[0])?,
+            ))
+        } else {
+            None
+        };
         let self_attn_dims = AttnDims {
             batch: 1,
             tq,
@@ -3307,110 +2779,12 @@ impl WhisperModel {
 
         for (layer_idx, layer) in self.dec_layers.iter().enumerate() {
             // 1. Causal self-attention.
-            match self.precision {
-                WhisperPrecision::F32 => {
-                    layer_norm_f32(
-                        rt,
-                        &resid.buffer,
-                        &layer.self_attn_ln.w,
-                        &layer.self_attn_ln.b,
-                        &ln_f32.buffer,
-                        tq,
-                        d,
-                        eps,
-                    )?;
-                    run_linear(rt, LinearInput::F32(&ln_f32), &layer.self_q, &q, true)?;
-                    run_linear(rt, LinearInput::F32(&ln_f32), &layer.self_k, &k, false)?;
-                    run_linear(rt, LinearInput::F32(&ln_f32), &layer.self_v, &v, true)?;
-                }
-                WhisperPrecision::Bf16 => {
-                    let ll = ln_low.as_ref().unwrap();
-                    layer_norm_cast_bf16(
-                        rt,
-                        &resid.buffer,
-                        &layer.self_attn_ln.w,
-                        &layer.self_attn_ln.b,
-                        &ll.buffer,
-                        tq,
-                        d,
-                        eps,
-                    )?;
-                    run_linear(rt, LinearInput::Bf16(ll), &layer.self_q, &q, true)?;
-                    run_linear(rt, LinearInput::Bf16(ll), &layer.self_k, &k, false)?;
-                    run_linear(rt, LinearInput::Bf16(ll), &layer.self_v, &v, true)?;
-                }
-                WhisperPrecision::F16 => {
-                    let ll = ln_low.as_ref().unwrap();
-                    layer_norm_cast_f16(
-                        rt,
-                        &resid.buffer,
-                        &layer.self_attn_ln.w,
-                        &layer.self_attn_ln.b,
-                        &ll.buffer,
-                        tq,
-                        d,
-                        eps,
-                    )?;
-                    run_linear(rt, LinearInput::F16(ll), &layer.self_q, &q, true)?;
-                    run_linear(rt, LinearInput::F16(ll), &layer.self_k, &k, false)?;
-                    run_linear(rt, LinearInput::F16(ll), &layer.self_v, &v, true)?;
-                }
-                WhisperPrecision::Int8 => {
-                    let (qa, sa) = (i8_q_d.as_ref().unwrap(), i8_s.as_ref().unwrap());
-                    layer_norm_f32(
-                        rt,
-                        &resid.buffer,
-                        &layer.self_attn_ln.w,
-                        &layer.self_attn_ln.b,
-                        &ln_f32.buffer,
-                        tq,
-                        d,
-                        eps,
-                    )?;
-                    nn::quantize_i8_rows(rt, &ln_f32.buffer, qa, sa, tq, d)?;
-                    run_linear(
-                        rt,
-                        LinearInput::Int8 {
-                            q: qa,
-                            scales: sa,
-                            m: tq,
-                            k: d,
-                        },
-                        &layer.self_q,
-                        &q,
-                        true,
-                    )?;
-                    run_linear(
-                        rt,
-                        LinearInput::Int8 {
-                            q: qa,
-                            scales: sa,
-                            m: tq,
-                            k: d,
-                        },
-                        &layer.self_k,
-                        &k,
-                        false,
-                    )?;
-                    run_linear(
-                        rt,
-                        LinearInput::Int8 {
-                            q: qa,
-                            scales: sa,
-                            m: tq,
-                            k: d,
-                        },
-                        &layer.self_v,
-                        &v,
-                        true,
-                    )?;
-                }
-            }
+            self.run_self_attn_qkv(layer, scratch, tq)?;
 
             nn::kv_store_timestep_pair(
                 rt,
-                &k.buffer,
-                &v.buffer,
+                &scratch.k.buffer,
+                &scratch.v.buffer,
                 &s.self_k[layer_idx],
                 &s.self_v[layer_idx],
                 &kv_offset_buf,
@@ -3421,10 +2795,10 @@ impl WhisperModel {
             if tq == 1 {
                 nn::flash_attn_decode_values(
                     rt,
-                    &q.buffer,
+                    &scratch.q.buffer,
                     &s.self_k[layer_idx],
                     &s.self_v[layer_idx],
-                    &attn.buffer,
+                    &scratch.attn.buffer,
                     &s.decode_scratch,
                     pos + 1,
                     pos,
@@ -3435,30 +2809,25 @@ impl WhisperModel {
                     false,
                 )?;
             } else {
+                let (tkv_buf, q_pos_buf, kv_pos_buf) = batch_attn_pos
+                    .as_ref()
+                    .expect("batch attention position buffers allocated for tq > 1");
                 nn::flash_attn_rows(
                     rt,
-                    &q.buffer,
+                    &scratch.q.buffer,
                     &s.self_k[layer_idx],
                     &s.self_v[layer_idx],
-                    &attn.buffer,
-                    &tkv_buf,
-                    &q_pos_buf,
-                    &kv_pos_buf,
+                    &scratch.attn.buffer,
+                    tkv_buf,
+                    q_pos_buf,
+                    kv_pos_buf,
                     self_attn_dims,
                     WHISPER_HEAD_DIM,
                     false,
                 )?;
             }
 
-            self.run_proj_residual_step(
-                &attn,
-                attn_low.as_ref(),
-                i8_q_d.as_ref(),
-                i8_s.as_ref(),
-                &layer.self_out,
-                &y,
-                &resid,
-            )?;
+            self.run_proj_residual_step(scratch, &layer.self_out)?;
 
             // 2. Cross-attention (optionally extracting alignment weights for this layer's alignment heads).
             let layer_align = match (align_out, &layer.align_head_slots) {
@@ -3469,297 +2838,477 @@ impl WhisperModel {
                 }),
                 _ => None,
             };
-
-            match self.precision {
-                WhisperPrecision::F32 => {
-                    layer_norm_f32(
-                        rt,
-                        &resid.buffer,
-                        &layer.cross_attn_ln.w,
-                        &layer.cross_attn_ln.b,
-                        &ln_f32.buffer,
-                        tq,
-                        d,
-                        eps,
-                    )?;
-                    run_linear(rt, LinearInput::F32(&ln_f32), &layer.cross_q, &q, true)?;
-                    cross_attn_h64_f32(
-                        rt,
-                        &q.buffer,
-                        &enc.cross_kv[layer_idx].0,
-                        &enc.cross_kv[layer_idx].1,
-                        &attn.buffer,
-                        tq,
-                        enc.t_enc,
-                        cfg.decoder_attention_heads,
-                        scale,
-                        layer_align,
-                    )?;
-                }
-                WhisperPrecision::Bf16 => {
-                    let ll = ln_low.as_ref().unwrap();
-                    let ql = q_low.as_ref().unwrap();
-                    layer_norm_cast_bf16(
-                        rt,
-                        &resid.buffer,
-                        &layer.cross_attn_ln.w,
-                        &layer.cross_attn_ln.b,
-                        &ll.buffer,
-                        tq,
-                        d,
-                        eps,
-                    )?;
-                    run_linear(rt, LinearInput::Bf16(ll), &layer.cross_q, &q, true)?;
-                    cast_f32_to_bf16_into(&q, ql)?;
-                    cross_attn_h64_bf16(
-                        rt,
-                        &ql.buffer,
-                        &enc.cross_kv[layer_idx].0,
-                        &enc.cross_kv[layer_idx].1,
-                        &attn.buffer,
-                        tq,
-                        enc.t_enc,
-                        cfg.decoder_attention_heads,
-                        scale,
-                        layer_align,
-                    )?;
-                }
-                WhisperPrecision::F16 => {
-                    let ll = ln_low.as_ref().unwrap();
-                    let ql = q_low.as_ref().unwrap();
-                    layer_norm_cast_f16(
-                        rt,
-                        &resid.buffer,
-                        &layer.cross_attn_ln.w,
-                        &layer.cross_attn_ln.b,
-                        &ll.buffer,
-                        tq,
-                        d,
-                        eps,
-                    )?;
-                    run_linear(rt, LinearInput::F16(ll), &layer.cross_q, &q, true)?;
-                    cast_f32_to_f16_into(&q, ql)?;
-                    cross_attn_h64_f16(
-                        rt,
-                        &ql.buffer,
-                        &enc.cross_kv[layer_idx].0,
-                        &enc.cross_kv[layer_idx].1,
-                        &attn.buffer,
-                        tq,
-                        enc.t_enc,
-                        cfg.decoder_attention_heads,
-                        scale,
-                        layer_align,
-                    )?;
-                }
-                WhisperPrecision::Int8 => {
-                    let (qa, sa) = (i8_q_d.as_ref().unwrap(), i8_s.as_ref().unwrap());
-                    layer_norm_f32(
-                        rt,
-                        &resid.buffer,
-                        &layer.cross_attn_ln.w,
-                        &layer.cross_attn_ln.b,
-                        &ln_f32.buffer,
-                        tq,
-                        d,
-                        eps,
-                    )?;
-                    nn::quantize_i8_rows(rt, &ln_f32.buffer, qa, sa, tq, d)?;
-                    run_linear(
-                        rt,
-                        LinearInput::Int8 {
-                            q: qa,
-                            scales: sa,
-                            m: tq,
-                            k: d,
-                        },
-                        &layer.cross_q,
-                        &q,
-                        true,
-                    )?;
-                    cross_attn_h64_f32(
-                        rt,
-                        &q.buffer,
-                        &enc.cross_kv[layer_idx].0,
-                        &enc.cross_kv[layer_idx].1,
-                        &attn.buffer,
-                        tq,
-                        enc.t_enc,
-                        cfg.decoder_attention_heads,
-                        scale,
-                        layer_align,
-                    )?;
-                }
-            }
-
-            self.run_proj_residual_step(
-                &attn,
-                attn_low.as_ref(),
-                i8_q_d.as_ref(),
-                i8_s.as_ref(),
-                &layer.cross_out,
-                &y,
-                &resid,
-            )?;
+            self.run_cross_attn(layer, enc, layer_idx, scratch, tq, layer_align)?;
+            self.run_proj_residual_step(scratch, &layer.cross_out)?;
 
             // 3. FFN.
-            match self.precision {
-                WhisperPrecision::F32 => {
-                    layer_norm_f32(
-                        rt,
-                        &resid.buffer,
-                        &layer.final_ln.w,
-                        &layer.final_ln.b,
-                        &ln_f32.buffer,
-                        tq,
-                        d,
-                        eps,
-                    )?;
-                    run_linear(rt, LinearInput::F32(&ln_f32), &layer.fc1, &ffn_mid, false)?;
-                    bias_gelu_erf_f32(rt, &ffn_mid.buffer, layer.fc1.bias.as_ref().map(|b| &b.buffer), tq, ffn)?;
-                    run_linear(rt, LinearInput::F32(&ffn_mid), &layer.fc2, &y, false)?;
-                    residual_add_f32(
-                        rt,
-                        &resid.buffer,
-                        &y.buffer,
-                        layer.fc2.bias.as_ref().map(|b| &b.buffer),
-                        tq,
-                        d,
-                    )?;
-                }
-                WhisperPrecision::Bf16 => {
-                    let ll = ln_low.as_ref().unwrap();
-                    let fl = ffn_low.as_ref().unwrap();
-                    layer_norm_cast_bf16(
-                        rt,
-                        &resid.buffer,
-                        &layer.final_ln.w,
-                        &layer.final_ln.b,
-                        &ll.buffer,
-                        tq,
-                        d,
-                        eps,
-                    )?;
-                    run_linear(rt, LinearInput::Bf16(ll), &layer.fc1, &ffn_mid, false)?;
-                    bias_gelu_erf_cast_bf16(
-                        rt,
-                        &ffn_mid.buffer,
-                        layer.fc1.bias.as_ref().map(|b| &b.buffer),
-                        &fl.buffer,
-                        tq,
-                        ffn,
-                    )?;
-                    run_linear(rt, LinearInput::Bf16(fl), &layer.fc2, &y, true)?;
-                    residual_add_f32(rt, &resid.buffer, &y.buffer, None, tq, d)?;
-                }
-                WhisperPrecision::F16 => {
-                    let ll = ln_low.as_ref().unwrap();
-                    let fl = ffn_low.as_ref().unwrap();
-                    layer_norm_cast_f16(
-                        rt,
-                        &resid.buffer,
-                        &layer.final_ln.w,
-                        &layer.final_ln.b,
-                        &ll.buffer,
-                        tq,
-                        d,
-                        eps,
-                    )?;
-                    run_linear(rt, LinearInput::F16(ll), &layer.fc1, &ffn_mid, false)?;
-                    bias_gelu_erf_cast_f16(
-                        rt,
-                        &ffn_mid.buffer,
-                        layer.fc1.bias.as_ref().map(|b| &b.buffer),
-                        &fl.buffer,
-                        tq,
-                        ffn,
-                    )?;
-                    run_linear(rt, LinearInput::F16(fl), &layer.fc2, &y, true)?;
-                    residual_add_f32(rt, &resid.buffer, &y.buffer, None, tq, d)?;
-                }
-                WhisperPrecision::Int8 => {
-                    let (qa, qf, sa) = (
-                        i8_q_d.as_ref().unwrap(),
-                        i8_q_ffn.as_ref().unwrap(),
-                        i8_s.as_ref().unwrap(),
-                    );
-                    layer_norm_f32(
-                        rt,
-                        &resid.buffer,
-                        &layer.final_ln.w,
-                        &layer.final_ln.b,
-                        &ln_f32.buffer,
-                        tq,
-                        d,
-                        eps,
-                    )?;
-                    nn::quantize_i8_rows(rt, &ln_f32.buffer, qa, sa, tq, d)?;
-                    run_linear(
-                        rt,
-                        LinearInput::Int8 {
-                            q: qa,
-                            scales: sa,
-                            m: tq,
-                            k: d,
-                        },
-                        &layer.fc1,
-                        &ffn_mid,
-                        true,
-                    )?;
-                    bias_gelu_erf_f32(rt, &ffn_mid.buffer, None, tq, ffn)?;
-                    nn::quantize_i8_rows(rt, &ffn_mid.buffer, qf, sa, tq, ffn)?;
-                    run_linear(
-                        rt,
-                        LinearInput::Int8 {
-                            q: qf,
-                            scales: sa,
-                            m: tq,
-                            k: ffn,
-                        },
-                        &layer.fc2,
-                        &y,
-                        true,
-                    )?;
-                    residual_add_f32(rt, &resid.buffer, &y.buffer, None, tq, d)?;
-                }
-            }
+            self.run_ffn_step(layer, scratch, tq)?;
         }
 
         // Final decoder LayerNorm + LM head.
-        let logits = rt.alloc_tensor_unzeroed(&[tq_us, cfg.vocab_size as usize], DType::F32)?;
+        self.run_final_lm_head(scratch, tq)
+    }
+
+    fn run_self_attn_qkv(
+        &self,
+        layer: &DeviceDecoderLayer,
+        scratch: &DecoderScratch<'_>,
+        tq: u32,
+    ) -> Result<(), String> {
+        let rt = &self.rt;
+        let d = self.cfg.d_model;
+        let eps = self.cfg.layer_norm_eps;
         match self.precision {
             WhisperPrecision::F32 => {
                 layer_norm_f32(
                     rt,
-                    &resid.buffer,
-                    &self.dec_ln.w,
-                    &self.dec_ln.b,
-                    &ln_f32.buffer,
+                    &scratch.resid.buffer,
+                    &layer.self_attn_ln.w,
+                    &layer.self_attn_ln.b,
+                    &scratch.ln_f32.buffer,
                     tq,
                     d,
                     eps,
                 )?;
-                run_linear(rt, LinearInput::F32(&ln_f32), &self.lm_head, &logits, false)?;
+                run_linear(rt, LinearInput::F32(scratch.ln_f32), &layer.self_q, scratch.q, true)?;
+                run_linear(rt, LinearInput::F32(scratch.ln_f32), &layer.self_k, scratch.k, false)?;
+                run_linear(rt, LinearInput::F32(scratch.ln_f32), &layer.self_v, scratch.v, true)?;
             }
             WhisperPrecision::Bf16 => {
-                let ll = ln_low.as_ref().unwrap();
+                let ll = scratch.ln_low.unwrap();
                 layer_norm_cast_bf16(
                     rt,
-                    &resid.buffer,
-                    &self.dec_ln.w,
-                    &self.dec_ln.b,
+                    &scratch.resid.buffer,
+                    &layer.self_attn_ln.w,
+                    &layer.self_attn_ln.b,
                     &ll.buffer,
                     tq,
                     d,
                     eps,
                 )?;
-                run_linear(rt, LinearInput::Bf16(ll), &self.lm_head, &logits, false)?;
+                run_linear(rt, LinearInput::Bf16(ll), &layer.self_q, scratch.q, true)?;
+                run_linear(rt, LinearInput::Bf16(ll), &layer.self_k, scratch.k, false)?;
+                run_linear(rt, LinearInput::Bf16(ll), &layer.self_v, scratch.v, true)?;
             }
             WhisperPrecision::F16 => {
-                let ll = ln_low.as_ref().unwrap();
+                let ll = scratch.ln_low.unwrap();
                 layer_norm_cast_f16(
                     rt,
-                    &resid.buffer,
+                    &scratch.resid.buffer,
+                    &layer.self_attn_ln.w,
+                    &layer.self_attn_ln.b,
+                    &ll.buffer,
+                    tq,
+                    d,
+                    eps,
+                )?;
+                run_linear(rt, LinearInput::F16(ll), &layer.self_q, scratch.q, true)?;
+                run_linear(rt, LinearInput::F16(ll), &layer.self_k, scratch.k, false)?;
+                run_linear(rt, LinearInput::F16(ll), &layer.self_v, scratch.v, true)?;
+            }
+            WhisperPrecision::Int8 => {
+                let (qa, sa) = (scratch.i8_q_d.unwrap(), scratch.i8_s.unwrap());
+                layer_norm_f32(
+                    rt,
+                    &scratch.resid.buffer,
+                    &layer.self_attn_ln.w,
+                    &layer.self_attn_ln.b,
+                    &scratch.ln_f32.buffer,
+                    tq,
+                    d,
+                    eps,
+                )?;
+                nn::quantize_i8_rows(rt, &scratch.ln_f32.buffer, qa, sa, tq, d)?;
+                run_linear(
+                    rt,
+                    LinearInput::Int8 {
+                        q: qa,
+                        scales: sa,
+                        m: tq,
+                        k: d,
+                    },
+                    &layer.self_q,
+                    scratch.q,
+                    true,
+                )?;
+                run_linear(
+                    rt,
+                    LinearInput::Int8 {
+                        q: qa,
+                        scales: sa,
+                        m: tq,
+                        k: d,
+                    },
+                    &layer.self_k,
+                    scratch.k,
+                    false,
+                )?;
+                run_linear(
+                    rt,
+                    LinearInput::Int8 {
+                        q: qa,
+                        scales: sa,
+                        m: tq,
+                        k: d,
+                    },
+                    &layer.self_v,
+                    scratch.v,
+                    true,
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    fn run_proj_residual_step(&self, scratch: &DecoderScratch<'_>, proj: &DeviceLinear) -> Result<(), String> {
+        let rt = &self.rt;
+        let rows = scratch.attn.shape[0] as u32;
+        let d = self.cfg.d_model;
+        match self.precision {
+            WhisperPrecision::F32 => {
+                run_linear(rt, LinearInput::F32(scratch.attn), proj, scratch.y, false)?;
+                residual_add_f32(
+                    rt,
+                    &scratch.resid.buffer,
+                    &scratch.y.buffer,
+                    proj.bias.as_ref().map(|b| &b.buffer),
+                    rows,
+                    d,
+                )
+            }
+            WhisperPrecision::Bf16 => {
+                let al = scratch.attn_low.expect("bf16 attn");
+                cast_f32_to_bf16_into(scratch.attn, al)?;
+                run_linear(rt, LinearInput::Bf16(al), proj, scratch.y, true)?;
+                residual_add_f32(rt, &scratch.resid.buffer, &scratch.y.buffer, None, rows, d)
+            }
+            WhisperPrecision::F16 => {
+                let al = scratch.attn_low.expect("f16 attn");
+                cast_f32_to_f16_into(scratch.attn, al)?;
+                run_linear(rt, LinearInput::F16(al), proj, scratch.y, true)?;
+                residual_add_f32(rt, &scratch.resid.buffer, &scratch.y.buffer, None, rows, d)
+            }
+            WhisperPrecision::Int8 => {
+                let (qa, sa) = (scratch.i8_q_d.expect("i8 q"), scratch.i8_s.expect("i8 s"));
+                nn::quantize_i8_rows(rt, &scratch.attn.buffer, qa, sa, rows, d)?;
+                run_linear(
+                    rt,
+                    LinearInput::Int8 {
+                        q: qa,
+                        scales: sa,
+                        m: rows,
+                        k: d,
+                    },
+                    proj,
+                    scratch.y,
+                    true,
+                )?;
+                residual_add_f32(rt, &scratch.resid.buffer, &scratch.y.buffer, None, rows, d)
+            }
+        }
+    }
+
+    fn run_cross_attn(
+        &self,
+        layer: &DeviceDecoderLayer,
+        enc: &EncoderOutput,
+        layer_idx: usize,
+        scratch: &DecoderScratch<'_>,
+        tq: u32,
+        layer_align: Option<CrossAttnAlign<'_>>,
+    ) -> Result<(), String> {
+        let rt = &self.rt;
+        let cfg = &self.cfg;
+        let d = cfg.d_model;
+        let eps = cfg.layer_norm_eps;
+        let scale = 1.0 / (WHISPER_HEAD_DIM as f32).sqrt();
+        match self.precision {
+            WhisperPrecision::F32 => {
+                layer_norm_f32(
+                    rt,
+                    &scratch.resid.buffer,
+                    &layer.cross_attn_ln.w,
+                    &layer.cross_attn_ln.b,
+                    &scratch.ln_f32.buffer,
+                    tq,
+                    d,
+                    eps,
+                )?;
+                run_linear(rt, LinearInput::F32(scratch.ln_f32), &layer.cross_q, scratch.q, true)?;
+                cross_attn_h64_f32(
+                    rt,
+                    &scratch.q.buffer,
+                    &enc.cross_kv[layer_idx].0,
+                    &enc.cross_kv[layer_idx].1,
+                    &scratch.attn.buffer,
+                    tq,
+                    enc.t_enc,
+                    cfg.decoder_attention_heads,
+                    scale,
+                    layer_align,
+                )?;
+            }
+            WhisperPrecision::Bf16 => {
+                let ll = scratch.ln_low.unwrap();
+                let ql = scratch.q_low.unwrap();
+                layer_norm_cast_bf16(
+                    rt,
+                    &scratch.resid.buffer,
+                    &layer.cross_attn_ln.w,
+                    &layer.cross_attn_ln.b,
+                    &ll.buffer,
+                    tq,
+                    d,
+                    eps,
+                )?;
+                run_linear(rt, LinearInput::Bf16(ll), &layer.cross_q, scratch.q, true)?;
+                cast_f32_to_bf16_into(scratch.q, ql)?;
+                cross_attn_h64_bf16(
+                    rt,
+                    &ql.buffer,
+                    &enc.cross_kv[layer_idx].0,
+                    &enc.cross_kv[layer_idx].1,
+                    &scratch.attn.buffer,
+                    tq,
+                    enc.t_enc,
+                    cfg.decoder_attention_heads,
+                    scale,
+                    layer_align,
+                )?;
+            }
+            WhisperPrecision::F16 => {
+                let ll = scratch.ln_low.unwrap();
+                let ql = scratch.q_low.unwrap();
+                layer_norm_cast_f16(
+                    rt,
+                    &scratch.resid.buffer,
+                    &layer.cross_attn_ln.w,
+                    &layer.cross_attn_ln.b,
+                    &ll.buffer,
+                    tq,
+                    d,
+                    eps,
+                )?;
+                run_linear(rt, LinearInput::F16(ll), &layer.cross_q, scratch.q, true)?;
+                cast_f32_to_f16_into(scratch.q, ql)?;
+                cross_attn_h64_f16(
+                    rt,
+                    &ql.buffer,
+                    &enc.cross_kv[layer_idx].0,
+                    &enc.cross_kv[layer_idx].1,
+                    &scratch.attn.buffer,
+                    tq,
+                    enc.t_enc,
+                    cfg.decoder_attention_heads,
+                    scale,
+                    layer_align,
+                )?;
+            }
+            WhisperPrecision::Int8 => {
+                let (qa, sa) = (scratch.i8_q_d.unwrap(), scratch.i8_s.unwrap());
+                layer_norm_f32(
+                    rt,
+                    &scratch.resid.buffer,
+                    &layer.cross_attn_ln.w,
+                    &layer.cross_attn_ln.b,
+                    &scratch.ln_f32.buffer,
+                    tq,
+                    d,
+                    eps,
+                )?;
+                nn::quantize_i8_rows(rt, &scratch.ln_f32.buffer, qa, sa, tq, d)?;
+                run_linear(
+                    rt,
+                    LinearInput::Int8 {
+                        q: qa,
+                        scales: sa,
+                        m: tq,
+                        k: d,
+                    },
+                    &layer.cross_q,
+                    scratch.q,
+                    true,
+                )?;
+                cross_attn_h64_f32(
+                    rt,
+                    &scratch.q.buffer,
+                    &enc.cross_kv[layer_idx].0,
+                    &enc.cross_kv[layer_idx].1,
+                    &scratch.attn.buffer,
+                    tq,
+                    enc.t_enc,
+                    cfg.decoder_attention_heads,
+                    scale,
+                    layer_align,
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    fn run_ffn_step(&self, layer: &DeviceDecoderLayer, scratch: &DecoderScratch<'_>, tq: u32) -> Result<(), String> {
+        let rt = &self.rt;
+        let d = self.cfg.d_model;
+        let ffn = self.cfg.decoder_ffn_dim;
+        let eps = self.cfg.layer_norm_eps;
+        match self.precision {
+            WhisperPrecision::F32 => {
+                layer_norm_f32(
+                    rt,
+                    &scratch.resid.buffer,
+                    &layer.final_ln.w,
+                    &layer.final_ln.b,
+                    &scratch.ln_f32.buffer,
+                    tq,
+                    d,
+                    eps,
+                )?;
+                run_linear(rt, LinearInput::F32(scratch.ln_f32), &layer.fc1, scratch.ffn_mid, false)?;
+                bias_gelu_erf_f32(
+                    rt,
+                    &scratch.ffn_mid.buffer,
+                    layer.fc1.bias.as_ref().map(|b| &b.buffer),
+                    tq,
+                    ffn,
+                )?;
+                run_linear(rt, LinearInput::F32(scratch.ffn_mid), &layer.fc2, scratch.y, false)?;
+                residual_add_f32(
+                    rt,
+                    &scratch.resid.buffer,
+                    &scratch.y.buffer,
+                    layer.fc2.bias.as_ref().map(|b| &b.buffer),
+                    tq,
+                    d,
+                )?;
+            }
+            WhisperPrecision::Bf16 => {
+                let ll = scratch.ln_low.unwrap();
+                let fl = scratch.ffn_low.unwrap();
+                layer_norm_cast_bf16(
+                    rt,
+                    &scratch.resid.buffer,
+                    &layer.final_ln.w,
+                    &layer.final_ln.b,
+                    &ll.buffer,
+                    tq,
+                    d,
+                    eps,
+                )?;
+                run_linear(rt, LinearInput::Bf16(ll), &layer.fc1, scratch.ffn_mid, false)?;
+                bias_gelu_erf_cast_bf16(
+                    rt,
+                    &scratch.ffn_mid.buffer,
+                    layer.fc1.bias.as_ref().map(|b| &b.buffer),
+                    &fl.buffer,
+                    tq,
+                    ffn,
+                )?;
+                run_linear(rt, LinearInput::Bf16(fl), &layer.fc2, scratch.y, true)?;
+                residual_add_f32(rt, &scratch.resid.buffer, &scratch.y.buffer, None, tq, d)?;
+            }
+            WhisperPrecision::F16 => {
+                let ll = scratch.ln_low.unwrap();
+                let fl = scratch.ffn_low.unwrap();
+                layer_norm_cast_f16(
+                    rt,
+                    &scratch.resid.buffer,
+                    &layer.final_ln.w,
+                    &layer.final_ln.b,
+                    &ll.buffer,
+                    tq,
+                    d,
+                    eps,
+                )?;
+                run_linear(rt, LinearInput::F16(ll), &layer.fc1, scratch.ffn_mid, false)?;
+                bias_gelu_erf_cast_f16(
+                    rt,
+                    &scratch.ffn_mid.buffer,
+                    layer.fc1.bias.as_ref().map(|b| &b.buffer),
+                    &fl.buffer,
+                    tq,
+                    ffn,
+                )?;
+                run_linear(rt, LinearInput::F16(fl), &layer.fc2, scratch.y, true)?;
+                residual_add_f32(rt, &scratch.resid.buffer, &scratch.y.buffer, None, tq, d)?;
+            }
+            WhisperPrecision::Int8 => {
+                let (qa, qf, sa) = (
+                    scratch.i8_q_d.unwrap(),
+                    scratch.i8_q_ffn.unwrap(),
+                    scratch.i8_s.unwrap(),
+                );
+                layer_norm_f32(
+                    rt,
+                    &scratch.resid.buffer,
+                    &layer.final_ln.w,
+                    &layer.final_ln.b,
+                    &scratch.ln_f32.buffer,
+                    tq,
+                    d,
+                    eps,
+                )?;
+                nn::quantize_i8_rows(rt, &scratch.ln_f32.buffer, qa, sa, tq, d)?;
+                run_linear(
+                    rt,
+                    LinearInput::Int8 {
+                        q: qa,
+                        scales: sa,
+                        m: tq,
+                        k: d,
+                    },
+                    &layer.fc1,
+                    scratch.ffn_mid,
+                    true,
+                )?;
+                bias_gelu_erf_f32(rt, &scratch.ffn_mid.buffer, None, tq, ffn)?;
+                nn::quantize_i8_rows(rt, &scratch.ffn_mid.buffer, qf, sa, tq, ffn)?;
+                run_linear(
+                    rt,
+                    LinearInput::Int8 {
+                        q: qf,
+                        scales: sa,
+                        m: tq,
+                        k: ffn,
+                    },
+                    &layer.fc2,
+                    scratch.y,
+                    true,
+                )?;
+                residual_add_f32(rt, &scratch.resid.buffer, &scratch.y.buffer, None, tq, d)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn run_final_lm_head(&self, scratch: &DecoderScratch<'_>, tq: u32) -> Result<(), String> {
+        let rt = &self.rt;
+        let d = self.cfg.d_model;
+        let eps = self.cfg.layer_norm_eps;
+        match self.precision {
+            WhisperPrecision::F32 => {
+                layer_norm_f32(
+                    rt,
+                    &scratch.resid.buffer,
+                    &self.dec_ln.w,
+                    &self.dec_ln.b,
+                    &scratch.ln_f32.buffer,
+                    tq,
+                    d,
+                    eps,
+                )?;
+                run_linear(
+                    rt,
+                    LinearInput::F32(scratch.ln_f32),
+                    &self.lm_head,
+                    scratch.logits,
+                    false,
+                )?;
+            }
+            WhisperPrecision::Bf16 => {
+                let ll = scratch.ln_low.unwrap();
+                layer_norm_cast_bf16(
+                    rt,
+                    &scratch.resid.buffer,
                     &self.dec_ln.w,
                     &self.dec_ln.b,
                     &ll.buffer,
@@ -3767,21 +3316,35 @@ impl WhisperModel {
                     d,
                     eps,
                 )?;
-                run_linear(rt, LinearInput::F16(ll), &self.lm_head, &logits, false)?;
+                run_linear(rt, LinearInput::Bf16(ll), &self.lm_head, scratch.logits, false)?;
             }
-            WhisperPrecision::Int8 => {
-                let (qa, sa) = (i8_q_d.as_ref().unwrap(), i8_s.as_ref().unwrap());
-                layer_norm_f32(
+            WhisperPrecision::F16 => {
+                let ll = scratch.ln_low.unwrap();
+                layer_norm_cast_f16(
                     rt,
-                    &resid.buffer,
+                    &scratch.resid.buffer,
                     &self.dec_ln.w,
                     &self.dec_ln.b,
-                    &ln_f32.buffer,
+                    &ll.buffer,
                     tq,
                     d,
                     eps,
                 )?;
-                nn::quantize_i8_rows(rt, &ln_f32.buffer, qa, sa, tq, d)?;
+                run_linear(rt, LinearInput::F16(ll), &self.lm_head, scratch.logits, false)?;
+            }
+            WhisperPrecision::Int8 => {
+                let (qa, sa) = (scratch.i8_q_d.unwrap(), scratch.i8_s.unwrap());
+                layer_norm_f32(
+                    rt,
+                    &scratch.resid.buffer,
+                    &self.dec_ln.w,
+                    &self.dec_ln.b,
+                    &scratch.ln_f32.buffer,
+                    tq,
+                    d,
+                    eps,
+                )?;
+                nn::quantize_i8_rows(rt, &scratch.ln_f32.buffer, qa, sa, tq, d)?;
                 run_linear(
                     rt,
                     LinearInput::Int8 {
@@ -3791,12 +3354,12 @@ impl WhisperModel {
                         k: d,
                     },
                     &self.lm_head,
-                    &logits,
+                    scratch.logits,
                     false,
                 )?;
             }
         }
-        Ok(logits.buffer)
+        Ok(())
     }
 
     /// Run one batched teacher-forced decoder pass over `tokens` (`[sot..., text...]`)

@@ -4748,13 +4748,18 @@ impl Worker {
         self.check_operand(&st, b, &bv, ST_IN)?;
         self.check(&st, &gyv, ST_IN)?;
         let (width, chunks, chunk_len) = (g.width, g.chunks, g.chunk_len);
+        // The backward recomputes the forward's group statistics, so it
+        // accumulates them exactly as `group_norm_fwd` did: the same
+        // `bf16_acc` for the partials and for the shared `ojas_gn_stats_of`
+        // totals in the three backward kernels.
+        let bf16 = u32::from(self.bf16_accum());
         self.ktg("ojas_gn_sum", chunks as usize, g.rows as usize, GN_THREADS, |bd| {
             bind(bd, &xv, 0);
             bind(bd, &sums, 1);
             set_u32(bd, width, 2);
             set_u32(bd, chunks, 3);
             set_u32(bd, chunk_len, 4);
-            set_u32(bd, 0, 5);
+            set_u32(bd, bf16, 5);
         })?;
         self.ktg("ojas_gn_sq", chunks as usize, g.rows as usize, GN_THREADS, |bd| {
             bind(bd, &xv, 0);
@@ -4764,7 +4769,7 @@ impl Worker {
             set_u32(bd, width, 4);
             set_u32(bd, chunks, 5);
             set_u32(bd, chunk_len, 6);
-            set_u32(bd, 0, 7);
+            set_u32(bd, bf16, 7);
         })?;
         self.ktg(
             "ojas_gn_bwd_stats",
@@ -4788,6 +4793,7 @@ impl Worker {
                 set_u32(bd, g.per_group, 13);
                 set_u32(bd, g.groups, 14);
                 set_f32(bd, eps, 15);
+                set_u32(bd, bf16, 16);
             },
         )?;
         self.ktg("ojas_gn_bwd_dx", chunks as usize, g.rows as usize, GN_THREADS, |bd| {
@@ -4808,6 +4814,7 @@ impl Worker {
             set_u32(bd, g.per_group, 14);
             set_u32(bd, g.groups, 15);
             set_f32(bd, eps, 16);
+            set_u32(bd, bf16, 17);
         })?;
         self.ktg("ojas_gn_bwd_param", channels, 1, GN_THREADS, |bd| {
             bind(bd, &xv, 0);
@@ -4826,6 +4833,7 @@ impl Worker {
             set_u32(bd, width, 13);
             set_u32(bd, chunks, 14);
             set_f32(bd, eps, 15);
+            set_u32(bd, bf16, 16);
         })?;
         Ok(self.keep(vec![dx, dw, db]))
     }

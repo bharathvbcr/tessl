@@ -11,15 +11,7 @@ cd "$ROOT"
 # never ends with the same words as a run that checked everything.
 SKIPS=()
 
-echo "==> sibling checkouts (ojas), before anything that would fail confusingly without them"
-# First, because every cargo step below resolves ../ojas/ojas-core and
-# ../ojas/ojas-io before it does anything else, and cargo's error for a missing
-# sibling names a package rather than the layout. --offline by default here: the
-# local registry cache is warm, and a network outage must not read as a broken
-# layout. ojas runs the mirror of this first in its own ci_local.sh.
-./scripts/check_siblings.sh
-
-echo "==> fmt (tessl's own packages; see scripts/fmt_check.sh for why not --all)"
+echo "==> fmt (tessl's own packages)"
 ./scripts/fmt_check.sh
 
 echo "==> build (workspace, release, all targets)"
@@ -30,9 +22,6 @@ cargo clippy --workspace --release --all-targets -- -D warnings
 
 echo "==> clippy (quant-prep; mtl_tensor is compiled only with the feature)"
 cargo clippy --release --all-targets -p tessl --features quant-prep -- -D warnings
-
-echo "==> clippy (ojas-test-support)"
-cargo clippy --manifest-path ojas-test-support/Cargo.toml --all-targets -- -D warnings
 
 echo "==> doc (workspace)"
 RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps
@@ -117,9 +106,6 @@ echo "==> test (workspace, release, serialized, every binary even after a failur
 # script then still ends non-zero (below) if any of them failed.
 TEST_FAILED=0
 cargo test --release --no-fail-fast --workspace -- --test-threads=1 || TEST_FAILED=1
-
-echo "==> test (ojas-test-support)"
-cargo test --manifest-path ojas-test-support/Cargo.toml || TEST_FAILED=1
 
 echo "==> torch binding GPU tests (python/tests: test_clip_coef, test_cross_entropy, test_gdn, test_qwen35, test_embedgemma2, test_embedgemma2_mm, test_embedgemma2_raw, test_embedgemma2_media)"
 # After the release tests, not before: the tiny EmbeddingGemma 2 snapshots and checkpoints these

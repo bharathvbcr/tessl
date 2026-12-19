@@ -26,7 +26,7 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::Instant;
 
-use ojas_io::json::{self, JsonLimits, JsonValue};
+use tessl::io::json::{self, JsonLimits, JsonValue};
 use tessl::npy::{read_npy, write_npy_f32};
 use tessl::whisper::{WhisperConfig, WhisperHostWeights, WhisperModel, WhisperPrecision};
 use tessl::whisper_mel::{load_audio_16k, prepare_chunk_padded_30s, CHUNK_SAMPLES, N_FRAMES};

@@ -6,8 +6,8 @@
 mod common;
 
 use common::{with_gpu, SplitMix};
-use ojas_io::safetensors::{encode_f32_as, SafeTensors, StDtype};
 use tessl::infer_trace;
+use tessl::safetensors::{encode_f32_as, SafeTensors, StDtype};
 use tessl::whisper::{WhisperConfig, WhisperHostWeights, WhisperModel, WhisperPrecision, DEFAULT_LAYER_NORM_EPS};
 use tessl::whisper_align::{
     align_words, format_hyperframes_json, group_words_for_captions, normalize_median_mean, AlignOptions,

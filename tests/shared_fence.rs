@@ -143,12 +143,11 @@ fn a_bind_of_the_derived_buffer_stamps_it_so_host_leases_wait() {
             let e = refused.expect("a host lease must not run ahead of the queued GPU write");
             assert!(e.is_not_submitted() || matches!(e, HostAccessError::Busy(_)), "{e:?}");
         }
-        use ojas_core::DeviceBuffer;
-        assert!(shared.read_bytes(0, 16).is_err(), "to_host waits or refuses until sync");
+        assert!(shared.acquire_read().is_err(), "to_host waits or refuses until sync");
 
         rt.synchronize().unwrap();
         drop(shared.write().expect("after the sync the lease is granted"));
-        assert_eq!(shared.read_bytes(0, 16).unwrap().len(), 16);
+        assert_eq!(shared.acquire_read().unwrap().as_bytes()[..16].len(), 16);
     });
 }
 

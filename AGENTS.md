@@ -4,14 +4,14 @@ Guidance for coding agents (and people) changing `tessl`.
 
 ## Role & Architecture
 
-`tessl` is the **dedicated Apple Silicon / Metal 4 acceleration extension of [ojas](https://github.com/bharathvbcr/ojas)** and the high-throughput **Mac inference engine**.
+`tessl` is a **standalone Apple Silicon / Metal 4 GEMM, tensor runtime, and Mac inference engine** crate with zero `ojas-*` dependencies.
 
-1. **Metal Extension of ojas:** Provides the Metal 4 runtime, unified memory allocator (`SharedBuf`), canonical compute kernels (`DEP_TESSL_KERNELS`), and the Metal extension crates (`ojas-metal`, `ojas-cluster-metal`, `ojas-qwen35-metal`) that drive `ojas` training, clustering, and Qwen3.5 ops on Apple Silicon.
-2. **Mac Inference Engine:** Hand-tuned Qwen3.5 prefill and decode, decode ICB and ping-pong replay, KV caches, MLX Q4/Q8 quantization, EmbeddingGemma 2 multimodal towers, BERT, and fused kernels.
+1. **Metal 4 Runtime & Kernels:** Provides the Metal 4 runtime (`GpuRuntime`, `HostFence`), unified memory allocator (`SharedBuf`), `PoolLedger` memory-accounting trait, and canonical compute kernels (`DEP_TESSL_KERNELS`).
+2. **Mac Inference Engine:** Hand-tuned Qwen3.5 prefill and decode, decode ICB and ping-pong replay, KV caches, MLX Q4/Q8 quantization, EmbeddingGemma 2 multimodal towers, BERT, and fused kernels, plus internal bounded-file IO (`src/io/`, `src/npy.rs`, `src/safetensors.rs`).
 
-Dependency direction is a strict one-way DAG (`gusset <- ojas <- tessl`):
-- `tessl` depends on versioned `ojas-*` crates from crates.io (`ojas-core`, `ojas-io`, and the crates consumed by `ojas-metal`, `ojas-cluster-metal`, and `ojas-qwen35-metal`). `ojas` never depends on `tessl`.
-- For local co-development against an unreleased sibling `../ojas` checkout, copy `.cargo/config.local.toml.example` to `.cargo/config.local.toml` (gitignored) and pass `--config .cargo/config.local.toml`.
+Dependency direction is a strict one-way DAG (`ojas -> tessl`):
+- `tessl` is a leaf crate with zero `ojas-*` dependencies and builds standalone without sibling checkouts or Cargo patch overrides.
+- `ojas` consumes `tessl` (its Metal backend adapters `ojas-metal`, `ojas-cluster`, `ojas-qwen35` live in `bharathvbcr/ojas`).
 
 gusset (github.com/bharathvbcr/gusset) is not a path dependency of tessl. The Go
 binding's engine crate takes it as a git dependency pinned to a release tag
@@ -23,31 +23,20 @@ neither needs a local checkout.
 
 - **Metal 4 Only:** Built strictly on Metal 4 primitives (`MTL4CommandBuffer`, `MTL4ComputeCommandEncoder`, `MTL4ArgumentTable`, `MTLResidencySet`). Legacy `MTLCommandQueue` and command buffer paths are deliberately absent.
 - **Zero Host Wait:** Packed command encoding with bump-allocated constant arenas (16 MiB) and `MTLSharedEvent` synchronization—host threads never block mid-step.
-- **Unified Memory Safety via `SharedBuf`:** `SharedBuf` (`src/shared_buf.rs`) implements `ojas_core::MappedBuffer` over pooled `StorageModeShared` allocations and exposes `SharedBuf::to_gpu_buffer()` for zero-copy device buffer adoption. Host access acquires RAII leases (`HostLease`, `HostLeaseMut`) synchronized with GPU completion stamps (`last_use`, `last_write`) on the `Timeline`. Leases prevent concurrent GPU binds (`FenceError::Busy`). Memory allocations are tracked under `ojas_core::Budget` (`PoolLedger` in `src/pool_ledger.rs`) with `BudgetTrimHandler` clearing freelist caches under memory pressure.
-- **No Generic Training or IO Logic:** Optimizer scalar formation (`ojas_core::AdamWScalars`), gradient clipping policy, learning-rate schedules, loss scaling, checkpoint/safetensors/JSON/NPY schemas (`ojas-io`), and autograd tape live in `ojas`. `src/lib.rs` re-exports `ojas_io::{npy, safetensors}` and `src/qwen35_adamw.rs` delegates scalars to `ojas_core::AdamWScalars::new`. A training step is driven through `ojas-model::TapeStepProvider`.
+- **Unified Memory Safety via `SharedBuf`:** `SharedBuf` (`src/shared_buf.rs`) manages pooled `StorageModeShared` allocations and exposes `SharedBuf::to_gpu_buffer()` for zero-copy device buffer adoption. Host access acquires RAII leases (`SharedHostReadLease`, `SharedHostWriteLease`) synchronized with GPU completion stamps (`last_use`, `last_write`) on `HostFence`. Leases prevent concurrent GPU binds (`FenceError::Busy`). Memory allocations are tracked through the `PoolLedger` trait (`src/pool_ledger.rs`).
 - **Fail-Closed Verification:** Entry points validate extents, bounds, and dtypes before command encoding (`validate_gemm`, `nn::require`). Failures return typed errors or descriptive error messages; they never fail silently or corrupt GPU state.
 
 ## Testing & Verification
 
 ```sh
 ./scripts/dev_fast_check.sh          # <15s fast inner loop for tessl (check + unit tests; --check-only or --clippy)
-./scripts/fmt_check.sh               # rustfmt check across tessl, numcheck, ojas-* workspace crates, and ojas-test-support
-./scripts/ci_local.sh                # full local CI mirror (workspace build/clippy/doc/test + ojas-test-support)
+./scripts/fmt_check.sh               # rustfmt check across tessl and numcheck
+./scripts/ci_local.sh                # full local CI mirror
 
-# Full workspace (root tessl + ojas-metal + ojas-cluster-metal + ojas-qwen35-metal)
+# Full workspace
 cargo check --workspace
 cargo test --workspace --release -- --test-threads=1
-
-# Excluded dev-support crate (runs on Linux or macOS)
-cargo clippy --manifest-path ojas-test-support/Cargo.toml --all-targets -- -D warnings
-cargo test --manifest-path ojas-test-support/Cargo.toml
-
-# Targeted per-crate ojas-* checks
-cargo check -p ojas-metal -p ojas-cluster-metal -p ojas-qwen35-metal
-cargo clippy --release --all-targets -p ojas-metal -p ojas-cluster-metal -p ojas-qwen35-metal -- -D warnings
-cargo test --release -p ojas-metal -- --test-threads=1
-cargo check --no-default-features -p ojas-metal -p ojas-cluster-metal   # non-macOS stub check
 ```
 
-- Platform requirement: macOS 26+ with Apple Silicon GPU (M-series) and Xcode 26 Metal Toolchain (non-macOS hosts can still run `./scripts/fmt_check.sh`, `ojas-test-support` tests, and `--no-default-features` stub checks).
+- Platform requirement: macOS 26+ with Apple Silicon GPU (M-series) and Xcode 26 Metal Toolchain (non-macOS hosts can still run `./scripts/fmt_check.sh` and pure-Rust tests).
 - Run GPU tests with `--test-threads=1` to prevent GPU memory and command queue contention.

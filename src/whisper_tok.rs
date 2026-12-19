@@ -1,5 +1,5 @@
 //! Pure-Rust Whisper GPT-2 byte-level BPE tokenizer loaded from HuggingFace
-//! `tokenizer.json` (via `ojas_io::json`, with zero extra crate dependencies).
+//! `tokenizer.json` (via `crate::io::json`, with zero extra crate dependencies).
 //!
 //! Supports:
 //! - GPT-2 byte-to-unicode bijection and regex-equivalent pre-tokenization
@@ -15,7 +15,7 @@ use std::cmp::Reverse;
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use ojas_io::json::{self, JsonLimits, JsonNumber, JsonValue};
+use crate::io::json::{self, JsonLimits, JsonNumber, JsonValue};
 
 use crate::bpe_core::{merge_symbols, MergeTable, Scratch, Symbol, VocabIndex, NONE};
 
@@ -291,7 +291,7 @@ fn as_bool_opt(j: Option<&JsonValue>, default: bool, what: &str) -> Result<bool,
 impl WhisperTokenizer {
     /// Load a Whisper tokenizer from a HuggingFace `tokenizer.json` file.
     pub fn from_file(path: &Path) -> Result<Self, String> {
-        let text = ojas_io::read_regular_text(path, MAX_TOKENIZER_BYTES, "tokenizer.json cap")
+        let text = crate::io::read_regular_text(path, MAX_TOKENIZER_BYTES, "tokenizer.json cap")
             .map_err(|e| format!("whisper_tok: {e}"))?;
         Self::from_json(&text)
     }

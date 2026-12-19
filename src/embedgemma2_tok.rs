@@ -61,7 +61,7 @@ use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::path::Path;
 
-use ojas_io::json::{self, JsonLimits, JsonNumber, JsonValue};
+use crate::io::json::{self, JsonLimits, JsonNumber, JsonValue};
 
 use crate::bpe_core::{merge_symbols, MergeTable, Scratch, Symbol, VocabIndex, NONE};
 
@@ -1121,7 +1121,7 @@ fn parse_decoder(j: Option<&Json>) -> Result<Vec<DecodeStep>, String> {
 }
 
 fn read_bounded(path: &Path, cap: u64) -> Result<String, String> {
-    Ok(ojas_io::read_regular_text(path, cap, "cap")?)
+    Ok(crate::io::read_regular_text(path, cap, "cap")?)
 }
 
 #[cfg(test)]

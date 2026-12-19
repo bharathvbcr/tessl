@@ -97,6 +97,7 @@ use crate::attn_prefill_bf16::{self, AttnProbTile};
 use crate::config_json::{self, field, float};
 use crate::cross_entropy::gather_rows_f32;
 use crate::gemm::{gemm, gemm_nt_f32, use_relaxed_f32, GemmBackend};
+use crate::io::json::JsonValue;
 use crate::loader::Loader;
 use crate::nn::{AttnDims, DecodeScratch};
 use crate::qwen35::{
@@ -110,7 +111,6 @@ use crate::qwen35_q4::{
 use crate::runtime::{BufferKind, GpuRuntime};
 use crate::safetensors::TensorSource;
 use crate::tensor::{DType, GpuBuffer, HostMapping, Tensor};
-use ojas_io::json::JsonValue;
 
 const BACKEND: GemmBackend = GemmBackend::TensorOps;
 

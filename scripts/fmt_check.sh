@@ -16,11 +16,9 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 if [ "${1:-}" = "--fix" ]; then
-  cargo fmt -p tessl -p ojas-metal -p ojas-cluster-metal -p ojas-qwen35-metal
+  cargo fmt -p tessl
   cargo fmt --manifest-path numcheck/Cargo.toml
-  cargo fmt --manifest-path ojas-test-support/Cargo.toml
 else
-  cargo fmt -p tessl -p ojas-metal -p ojas-cluster-metal -p ojas-qwen35-metal --check
+  cargo fmt -p tessl --check
   cargo fmt --manifest-path numcheck/Cargo.toml --check
-  cargo fmt --manifest-path ojas-test-support/Cargo.toml --check
 fi

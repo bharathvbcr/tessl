@@ -322,9 +322,6 @@ jobs:
           nxt = os.environ["NEXT_DEV"]
           for manifest in [
               "Cargo.toml",
-              "ojas-metal/Cargo.toml",
-              "ojas-cluster-metal/Cargo.toml",
-              "ojas-qwen35-metal/Cargo.toml",
           ]:
               p = pathlib.Path(manifest)
               if p.exists():
@@ -343,7 +340,7 @@ jobs:
           PY
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add Cargo.toml Cargo.lock go/engine/Cargo.lock ojas-metal/Cargo.toml ojas-cluster-metal/Cargo.toml ojas-qwen35-metal/Cargo.toml
+          git add Cargo.toml Cargo.lock go/engine/Cargo.lock
           git commit -m "chore(release): advance main to ${NEXT_DEV}"
           # The checkout keeps no credentials (persist-credentials: false), so
           # the push authenticates explicitly with this job's token.

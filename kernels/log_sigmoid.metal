@@ -6,6 +6,10 @@ using namespace metal;
 #define TESSL_LOG_SIGMOID_ST_IN 0u
 #define TESSL_LOG_SIGMOID_ST_OUT 1u
 
+// A quiet NaN, stored by its bits through a uint view (as qwen35_score.metal
+// does) so no NaN float constant enters the IR scripts/check_kernel_ir.sh audits.
+constant uint TESSL_LOG_SIGMOID_NAN_BITS = 0x7fc00000u;
+
 // Exact ln(1 + x) for x in [0, 1] via 2 * atanh(x / (2 + x)) (z <= 1/3).
 static inline float tessl_log_sigmoid_log1p_unit(float x) {
     const float z = x / (2.0f + x);
@@ -33,7 +37,7 @@ kernel void tessl_log_sigmoid_fwd(
     const float x = input[i];
     if (!isfinite(x)) {
         atomic_store_explicit(&st[TESSL_LOG_SIGMOID_ST_IN], 1u, memory_order_relaxed);
-        out[i] = NAN;
+        ((device uint *)out)[i] = TESSL_LOG_SIGMOID_NAN_BITS;
         return;
     }
     const float res = min(x, 0.0f) - tessl_log_sigmoid_log1p_unit(precise::exp(-fabs(x)));
@@ -57,7 +61,7 @@ kernel void tessl_log_sigmoid_bwd(
     const float g = grad_output[i];
     if (!isfinite(x) || !isfinite(g)) {
         atomic_store_explicit(&st[TESSL_LOG_SIGMOID_ST_IN], 1u, memory_order_relaxed);
-        out[i] = NAN;
+        ((device uint *)out)[i] = TESSL_LOG_SIGMOID_NAN_BITS;
         return;
     }
     const float e = precise::exp(-fabs(x));

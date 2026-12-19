@@ -100,7 +100,7 @@ fn run<Bk: Backend>(be: Bk, up: impl Fn(&Tensor) -> Tensor, checkpoint: bool) ->
     t.backward(loss).unwrap();
     let host = |x: &Tensor| x.to_host(&Budget::new(1 << 30)).unwrap().to_f32_vec().unwrap();
     let mut out = vec![host(t.value(y).unwrap())];
-    out.extend(v.iter().map(|&v| host(t.grad(v).unwrap())));
+    out.extend(v.iter().map(|&v| host(t.grad(v).unwrap().present().unwrap())));
     out
 }
 

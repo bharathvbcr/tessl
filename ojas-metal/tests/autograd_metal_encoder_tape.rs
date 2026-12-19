@@ -91,10 +91,14 @@ fn agree(
     names: &[&str],
 ) {
     for ((var, cvar), name) in vars.iter().zip(cvars).zip(names) {
-        let grad = tape.grad(*var).unwrap_or_else(|| panic!("{name}: no gradient"));
+        let grad = tape
+            .grad(*var)
+            .expect("valid leaf")
+            .present()
+            .unwrap_or_else(|| panic!("{name}: no gradient"));
         assert_eq!(grad.device(), Some(BackendId::Metal), "{name}: left the device");
         let got = gpu.download(grad).unwrap().to_f32_vec().unwrap();
-        let want = cpu.grad(*cvar).unwrap().to_f32_vec().unwrap();
+        let want = cpu.grad(*cvar).unwrap().present().unwrap().to_f32_vec().unwrap();
         let peak = want.iter().fold(0.0f32, |m, w| m.max(w.abs()));
         assert!(peak > 0.0, "{name}: the CPU gradient is all zero");
         let worst = got.iter().zip(&want).fold(0.0f32, |m, (g, w)| m.max((g - w).abs()));

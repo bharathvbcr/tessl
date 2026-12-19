@@ -5,6 +5,7 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(not(all(target_os = "macos", feature = "metal")))]
 use ojas_core::{Budget, OjasError};
 
 pub use ojas_cluster::{BatchLaw, ClusterDevice, EmeansConfig, EmeansFit, MetalPrecision, ResolvedRecipe};

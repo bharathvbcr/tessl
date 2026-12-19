@@ -3421,7 +3421,7 @@ impl BackendCore for MetalBackend {
         self.widen_half_to_f32(tensor)
     }
 
-    /// AdamW runs in place with no scratch; Muon reserves
+    /// AdamW/Adam/RMSprop/Adagrad run in place with no scratch; Muon reserves
     /// `muon_scratch_elems` f32 values, the figure its step charges.
     fn optimizer_scratch_bytes(&self, kind: OptimizerKind, rows: usize, cols: usize) -> Result<Option<u64>, OjasError> {
         const OP: &str = "optimizer_scratch_bytes";

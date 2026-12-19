@@ -20,7 +20,7 @@ bin capi_contract 81
 bin ce_collapse_host 7
 bin check_kernel_ir_planted 6
 # Runs scripts/check_release_ready.sh in fixture git repos with a fake cargo and rustc.
-bin check_release_ready_script 55
+bin check_release_ready_script 57
 # Runs scripts/check_siblings.sh against fixture trees. Device-free, but slower
 # than its neighbours (~2 min): one case runs the real script over the real
 # checkout, which resolves two lockfiles with `cargo metadata`.
@@ -65,7 +65,7 @@ bin qwen35_mlx_q4_layout 15
 bin qwen35_mlx_q4_adversarial 15
 bin relaxed_predicate 1
 bin results_report 24
-bin release_check 16
+bin release_check 17
 bin safetensors 13
 bin timesfm3_host 7
 bin timesfm3_forecast_host 10
@@ -74,7 +74,7 @@ bin shader_index_arithmetic 40
 bin strip_bitcode_script 9
 bin icb_flag_env 4
 bin bench_gemm_sweep_metallib 5
-bin ci_workflow_gates 12
+bin ci_workflow_gates 14
 bin bench_gemm_sweep_cli 6
 bin gemm_parity 43
 bin kernel_coverage 64

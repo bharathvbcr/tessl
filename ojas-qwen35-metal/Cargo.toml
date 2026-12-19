@@ -5,7 +5,11 @@ edition = "2021"
 license = "MIT OR Apache-2.0"
 rust-version = "1.100"
 repository = "https://github.com/bharathvbcr/tessl"
+homepage = "https://ojas.vbcr.dev"
+readme = "README.md"
 description = "Apple Silicon Metal 4 Qwen3.5 config cross-check and GPU training tests over tessl and ojas-metal."
+keywords = ["metal", "qwen", "llm", "apple-silicon", "ojas"]
+categories = ["science", "hardware-support"]
 
 [dependencies]
 ojas-core = { workspace = true }

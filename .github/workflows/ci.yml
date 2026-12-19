@@ -159,6 +159,8 @@ jobs:
         run: cargo test --manifest-path ojas-test-support/Cargo.toml
       - name: Check non-macOS stubs (ojas-metal, ojas-cluster-metal)
         run: cargo check --no-default-features -p ojas-metal -p ojas-cluster-metal
+      - name: Verify adapter crates.io packaging (ojas-metal, ojas-cluster-metal, ojas-qwen35-metal)
+        run: ./scripts/publish_adapters.sh --list-only --allow-dirty
 
   # ---------------------------------------------------------------------------
   # Dedicated macOS job for the three ojas workspace adapter crates in parallel

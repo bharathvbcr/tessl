@@ -12,6 +12,30 @@ torch bindings for tessl's Metal kernels, loaded with `ctypes` from the C ABI
 in `src/capi.rs` (`libtessl.dylib`). Nothing beyond torch and the standard
 library is needed.
 
+<!-- BEGIN GENERATED: capi-abi-surface -->
+## C ABI Surface (`TESSL_ABI_VERSION = 14`)
+
+Exported from [`src/capi.rs`](../src/capi.rs):
+
+- `tessl_abi_version`
+- `tessl_clip_coef`
+- `tessl_runtime_poisoned`
+- `tessl_runtime_new`
+- `tessl_runtime_free`
+- `tessl_synchronize`
+- `tessl_runtime_set_async_encode`
+- `tessl_mtl_buffer_length`
+- `tessl_cross_entropy_rows`
+- `tessl_qwen35_load`
+- `tessl_qwen35_free`
+- `tessl_qwen35_param_count`
+- `tessl_qwen35_param_info`
+- `tessl_qwen35_copy`
+- `tessl_qwen35_read_parameter_host`
+- `tessl_qwen35_write_parameter_host`
+- `tessl_qwen35_describe`
+<!-- END GENERATED: capi-abi-surface -->
+
 ```python
 import sys; sys.path.insert(0, "python")
 import tessl_torch

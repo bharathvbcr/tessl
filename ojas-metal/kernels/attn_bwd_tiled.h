@@ -69,6 +69,15 @@ using namespace mpp::tensor_ops;
 #define AGB_LENS 4u
 #define AGB_DEAD_ROWS 8u
 #define AGB_BF16_ACCUM 16u
+#define AGB_ALLOW_NEG_INF_BIAS 32u
+#define AGB_MASK 64u
+
+// Input dtype specialization for TensorOps attention backward:
+//   0 = float (f32 inputs, f32 accum)
+//   1 = bfloat (native bf16 inputs, f32 cooperative register accum)
+// Index 4 avoids any collision with forward function constants 0..3 in
+// `ojas_backend.metal`.
+constant uint ATTN_BWD_FC_INPUT_DTYPE [[function_constant(4)]];
 
 #ifndef OJAS_BF16_DEFINED
 #define OJAS_BF16_DEFINED
@@ -98,6 +107,23 @@ struct AgbBias {
     uint h;
     uint q;
 };
+
+/// The 4D boolean mask extents `[batch, heads, queries]`; an extent of 1 broadcasts.
+struct AgbMask4d {
+    uint b;
+    uint h;
+    uint q;
+};
+
+/// Whether the optional 4D boolean mask allows `(b, h, i, j)`.
+inline bool agb_mask_allows(
+    AgbMask m, AgbMask4d md, device const uchar *mask, uint b, uint h, uint i, uint j)
+{
+    if ((m.flags & AGB_MASK) == 0u) { return true; }
+    const ulong plane = (ulong)(md.b == 1u ? 0u : b) * md.h + (md.h == 1u ? 0u : h);
+    const ulong idx = (plane * md.q + (ulong)(md.q == 1u ? 0u : i)) * m.Tk + j;
+    return mask[idx] != 0u;
+}
 
 /// Keys of batch row `b` that exist: `min(lens[b], Tk)`, or `Tk`.
 inline uint agb_len(AgbMask m, device const uint *lens, uint b)
@@ -194,15 +220,15 @@ inline ulong agb_bias_row(AgbMask m, AgbBias bd, uint b, uint h, uint i)
 /// dQ for query rows [q0, q0 + BQ) of query plane `bh`: walk the key blocks
 /// of the rows' keys, rebuild dS per block in threadgroup memory, accumulate
 /// dS K.
-template <int DM>
+template <int DM, typename TIn>
 inline void agb_dq_body(
-    device float *Q, device float *K, device float *V, device float *dO,
+    device TIn *Q, device TIn *K, device TIn *V, device TIn *dO,
     device const float *lse, device const float *dvec,
-    device const float *bias, device const uint *lens, device float *dQ,
-    AgbMask m, uint D, uint H, uint rep, AgbBias bd, float scale,
+    device const float *bias, device const uint *lens, device const uchar *mask, device float *dQ,
+    AgbMask m, uint D, uint H, uint rep, AgbBias bd, AgbMask4d md, float scale,
     uint2 tgpig, uint tid,
-    threadgroup float *S, threadgroup float *dP, threadgroup float *lse_row,
-    threadgroup float *d_row)
+    threadgroup float *S, threadgroup float *dP, threadgroup TIn *dS_tg,
+    threadgroup float *lse_row, threadgroup float *d_row)
 {
     const uint q0 = tgpig.x * (uint)ATT_BQ;
     if (q0 >= m.Tq) { return; }
@@ -215,6 +241,7 @@ inline void agb_dq_body(
     const uint len = agb_len(m, lens, b);
     const bool biased = (m.flags & AGB_BIAS) != 0u;
     const bool bf16_acc = (m.flags & AGB_BF16_ACCUM) != 0u;
+    const bool allow_neg_inf = (m.flags & AGB_ALLOW_NEG_INF_BIAS) != 0u;
     uint k_lo, k_hi;
     agb_block_keys(m, len, q0, nq, k_lo, k_hi);
 
@@ -249,21 +276,24 @@ inline void agb_dq_body(
                 if (rr < nq && c < nk) {
                     const uint lo = lo_reg[e], hi = hi_reg[e];
                     const uint kj = kb + c;
-                    if (kj >= lo && kj < hi) {
-                        const ulong q_at = base + (ulong)(q0 + rr) * D;
-                        const ulong k_at = kv_base + (ulong)kj * D;
-                        float dot_s = 0.0f;
-                        float dot_dp = 0.0f;
-                        for (uint d = 0u; d < D; ++d) {
-                            dot_s = ojas_bf16(dot_s + ojas_bf16(ojas_bf16(Q[q_at + d]) * ojas_bf16(K[k_at + d])));
-                            dot_dp = ojas_bf16(dot_dp + ojas_bf16(ojas_bf16(dO[q_at + d]) * ojas_bf16(V[k_at + d])));
+                    if (kj >= lo && kj < hi && agb_mask_allows(m, md, mask, b, h, q0 + rr, kj)) {
+                        const float bv = biased ? bias[agb_bias_row(m, bd, b, h, q0 + rr) + kj] : 0.0f;
+                        if (!(biased && allow_neg_inf && isinf(bv) && bv < 0.0f)) {
+                            const ulong q_at = base + (ulong)(q0 + rr) * D;
+                            const ulong k_at = kv_base + (ulong)kj * D;
+                            float dot_s = 0.0f;
+                            float dot_dp = 0.0f;
+                            for (uint d = 0u; d < D; ++d) {
+                                dot_s = ojas_bf16(dot_s + ojas_bf16(ojas_bf16((float)Q[q_at + d]) * ojas_bf16((float)K[k_at + d])));
+                                dot_dp = ojas_bf16(dot_dp + ojas_bf16(ojas_bf16((float)dO[q_at + d]) * ojas_bf16((float)V[k_at + d])));
+                            }
+                            float s = ojas_bf16(dot_s * ojas_bf16(scale));
+                            if (biased) {
+                                s = ojas_bf16(s + ojas_bf16(bv));
+                            }
+                            const float p = ojas_bf16(precise::exp(s - lse_row[rr]));
+                            ds = ojas_bf16(ojas_bf16(scale) * ojas_bf16(p * ojas_bf16(dot_dp - ojas_bf16(d_row[rr]))));
                         }
-                        float s = ojas_bf16(dot_s * ojas_bf16(scale));
-                        if (biased) {
-                            s = ojas_bf16(s + ojas_bf16(bias[agb_bias_row(m, bd, b, h, q0 + rr) + kj]));
-                        }
-                        const float p = ojas_bf16(precise::exp(s - lse_row[rr]));
-                        ds = ojas_bf16(ojas_bf16(scale) * ojas_bf16(p * ojas_bf16(dot_dp - ojas_bf16(d_row[rr]))));
                     }
                 }
                 S[i] = ds;
@@ -273,7 +303,7 @@ inline void agb_dq_body(
                 const uint rr = idx / D, dc = idx % D;
                 float acc = dQ[base + (ulong)(q0 + rr) * D + dc];
                 for (uint c = 0u; c < nk; ++c) {
-                    acc = ojas_bf16(acc + ojas_bf16(S[rr * (uint)ATT_BK + c] * ojas_bf16(K[kv_base + (ulong)(kb + c) * D + dc])));
+                    acc = ojas_bf16(acc + ojas_bf16(S[rr * (uint)ATT_BK + c] * ojas_bf16((float)K[kv_base + (ulong)(kb + c) * D + dc])));
                 }
                 dQ[base + (ulong)(q0 + rr) * D + dc] = acc;
             }
@@ -297,9 +327,10 @@ inline void agb_dq_body(
     auto tdO = mdO.slice(0, (int)q0);
     auto tS = tensor(S, dextents<int, 2>{ATT_BK, ATT_BQ}, array<int, 2>{1, ATT_BK});
     auto tdP = tensor(dP, dextents<int, 2>{ATT_BK, ATT_BQ}, array<int, 2>{1, ATT_BK});
+    auto tdS = tensor(dS_tg, dextents<int, 2>{ATT_BK, ATT_BQ}, array<int, 2>{1, ATT_BK});
 
     auto dq = acc_op.template get_destination_cooperative_tensor<
-        decltype(tS), decltype(mK.slice(0, 0)), float>();
+        decltype(tdS), decltype(mK.slice(0, 0)), float>();
 #pragma clang loop unroll(full)
     for (uint16_t i = 0; i < dq.get_capacity(); ++i) { dq[i] = 0.0f; }
 
@@ -323,17 +354,20 @@ inline void agb_dq_body(
             if (rr < nq) {
                 const uint lo = lo_reg[e], hi = hi_reg[e];
                 const uint kj = kb + c;
-                if (kj >= lo && kj < hi) {
-                    float s = S[i] * scale;
-                    if (biased) { s += bias[agb_bias_row(m, bd, b, h, q0 + rr) + kj]; }
-                    const float p = precise::exp(s - lse_row[rr]);
-                    ds = scale * (p * (dP[i] - d_row[rr]));
+                if (kj >= lo && kj < hi && agb_mask_allows(m, md, mask, b, h, q0 + rr, kj)) {
+                    const float bv = biased ? bias[agb_bias_row(m, bd, b, h, q0 + rr) + kj] : 0.0f;
+                    if (!(biased && allow_neg_inf && isinf(bv) && bv < 0.0f)) {
+                        float s = S[i] * scale;
+                        if (biased) { s += bv; }
+                        const float p = precise::exp(s - lse_row[rr]);
+                        ds = scale * (p * (dP[i] - d_row[rr]));
+                    }
                 }
             }
-            S[i] = ds;
+            dS_tg[i] = (TIn)ds;
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
-        acc_op.run(tS, tK, dq);
+        acc_op.run(tdS, tK, dq);
         threadgroup_barrier(mem_flags::mem_threadgroup);
     }
     auto mdQ = tensor(dQ + base, dextents<int, 2>{(int)D, (int)m.Tq}, array<int, 2>{1, (int)D});
@@ -344,15 +378,17 @@ inline void agb_dq_body(
 /// `rep` query planes in increasing order, walk the query blocks that see a
 /// key of the block, rebuild Pᵀ and dSᵀ per block in threadgroup memory,
 /// accumulate Pᵀ dO and dSᵀ Q.
-template <int DM>
+template <int DM, typename TIn>
 inline void agb_dkv_body(
-    device float *Q, device float *K, device float *V, device float *dO,
+    device TIn *Q, device TIn *K, device TIn *V, device TIn *dO,
     device const float *lse, device const float *dvec,
-    device const float *bias, device const uint *lens, device float *dK, device float *dV,
-    AgbMask m, uint D, uint H, uint rep, AgbBias bd, float scale,
+    device const float *bias, device const uint *lens, device const uchar *mask,
+    device float *dK, device float *dV,
+    AgbMask m, uint D, uint H, uint rep, AgbBias bd, AgbMask4d md, float scale,
     uint2 tgpig, uint tid,
-    threadgroup float *Pt, threadgroup float *dSt, threadgroup float *lse_col,
-    threadgroup float *d_col)
+    threadgroup float *Pt, threadgroup float *dSt,
+    threadgroup TIn *Pt_tg, threadgroup TIn *dSt_tg,
+    threadgroup float *lse_col, threadgroup float *d_col)
 {
     const uint k0 = tgpig.x * (uint)ATT_BK;
     if (k0 >= m.Tk) { return; }
@@ -364,6 +400,7 @@ inline void agb_dkv_body(
     const uint len = agb_len(m, lens, b);
     const bool biased = (m.flags & AGB_BIAS) != 0u;
     const bool bf16_acc = (m.flags & AGB_BF16_ACCUM) != 0u;
+    const bool allow_neg_inf = (m.flags & AGB_ALLOW_NEG_INF_BIAS) != 0u;
     uint q_lo, q_hi;
     agb_block_queries(m, len, k0, nk, q_lo, q_hi);
     const uint rr_lane = tid % (uint)ATT_BQ;
@@ -394,21 +431,24 @@ inline void agb_dkv_body(
                     float ds = 0.0f;
                     if (c < nk && rr < nq) {
                         const uint kj = k0 + c;
-                        if (kj >= lo && kj < hi) {
-                            const ulong q_at = base + (ulong)(qb + rr) * D;
-                            const ulong k_at = kv_base + (ulong)kj * D;
-                            float dot_s = 0.0f;
-                            float dot_dp = 0.0f;
-                            for (uint d = 0u; d < D; ++d) {
-                                dot_s = ojas_bf16(dot_s + ojas_bf16(ojas_bf16(Q[q_at + d]) * ojas_bf16(K[k_at + d])));
-                                dot_dp = ojas_bf16(dot_dp + ojas_bf16(ojas_bf16(dO[q_at + d]) * ojas_bf16(V[k_at + d])));
+                        if (kj >= lo && kj < hi && agb_mask_allows(m, md, mask, b, h, qb + rr, kj)) {
+                            const float bv = biased ? bias[agb_bias_row(m, bd, b, h, qb + rr) + kj] : 0.0f;
+                            if (!(biased && allow_neg_inf && isinf(bv) && bv < 0.0f)) {
+                                const ulong q_at = base + (ulong)(qb + rr) * D;
+                                const ulong k_at = kv_base + (ulong)kj * D;
+                                float dot_s = 0.0f;
+                                float dot_dp = 0.0f;
+                                for (uint d = 0u; d < D; ++d) {
+                                    dot_s = ojas_bf16(dot_s + ojas_bf16(ojas_bf16((float)Q[q_at + d]) * ojas_bf16((float)K[k_at + d])));
+                                    dot_dp = ojas_bf16(dot_dp + ojas_bf16(ojas_bf16((float)dO[q_at + d]) * ojas_bf16((float)V[k_at + d])));
+                                }
+                                float s = ojas_bf16(dot_s * ojas_bf16(scale));
+                                if (biased) {
+                                    s = ojas_bf16(s + ojas_bf16(bv));
+                                }
+                                p = ojas_bf16(precise::exp(s - lse_col[rr]));
+                                ds = ojas_bf16(ojas_bf16(scale) * ojas_bf16(p * ojas_bf16(dot_dp - ojas_bf16(d_col[rr]))));
                             }
-                            float s = ojas_bf16(dot_s * ojas_bf16(scale));
-                            if (biased) {
-                                s = ojas_bf16(s + ojas_bf16(bias[agb_bias_row(m, bd, b, h, qb + rr) + kj]));
-                            }
-                            p = ojas_bf16(precise::exp(s - lse_col[rr]));
-                            ds = ojas_bf16(ojas_bf16(scale) * ojas_bf16(p * ojas_bf16(dot_dp - ojas_bf16(d_col[rr]))));
                         }
                     }
                     Pt[i] = p;
@@ -420,8 +460,8 @@ inline void agb_dkv_body(
                     float acc_v = dV[kv_base + (ulong)(k0 + c) * D + dc];
                     float acc_k = dK[kv_base + (ulong)(k0 + c) * D + dc];
                     for (uint rr = 0u; rr < nq; ++rr) {
-                        acc_v = ojas_bf16(acc_v + ojas_bf16(Pt[c * (uint)ATT_BQ + rr] * ojas_bf16(dO[base + (ulong)(qb + rr) * D + dc])));
-                        acc_k = ojas_bf16(acc_k + ojas_bf16(dSt[c * (uint)ATT_BQ + rr] * ojas_bf16(Q[base + (ulong)(qb + rr) * D + dc])));
+                        acc_v = ojas_bf16(acc_v + ojas_bf16(Pt[c * (uint)ATT_BQ + rr] * ojas_bf16((float)dO[base + (ulong)(qb + rr) * D + dc])));
+                        acc_k = ojas_bf16(acc_k + ojas_bf16(dSt[c * (uint)ATT_BQ + rr] * ojas_bf16((float)Q[base + (ulong)(qb + rr) * D + dc])));
                     }
                     dV[kv_base + (ulong)(k0 + c) * D + dc] = acc_v;
                     dK[kv_base + (ulong)(k0 + c) * D + dc] = acc_k;
@@ -445,11 +485,13 @@ inline void agb_dkv_body(
     auto tV = mV.slice(0, (int)k0);
     auto tPt = tensor(Pt, dextents<int, 2>{ATT_BQ, ATT_BK}, array<int, 2>{1, ATT_BQ});
     auto tdSt = tensor(dSt, dextents<int, 2>{ATT_BQ, ATT_BK}, array<int, 2>{1, ATT_BQ});
+    auto tPt_tg = tensor(Pt_tg, dextents<int, 2>{ATT_BQ, ATT_BK}, array<int, 2>{1, ATT_BQ});
+    auto tdSt_tg = tensor(dSt_tg, dextents<int, 2>{ATT_BQ, ATT_BK}, array<int, 2>{1, ATT_BQ});
 
     auto dk = acc_op.template get_destination_cooperative_tensor<
-        decltype(tPt), decltype(mK.slice(0, 0)), float>();
+        decltype(tdSt_tg), decltype(mK.slice(0, 0)), float>();
     auto dv = acc_op.template get_destination_cooperative_tensor<
-        decltype(tPt), decltype(mK.slice(0, 0)), float>();
+        decltype(tPt_tg), decltype(mK.slice(0, 0)), float>();
 #pragma clang loop unroll(full)
     for (uint16_t i = 0; i < dk.get_capacity(); ++i) { dk[i] = 0.0f; dv[i] = 0.0f; }
 
@@ -488,19 +530,22 @@ inline void agb_dkv_body(
                 float ds = 0.0f;
                 if (c < nk && rr_lane < nq) {
                     const uint kj = k0 + c;
-                    if (kj >= lo && kj < hi) {
-                        float s = Pt[i] * scale;
-                        if (biased) { s += bias[bias_row + kj]; }
-                        p = precise::exp(s - lse_r);
-                        ds = scale * (p * (dSt[i] - d_r));
+                    if (kj >= lo && kj < hi && agb_mask_allows(m, md, mask, b, h, qb + rr_lane, kj)) {
+                        const float bv = biased ? bias[bias_row + kj] : 0.0f;
+                        if (!(biased && allow_neg_inf && isinf(bv) && bv < 0.0f)) {
+                            float s = Pt[i] * scale;
+                            if (biased) { s += bv; }
+                            p = precise::exp(s - lse_r);
+                            ds = scale * (p * (dSt[i] - d_r));
+                        }
                     }
                 }
-                Pt[i] = p;
-                dSt[i] = ds;
+                Pt_tg[i] = (TIn)p;
+                dSt_tg[i] = (TIn)ds;
             }
             threadgroup_barrier(mem_flags::mem_threadgroup);
-            acc_op.run(tPt, tdO, dv);
-            acc_op.run(tdSt, tQ, dk);
+            acc_op.run(tPt_tg, tdO, dv);
+            acc_op.run(tdSt_tg, tQ, dk);
             threadgroup_barrier(mem_flags::mem_threadgroup);
         }
     }
@@ -519,12 +564,12 @@ inline void agb_dkv_body(
 /// every query block, every row in increasing order, into 32 columns. The
 /// planes a bias plane serves are walked batch-major then head, as the CPU
 /// does, so the sum does not depend on the grid.
-template <int DM>
+template <int DM, typename TIn>
 inline void agb_dbias_body(
-    device float *Q, device float *K, device float *V, device float *dO,
+    device TIn *Q, device TIn *K, device TIn *V, device TIn *dO,
     device const float *lse, device const float *dvec,
-    device const float *bias, device const uint *lens, device float *dBias,
-    AgbMask m, uint D, uint B, uint H, uint rep, AgbBias bd, float scale,
+    device const float *bias, device const uint *lens, device const uchar *mask, device float *dBias,
+    AgbMask m, uint D, uint B, uint H, uint rep, AgbBias bd, AgbMask4d md, float scale,
     uint2 tgpig, uint tid,
     threadgroup float *S, threadgroup float *dP, threadgroup float *lse_row,
     threadgroup float *d_row)
@@ -534,6 +579,7 @@ inline void agb_dbias_body(
     const uint nk = min((uint)ATT_BK, m.Tk - k0);
     const bool one_row = (bd.q == 1u);
     const bool bf16_acc = (m.flags & AGB_BF16_ACCUM) != 0u;
+    const bool allow_neg_inf = (m.flags & AGB_ALLOW_NEG_INF_BIAS) != 0u;
     const uint q_blocks = (m.Tq + (uint)ATT_BQ - 1u) / (uint)ATT_BQ;
     const uint plane = one_row ? tgpig.y : tgpig.y / q_blocks;
     const uint tile_q0 = one_row ? 0u : (tgpig.y % q_blocks) * (uint)ATT_BQ;
@@ -591,8 +637,8 @@ inline void agb_dbias_body(
                             const ulong q_at = base + (ulong)(qb + rr) * D;
                             const ulong k_at = kv_base + (ulong)(k0 + c) * D;
                             for (uint d = 0u; d < D; ++d) {
-                                dot_s = ojas_bf16(dot_s + ojas_bf16(ojas_bf16(Q[q_at + d]) * ojas_bf16(K[k_at + d])));
-                                dot_dp = ojas_bf16(dot_dp + ojas_bf16(ojas_bf16(dO[q_at + d]) * ojas_bf16(V[k_at + d])));
+                                dot_s = ojas_bf16(dot_s + ojas_bf16(ojas_bf16((float)Q[q_at + d]) * ojas_bf16((float)K[k_at + d])));
+                                dot_dp = ojas_bf16(dot_dp + ojas_bf16(ojas_bf16((float)dO[q_at + d]) * ojas_bf16((float)V[k_at + d])));
                             }
                         }
                         S[i] = dot_s;
@@ -621,17 +667,20 @@ inline void agb_dbias_body(
                         uint lo, hi;
                         agb_range(m, len, qb + rr, lo, hi);
                         const uint kj = k0 + c;
-                        if (kj >= lo && kj < hi) {
-                            if (bf16_acc) {
-                                float s = ojas_bf16(S[i] * ojas_bf16(scale));
-                                s = ojas_bf16(s + ojas_bf16(bias[agb_bias_row(m, bd, b, h, qb + rr) + kj]));
-                                const float p = ojas_bf16(precise::exp(s - lse_row[rr]));
-                                g = ojas_bf16(p * ojas_bf16(dP[i] - ojas_bf16(d_row[rr])));
-                            } else {
-                                float s = S[i] * scale;
-                                s += bias[agb_bias_row(m, bd, b, h, qb + rr) + kj];
-                                const float p = precise::exp(s - lse_row[rr]);
-                                g = p * (dP[i] - d_row[rr]);
+                        if (kj >= lo && kj < hi && agb_mask_allows(m, md, mask, b, h, qb + rr, kj)) {
+                            const float bv = bias[agb_bias_row(m, bd, b, h, qb + rr) + kj];
+                            if (!(allow_neg_inf && isinf(bv) && bv < 0.0f)) {
+                                if (bf16_acc) {
+                                    float s = ojas_bf16(S[i] * ojas_bf16(scale));
+                                    s = ojas_bf16(s + ojas_bf16(bv));
+                                    const float p = ojas_bf16(precise::exp(s - lse_row[rr]));
+                                    g = ojas_bf16(p * ojas_bf16(dP[i] - ojas_bf16(d_row[rr])));
+                                } else {
+                                    float s = S[i] * scale;
+                                    s += bv;
+                                    const float p = precise::exp(s - lse_row[rr]);
+                                    g = p * (dP[i] - d_row[rr]);
+                                }
                             }
                         }
                     }

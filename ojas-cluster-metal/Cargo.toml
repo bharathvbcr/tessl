@@ -14,8 +14,8 @@ default = ["metal"]
 metal = ["dep:tessl"]
 
 [dependencies]
-ojas-core = "0.1.0"
-ojas-cluster = "0.1.0"
+ojas-core = { workspace = true }
+ojas-cluster = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 tessl = { version = "0.3.0", path = "..", optional = true } # x-release-please-version

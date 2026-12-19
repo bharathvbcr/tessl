@@ -1,13 +1,11 @@
 name: CI
 
-# tessl builds against the sibling ojas checkout through two mandatory path
-# dependencies (Cargo.toml: `ojas-core`, `ojas-io` at `../ojas/...`), so cargo
-# cannot resolve this manifest at all without ojas on disk — before a test, a
-# lint or a build script runs. ojas is public: github.com/bharathvbcr/ojas.
-#
-# The checkout layout below reproduces the relative path, and is the mirror
-# image of ojas's own (ojas/.github/workflows/test.yml, which checks tessl out
-# beside itself):
+# tessl depends one-way on ojas (`gusset <- ojas <- tessl`) via pinned git
+# dependencies in Cargo.toml `[workspace.dependencies]`, so standalone builds
+# resolve `cargo metadata --locked --format-version 1` with no sibling ojas
+# checkout. For co-development and CI against a sibling ojas branch (`OJAS_REF`),
+# jobs overlay `[patch."https://github.com/bharathvbcr/ojas.git"]` from
+# `.cargo/config.local.toml.example` onto `../.cargo/config.toml`:
 #   $GITHUB_WORKSPACE/code/research/tessl   <- this repository
 #   $GITHUB_WORKSPACE/code/research/ojas
 # gusset is deliberately absent: tessl's own graph does not reach it (verified
@@ -128,6 +126,13 @@ jobs:
         with:
           path: code/research/tessl
           persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: clippy
+      - name: Standalone resolution (no sibling ojas checkout)
+        run: |
+          cargo metadata --locked --format-version 1 >/dev/null
+          ./scripts/check_siblings.sh --network
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: bharathvbcr/ojas
@@ -138,9 +143,6 @@ jobs:
         run: |
           mkdir -p ../.cargo
           sed 's|"\.\./ojas/|"ojas/|g' .cargo/config.local.toml.example > ../.cargo/config.toml
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
-        with:
-          components: clippy
       - name: Sibling checkouts resolve (ojas)
         run: ./scripts/check_siblings.sh --network
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3

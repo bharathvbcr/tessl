@@ -6,7 +6,7 @@
 mod common;
 
 use common::*;
-use ojas_core::{BackendCore, BackendModule, BceOpts, LossReduction};
+use ojas_core::{BackendCore, BackendModule, BceOpts, LossReduction, OjasError};
 
 fn assert_close(label: &str, got: &[f32], want: &[f32], tol: f32) {
     assert_eq!(got.len(), want.len(), "{label}: len mismatch");
@@ -185,13 +185,22 @@ fn log_sigmoid_extremes_and_deferred_faults_match_cpu() {
         "log_sigmoid_forward",
     );
 
-    // Out-of-range probability must report deferred NonFinite fault under bce_loss_forward.
+    // An out-of-range probability is recorded, then reported once at sync as
+    // OutOfRange under bce_loss_forward: the error kind the CPU reference
+    // returns for a prediction outside [0, 1].
     let bad_p = up(&m, &host(&[-0.1, 0.5], &[2]));
     let ok_t = up(&m, &host(&[0.0, 1.0], &[2]));
-    deferred(
-        &m,
-        "bce_loss_forward",
+    ok(
+        "bce_loss_forward records the out-of-range input",
         m.bce_loss_forward(&bad_p, &ok_t),
-        "bce_loss_forward",
     );
+    match m.sync() {
+        Err(OjasError::OutOfRange { op, .. }) => assert_eq!(op, "bce_loss_forward"),
+        other => panic!("bce_loss_forward: sync must report OutOfRange: {other:?}"),
+    }
+    assert!(m.sync().is_ok(), "bce_loss_forward: a fault is reported once");
+    assert!(matches!(
+        c.bce_loss_forward(&host(&[-0.1, 0.5], &[2]), &host(&[0.0, 1.0], &[2])),
+        Err(OjasError::OutOfRange { op: "bce_loss_forward", .. })
+    ));
 }

@@ -24,6 +24,7 @@ on:
       - "build.rs"
       - "Cargo.toml"
       - "Cargo.lock"
+      - "OJAS_PIN"
       - ".github/workflows/metal-compile.yml"
   pull_request:
     paths:
@@ -37,12 +38,13 @@ on:
       - "build.rs"
       - "Cargo.toml"
       - "Cargo.lock"
+      - "OJAS_PIN"
       - ".github/workflows/metal-compile.yml"
   workflow_dispatch:
     inputs:
       ojas_ref:
-        description: ojas ref
-        default: main
+        description: ojas ref (defaults to OJAS_PIN when empty)
+        default: ''
 
 permissions:
   contents: read
@@ -53,7 +55,6 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  OJAS_REF: ${{ inputs.ojas_ref || 'main' }}
 
 jobs:
   compile:
@@ -67,10 +68,25 @@ jobs:
         with:
           path: code/research/tessl
           persist-credentials: false
+      - name: Resolve ojas ref
+        id: ojas_pin
+        env:
+          INPUT_OJAS_REF: ${{ inputs.ojas_ref }}
+        run: |
+          if [ -n "$INPUT_OJAS_REF" ]; then
+            printf 'ref=%s\n' "$INPUT_OJAS_REF" >> "$GITHUB_OUTPUT"
+          else
+            pin=$(tr -d '[:space:]' < OJAS_PIN)
+            if ! LC_ALL=C grep -Eq '^[0-9a-f]{40}$' <<< "$pin"; then
+              echo "::error::OJAS_PIN must contain a single 40-character lowercase hex commit SHA" >&2
+              exit 1
+            fi
+            printf 'ref=%s\n' "$pin" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: bharathvbcr/ojas
-          ref: ${{ env.OJAS_REF }}
+          ref: ${{ steps.ojas_pin.outputs.ref }}
           path: code/research/ojas
           persist-credentials: false
       - name: Configure sibling ojas patch overrides

@@ -16,9 +16,8 @@ name: CI
 # formats local path dependencies too — is no longer used here. See the `fmt`
 # job.
 #
-# OJAS_REF picks the sibling commit, the way ojas's TESSL_REF picks tessl's. It
-# defaults to main, so a run only reproduces a local tree whose ojas changes
-# have been pushed.
+# OJAS_PIN pins the sibling ojas commit (overridable via workflow_dispatch
+# `ojas_ref`), ensuring CI resolves against the compatible decoupled ojas SHA.
 #
 # Every job that runs cargo therefore needs both checkouts and
 # `defaults.run.working-directory`. `kernel-emulator` is the exception and says
@@ -38,15 +37,14 @@ on:
   workflow_dispatch:
     inputs:
       ojas_ref:
-        description: ojas ref
-        default: main
+        description: ojas ref (defaults to OJAS_PIN when empty)
+        default: ''
 
 permissions:
   contents: read
 
 env:
   CARGO_TERM_COLOR: always
-  OJAS_REF: ${{ inputs.ojas_ref || 'main' }}
 
 # A push to main or nightly schedule always finishes; superseded PR runs cancel.
 concurrency:
@@ -54,6 +52,32 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  resolve-ojas-pin:
+    name: resolve OJAS_PIN
+    runs-on: ubuntu-latest
+    outputs:
+      ref: ${{ steps.pin.outputs.ref }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          sparse-checkout: OJAS_PIN
+          persist-credentials: false
+      - name: Resolve ojas ref
+        id: pin
+        env:
+          INPUT_OJAS_REF: ${{ inputs.ojas_ref }}
+        run: |
+          if [ -n "$INPUT_OJAS_REF" ]; then
+            printf 'ref=%s\n' "$INPUT_OJAS_REF" >> "$GITHUB_OUTPUT"
+          else
+            pin=$(tr -d '[:space:]' < OJAS_PIN)
+            if ! LC_ALL=C grep -Eq '^[0-9a-f]{40}$' <<< "$pin"; then
+              echo "::error::OJAS_PIN must contain a single 40-character lowercase hex commit SHA" >&2
+              exit 1
+            fi
+            printf 'ref=%s\n' "$pin" >> "$GITHUB_OUTPUT"
+          fi
+
   # ---------------------------------------------------------------------------
   # Formatting is the only check that does not need a Metal toolchain, because
   # rustfmt parses rather than builds. It runs on Linux so a broken macOS image
@@ -61,6 +85,7 @@ jobs:
   # ---------------------------------------------------------------------------
   fmt:
     name: fmt
+    needs: resolve-ojas-pin
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -73,7 +98,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: bharathvbcr/ojas
-          ref: ${{ env.OJAS_REF }}
+          ref: ${{ needs.resolve-ojas-pin.outputs.ref }}
           path: code/research/ojas
           persist-credentials: false
       - name: Configure sibling ojas patch overrides
@@ -119,6 +144,7 @@ jobs:
   # ---------------------------------------------------------------------------
   ojas-crates-linux:
     name: ojas crates (Linux stubs + test-support)
+    needs: resolve-ojas-pin
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -131,7 +157,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: bharathvbcr/ojas
-          ref: ${{ env.OJAS_REF }}
+          ref: ${{ needs.resolve-ojas-pin.outputs.ref }}
           path: code/research/ojas
           persist-credentials: false
       - name: Configure sibling ojas patch overrides
@@ -173,6 +199,7 @@ jobs:
   # ---------------------------------------------------------------------------
   ojas-crates-macos:
     name: ojas crates (macOS build + clippy + docs + MSRV)
+    needs: resolve-ojas-pin
     runs-on: macos-26
     defaults:
       run:
@@ -185,7 +212,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: bharathvbcr/ojas
-          ref: ${{ env.OJAS_REF }}
+          ref: ${{ needs.resolve-ojas-pin.outputs.ref }}
           path: code/research/ojas
           persist-credentials: false
       - name: Configure sibling ojas patch overrides
@@ -319,6 +346,7 @@ jobs:
   # ---------------------------------------------------------------------------
   check:
     name: build + clippy + docs
+    needs: resolve-ojas-pin
     runs-on: macos-26
     defaults:
       run:
@@ -337,7 +365,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: bharathvbcr/ojas
-          ref: ${{ env.OJAS_REF }}
+          ref: ${{ needs.resolve-ojas-pin.outputs.ref }}
           path: code/research/ojas
           persist-credentials: false
       - name: Configure sibling ojas patch overrides
@@ -486,6 +514,7 @@ jobs:
   # ---------------------------------------------------------------------------
   go:
     name: Go binding (unit tier)
+    needs: resolve-ojas-pin
     runs-on: macos-26
     defaults:
       run:
@@ -498,7 +527,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: bharathvbcr/ojas
-          ref: ${{ env.OJAS_REF }}
+          ref: ${{ needs.resolve-ojas-pin.outputs.ref }}
           path: code/research/ojas
           persist-credentials: false
       - name: Configure sibling ojas patch overrides
@@ -666,7 +695,7 @@ jobs:
 
   gpu:
     name: GPU suite on ephemeral bare-metal Apple Silicon
-    needs: provision-metal-gpu
+    needs: [provision-metal-gpu, resolve-ojas-pin]
     if: ${{ vars.EPHEMERAL_METAL_RUNNER_ENABLED == 'true' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'run-gpu'))) }}
     runs-on: ${{ needs.provision-metal-gpu.outputs.runner_label }}
     timeout-minutes: 90
@@ -683,7 +712,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: bharathvbcr/ojas
-          ref: ${{ env.OJAS_REF }}
+          ref: ${{ needs.resolve-ojas-pin.outputs.ref }}
           path: code/research/ojas
           persist-credentials: false
       - name: Configure sibling ojas patch overrides
@@ -817,6 +846,7 @@ jobs:
   # ---------------------------------------------------------------------------
   msrv:
     name: MSRV (the rust-version Cargo.toml declares)
+    needs: resolve-ojas-pin
     runs-on: macos-26
     defaults:
       run:
@@ -829,7 +859,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: bharathvbcr/ojas
-          ref: ${{ env.OJAS_REF }}
+          ref: ${{ needs.resolve-ojas-pin.outputs.ref }}
           path: code/research/ojas
           persist-credentials: false
       - name: Configure sibling ojas patch overrides
@@ -902,6 +932,7 @@ jobs:
   # ---------------------------------------------------------------------------
   bench:
     name: GEMM sweep on bare metal
+    needs: resolve-ojas-pin
     if: ${{ vars.HAS_METAL_RUNNER == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: [self-hosted, macOS, ARM64]
     defaults:
@@ -915,7 +946,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: bharathvbcr/ojas
-          ref: ${{ env.OJAS_REF }}
+          ref: ${{ needs.resolve-ojas-pin.outputs.ref }}
           path: code/research/ojas
           persist-credentials: false
       - name: Configure sibling ojas patch overrides
@@ -953,6 +984,7 @@ jobs:
 
   rustdoc:
     name: rustdoc (-D warnings)
+    needs: resolve-ojas-pin
     uses: bharathvbcr/ojas/.github/workflows/reusable-rustdoc.yml@ac98092eef507fbc5b90fa8fdb796a97a1ab579e # v1
     with:
       runs-on: '["macos-26"]'
@@ -962,7 +994,7 @@ jobs:
       doc-args-list: '--config .cargo/config.local.toml.example'
       install-metal-toolchain: true
       checkout-ojas: true
-      ojas-ref: ${{ inputs.ojas_ref || 'main' }}
+      ojas-ref: ${{ needs.resolve-ojas-pin.outputs.ref }}
 
   # Uses the pinned canonical deny baseline and merger from bharathvbcr/ojas,
   # activating .cargo/config.local.toml.example in the ephemeral runner so
@@ -971,6 +1003,7 @@ jobs:
   # gains a cargo-config input), this can delegate directly via `uses:`.
   deny:
     name: cargo-deny (licenses, advisories, bans, sources)
+    needs: resolve-ojas-pin
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -997,7 +1030,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: bharathvbcr/ojas
-          ref: ${{ inputs.ojas_ref || 'main' }}
+          ref: ${{ needs.resolve-ojas-pin.outputs.ref }}
           path: code/research/ojas
           persist-credentials: false
 

@@ -5,7 +5,11 @@ edition = "2021"
 license = "MIT OR Apache-2.0"
 rust-version = "1.100"
 repository = "https://github.com/bharathvbcr/tessl"
+homepage = "https://ojas.vbcr.dev"
+readme = "README.md"
 description = "Apple Silicon Metal 4 clustering adapter for ojas-cluster over tessl."
+keywords = ["metal", "clustering", "kmeans", "apple-silicon", "ojas"]
+categories = ["science", "hardware-support"]
 
 [features]
 default = ["metal"]
@@ -14,8 +18,8 @@ default = ["metal"]
 metal = ["dep:tessl"]
 
 [dependencies]
-ojas-core = "0.1.0"
-ojas-cluster = "0.1.0"
+ojas-core = { workspace = true }
+ojas-cluster = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 tessl = { version = "0.3.0", path = "..", optional = true } # x-release-please-version

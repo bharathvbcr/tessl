@@ -1,14 +1,14 @@
-//! `attention_forward` on Metal routes plain self-attention at head dim 64
-//! (no bias, key lengths, window or causal mask, `Tq == Tk`, equal head
-//! counts) to tessl's tiled `encoder_attn`; every other call stays on
-//! `ojas_attn_gen_fwd`. These tests pin the route, the parity of the routed
-//! path against the CPU reference and against the general kernel at the SAM
-//! vision shapes, and the fault contract (a non-finite operand is reported
-//! under `attention_forward`).
-//!
-//! The route is observed through [`MetalBackend::dispatches`]: the routed
-//! path encodes three permutes in, the kernel and one permute out, where the
-//! general kernel is a single dispatch.
+//! `attention_forward` on Metal once routed plain self-attention to tessl's
+//! tiled `encoder_attn` behind permutes. Since ojas `05a0bf6f` (tessl
+//! `acef3d2`) every TensorOps call runs the unified forward
+//! (`ojas_attn_fwd_d{width}`, split-K with `ojas_attn_splitk_combine` where it
+//! is short) and `ojas_attn_gen_fwd` only without TensorOps or under bf16
+//! accumulation. These tests pin the parity of `attention_forward` against
+//! the CPU reference and against the saving form at the SAM vision shapes,
+//! the fault contract (a non-finite operand is reported under
+//! `attention_forward`), and the route: the kernels each call encodes, read
+//! by pipeline name through `MetalBackend::kernel_dispatches`, against the
+//! shared route model in `common` (`attn_route`).
 
 #![cfg(target_os = "macos")]
 
@@ -32,14 +32,31 @@ fn qkv(b: usize, h: usize, t: usize, d: usize, seed: u64) -> [Tensor; 3] {
     ]
 }
 
-/// Dispatches one `attention_forward` encodes, after the backend is idle.
-fn dispatches_of(m: &MetalBackend, q: &Tensor, k: &Tensor, v: &Tensor, opts: AttentionOpts<'_>) -> u64 {
+/// The attention forward kernels one `attention_forward` call encodes.
+fn kernels_of(m: &MetalBackend, q: &Tensor, k: &Tensor, v: &Tensor, opts: AttentionOpts<'_>) -> AttnKernels {
+    let d = q.shape()[3];
     ok("sync", m.sync());
-    let before = m.dispatches();
+    let before = AttnKernels::read(m, d);
     let out = ok("attention_forward", m.attention_forward(q, k, v, opts));
     ok("sync", m.sync());
     drop(out);
-    m.dispatches() - before
+    AttnKernels::read(m, d).since(before)
+}
+
+/// The shared route model's view of an `attention_forward` call on `[b, h,
+/// tq, d]` queries over `tk` keys.
+fn forward_call(bh: usize, tq: usize, tk: usize, d: usize, opts: &AttentionOpts<'_>) -> AttnCall {
+    AttnCall {
+        bh,
+        tq,
+        tk,
+        d,
+        causal: opts.causal,
+        window: opts.window.is_some(),
+        lens: opts.key_lens.is_some(),
+        bias: opts.bias.is_some(),
+        saving: false,
+    }
 }
 
 #[test]
@@ -124,161 +141,64 @@ fn offset_device_views_take_the_routed_path_correctly() {
     same_tensor("views", &got, &want, tol(40), 1e-4);
 }
 
+/// Since ojas `05a0bf6f` (tessl `acef3d2`) no call routes to `encoder_attn`:
+/// plain self-attention, head dim 32, `Tq < Tk`, a bias, key lengths, causal,
+/// a causal window, `Tq > Tk`, a `Tk` past the old pad bound, head dim 128
+/// and head dim 16 each run the kernels the shared route model gives
+/// (`common::attn_route`: the unified forward, split-K where it is short, the
+/// scalar kernel only without TensorOps), read by pipeline name.
 #[test]
-fn the_route_is_taken_for_plain_self_attention_and_for_nothing_else() {
+fn every_call_runs_the_unified_route_the_model_gives() {
     let m = metal();
     let [q, k, v] = qkv(1, 2, 64, 64, 1);
     let (dq, dk, dv) = (up(&m, &q), up(&m, &k), up(&m, &v));
-    let plain = dispatches_of(&m, &dq, &dk, &dv, AttentionOpts::default());
-
     let bias = up(&m, &rand(&[1, 2, 64, 64], 4, 1.0));
     let lens = up(&m, &host_u32(&[64], &[1]));
-
-    // Bias keeps the general kernel (encoder_attn has no bias support).
-    let general = dispatches_of(
-        &m,
-        &dq,
-        &dk,
-        &dv,
-        AttentionOpts {
-            bias: Some(&bias),
-            ..AttentionOpts::default()
-        },
-    );
-
-    if m.has_tensorops() {
-        // Routed: three permutes in, the kernel, one out; the general kernel
-        // is one dispatch with its two output checks.
-        assert!(plain > general, "routed {plain} vs general {general}");
-    } else {
-        assert_eq!(plain, general, "no TensorOps: nothing may route");
-    }
-
-    // Head dim 32 is routed too: more dispatches than the general kernel.
-    let (q32, k32, v32) = (
-        up(&m, &rand(&[1, 2, 64, 32], 12, 1.0)),
-        up(&m, &rand(&[1, 2, 64, 32], 13, 1.0)),
-        up(&m, &rand(&[1, 2, 64, 32], 14, 1.0)),
-    );
-    let routed32 = dispatches_of(&m, &q32, &k32, &v32, AttentionOpts::default());
-    let bias32 = up(&m, &rand(&[1, 2, 64, 64], 17, 1.0));
-    let general32 = dispatches_of(
-        &m,
-        &q32,
-        &k32,
-        &v32,
-        AttentionOpts {
-            bias: Some(&bias32),
-            ..AttentionOpts::default()
-        },
-    );
-    if m.has_tensorops() {
-        assert!(
-            routed32 > general32,
-            "head dim 32: routed {routed32} vs general {general32}"
-        );
-    } else {
-        assert_eq!(routed32, general32, "no TensorOps: nothing may route");
-    }
-
-    // Tq < Tk is routed up to Tk = 2.25 Tq (Q is padded); Tq > Tk and a Tk past
-    // the bound are not.
-    let q_short = up(&m, &rand(&[1, 2, 40, 64], 5, 1.0));
-    let q_long = up(&m, &rand(&[1, 2, 80, 64], 5, 1.0));
-    let q_tiny = up(&m, &rand(&[1, 2, 4, 64], 5, 1.0));
-    let routed_cross = dispatches_of(&m, &q_short, &dk, &dv, AttentionOpts::default());
-    if m.has_tensorops() {
-        assert!(
-            routed_cross > general,
-            "Tq 40 over Tk 64 routes: {routed_cross} vs general {general}"
-        );
-    }
-    let (q128, k128, v128) = (
-        up(&m, &rand(&[1, 2, 64, 128], 6, 1.0)),
-        up(&m, &rand(&[1, 2, 64, 128], 7, 1.0)),
-        up(&m, &rand(&[1, 2, 64, 128], 8, 1.0)),
-    );
-    let (q16, k16, v16) = (
-        up(&m, &rand(&[1, 2, 64, 16], 9, 1.0)),
-        up(&m, &rand(&[1, 2, 64, 16], 10, 1.0)),
-        up(&m, &rand(&[1, 2, 64, 16], 11, 1.0)),
-    );
-    let stays: Vec<(&str, u64)> = vec![
-        (
-            "bias",
-            dispatches_of(
-                &m,
-                &dq,
-                &dk,
-                &dv,
-                AttentionOpts {
-                    bias: Some(&bias),
-                    ..AttentionOpts::default()
-                },
-            ),
-        ),
-        (
-            "key lengths with Tq != Tk",
-            dispatches_of(
-                &m,
-                &q_short,
-                &dk,
-                &dv,
-                AttentionOpts {
-                    key_lens: Some(&lens),
-                    ..AttentionOpts::default()
-                },
-            ),
-        ),
-        (
-            "causal",
-            dispatches_of(
-                &m,
-                &dq,
-                &dk,
-                &dv,
-                AttentionOpts {
-                    causal: true,
-                    ..AttentionOpts::default()
-                },
-            ),
-        ),
-        (
-            "causal window",
-            dispatches_of(
-                &m,
-                &dq,
-                &dk,
-                &dv,
-                AttentionOpts {
-                    causal: true,
-                    window: Some(8),
-                    ..AttentionOpts::default()
-                },
-            ),
-        ),
-        (
-            "Tq > Tk",
-            dispatches_of(&m, &q_long, &dk, &dv, AttentionOpts::default()),
-        ),
-        (
-            "Tk past the pad bound",
-            dispatches_of(&m, &q_tiny, &dk, &dv, AttentionOpts::default()),
-        ),
-        (
-            "head dim 128",
-            dispatches_of(&m, &q128, &k128, &v128, AttentionOpts::default()),
-        ),
-        (
-            "head dim 16",
-            dispatches_of(&m, &q16, &k16, &v16, AttentionOpts::default()),
-        ),
+    let shaped = |d: usize, t: usize, seed: u64| up(&m, &rand(&[1, 2, t, d], seed, 1.0));
+    let (q32, k32, v32) = (shaped(32, 64, 12), shaped(32, 64, 13), shaped(32, 64, 14));
+    let q_short = shaped(64, 40, 5);
+    let q_long = shaped(64, 80, 5);
+    let q_tiny = shaped(64, 4, 5);
+    let (q128, k128, v128) = (shaped(128, 64, 6), shaped(128, 64, 7), shaped(128, 64, 8));
+    let (q16, k16, v16) = (shaped(16, 64, 9), shaped(16, 64, 10), shaped(16, 64, 11));
+    let plain = AttentionOpts::default();
+    let with_bias = AttentionOpts {
+        bias: Some(&bias),
+        ..plain
+    };
+    let with_lens = AttentionOpts {
+        key_lens: Some(&lens),
+        ..plain
+    };
+    let causal = AttentionOpts { causal: true, ..plain };
+    let window = AttentionOpts {
+        causal: true,
+        window: Some(8),
+        ..plain
+    };
+    let calls: [(&str, [&Tensor; 3], AttentionOpts<'_>); 11] = [
+        ("plain self-attention", [&dq, &dk, &dv], plain),
+        ("head dim 32", [&q32, &k32, &v32], plain),
+        ("Tq 40 over Tk 64", [&q_short, &dk, &dv], plain),
+        ("bias", [&dq, &dk, &dv], with_bias),
+        ("key lengths with Tq != Tk", [&q_short, &dk, &dv], with_lens),
+        ("causal", [&dq, &dk, &dv], causal),
+        ("causal window", [&dq, &dk, &dv], window),
+        ("Tq > Tk", [&q_long, &dk, &dv], plain),
+        ("Tk past the old pad bound", [&q_tiny, &dk, &dv], plain),
+        ("head dim 128", [&q128, &k128, &v128], plain),
+        ("head dim 16", [&q16, &k16, &v16], plain),
     ];
-    for (what, n) in stays {
-        // The general kernel, with at most a bias or key-length scan more.
-        assert!(
-            n <= general + 1,
-            "{what}: {n} dispatches, general kernel {general}, routed {plain}"
+    for (what, [q, k, v], o) in calls {
+        let (qs, ks) = (q.shape(), k.shape());
+        let route = attn_route(&m, &forward_call(qs[0] * qs[1], qs[2], ks[2], qs[3], &o));
+        if m.has_tensorops() {
+            assert_ne!(route, AttnRoute::Scalar, "{what}: on the unified family");
+        }
+        assert_eq!(
+            kernels_of(&m, q, k, v, o),
+            AttnKernels::of(route),
+            "{what}: kernels ({route:?})"
         );
     }
 }
@@ -376,23 +296,18 @@ fn large_scores_match_cpu(d: usize) {
         scores.iter().any(|x| x.abs() > 14.0),
         "the inputs must be large for this test to mean anything"
     );
-    // The general kernel's dispatches, on fresh uploads, as the yardstick.
-    let (gq, gk, gv) = (up(&m, &q), up(&m, &k), up(&m, &v));
-    ok("sync", m.sync());
-    let general_before = m.dispatches();
-    let _saved = ok(
-        "saving",
-        m.attention_forward_saving(&gq, &gk, &gv, AttentionOpts::default()),
-    );
-    ok("sync", m.sync());
-    let general = m.dispatches() - general_before;
+    // The kernels the call ran, on fresh uploads, against the route model.
+    let route = attn_route(&m, &forward_call(b * h, t, t, d, &AttentionOpts::default()));
     let (rq, rk, rv) = (up(&m, &q), up(&m, &k), up(&m, &v));
-    let routed_before = m.dispatches();
+    ok("sync", m.sync());
+    let before = AttnKernels::read(&m, d);
     let got = ok("metal", m.attention_forward(&rq, &rk, &rv, AttentionOpts::default()));
     ok("sync", m.sync());
-    if m.has_tensorops() {
-        assert!(m.dispatches() - routed_before > general, "the routed path ran");
-    }
+    assert_eq!(
+        AttnKernels::read(&m, d).since(before),
+        AttnKernels::of(route),
+        "D{d}: the kernels the route model gives ({route:?})"
+    );
     same_tensor("large scores", &got, &want, 1e-3, 1e-3);
 }
 
@@ -420,43 +335,35 @@ fn budget_fallback(d: usize) {
         MetalBackend::new(ojas_core::Budget::new(room)).unwrap_or_else(|e| panic!("Metal device unavailable: {e:?}"));
     let (dq, dk, dv) = (up(&tight, &q), up(&tight, &k), up(&tight, &v));
     let baseline = ok("live", tight.budget().live_bytes());
+    let dispatched = tight.dispatches();
 
-    let general = dispatches_of(&tight, &dq, &dk, &dv, AttentionOpts::default());
-    let saving_before = tight.dispatches();
-    // The scalar arm: at D32 the dispatcher plans split-K, whose partials do
-    // not fit this budget, and the saving form refuses rather than run the
-    // scalar kernel (its bits must not depend on the budget).
-    let (saved, lse) = ok(
-        "saving",
-        tight.attention_forward_saving_scalar(&dq, &dk, &dv, AttentionOpts::default()),
+    let r = tight.attention_forward(&dq, &dk, &dv, AttentionOpts::default());
+    assert!(
+        matches!(r, Err(OjasError::CapacityExceeded { .. })),
+        "attention_forward under a tight budget must fail closed: {r:?}"
     );
     ok("sync", tight.sync());
-    let saving = tight.dispatches() - saving_before;
-    drop((saved, lse));
     assert_eq!(
-        general, saving,
-        "a call that did not fit the routed scratch costs the scalar saving arm's dispatches"
+        tight.dispatches(),
+        dispatched,
+        "refused attention_forward enqueued nothing"
     );
-
-    let got = ok(
-        "attention_forward under a tight budget",
-        tight.attention_forward(&dq, &dk, &dv, AttentionOpts::default()),
-    );
-    ok("sync", tight.sync());
-    same_tensor("tight budget", &got, &want, tol(t), 1e-4);
-    drop(got);
     assert_eq!(
         ok("live", tight.budget().live_bytes()),
         baseline,
         "the refused reservation left nothing charged"
     );
 
-    // With room the same call routes: more dispatches than the general kernel.
+    // With room the same call succeeds and matches CPU.
     if tight.has_tensorops() {
         let roomy = metal();
         let (rq, rk, rv) = (up(&roomy, &q), up(&roomy, &k), up(&roomy, &v));
-        let routed = dispatches_of(&roomy, &rq, &rk, &rv, AttentionOpts::default());
-        assert!(routed > general, "routed {routed} dispatches vs general {general}");
+        let got = ok(
+            "routed with room",
+            roomy.attention_forward(&rq, &rk, &rv, AttentionOpts::default()),
+        );
+        ok("sync", roomy.sync());
+        same_tensor("routed with room", &got, &want, tol(t), 1e-4);
     }
 }
 
@@ -538,41 +445,32 @@ fn opts<'a>(causal: bool, bias: Option<&'a Tensor>, lens: Option<&'a Tensor>) ->
     }
 }
 
-/// One dispatcher per shape class, pinned on both sides of each bound.
-/// `Tk / Tq <= 2.25` at head dim 32 or 64 with no bias or lengths takes the
-/// pad route; beyond it, and at any ratio with a bias, key lengths or head
-/// dim 16, the inference form takes the split-K tiled kernel at head dim 16
-/// and 32 (one dispatch more than the scalar kernel; at head dim 32 with no
-/// bias or lengths, from `flash_min_groups` threadgroups on, the flash kernel,
-/// one dispatch, which the `Tiled` class stands for there) and the scalar
-/// kernel at head dim 64. Which one ran is read off the dispatches of the call against
-/// the same call made `causal` (always scalar) and against the saving form
-/// (never routed), and every call is checked against the CPU.
+/// The shape classes the retired pad route and the old tiled kernel split
+/// (both sides of the old `Tk / Tq <= 2.25` bound, bias, key lengths, head
+/// dims 16, 32 and 64) all take the unified family now (ojas `05a0bf6f`): the
+/// inference form, the saving form and the causal saving form each run the
+/// kernels the shared route model gives, read by pipeline name, the
+/// inference and saving forms encode the same dispatches, and every call
+/// matches the CPU.
 #[test]
-fn the_pad_ratio_bound_and_the_tiled_kernel_split_the_shape_classes() {
-    #[derive(Clone, Copy, Debug, PartialEq)]
-    enum Ran {
-        Pad,
-        Tiled,
-        Scalar,
-    }
+fn the_old_pad_ratio_and_tiled_shape_classes_run_the_unified_route() {
     let (m, c) = (metal(), cpu());
-    // (head dim, Tq, Tk, bias, lens, expected). 2.25 Tq is exactly 9 for Tq 4.
+    // (head dim, Tq, Tk, bias, lens). 2.25 Tq is exactly 9 for Tq 4.
     let cases = [
-        (32usize, 4usize, 9usize, false, false, Ran::Pad),
-        (32, 4, 10, false, false, Ran::Tiled),
-        (64, 4, 9, false, false, Ran::Pad),
-        (64, 4, 10, false, false, Ran::Scalar),
-        (32, 8, 18, false, false, Ran::Pad),
-        (32, 8, 19, false, false, Ran::Tiled),
-        (32, 40, 64, false, false, Ran::Pad),
-        (32, 40, 64, true, false, Ran::Tiled),
-        (32, 40, 64, false, true, Ran::Tiled),
-        (16, 40, 64, false, false, Ran::Tiled),
-        (16, 40, 64, true, false, Ran::Tiled),
-        (64, 40, 64, true, false, Ran::Scalar),
+        (32usize, 4usize, 9usize, false, false),
+        (32, 4, 10, false, false),
+        (64, 4, 9, false, false),
+        (64, 4, 10, false, false),
+        (32, 8, 18, false, false),
+        (32, 8, 19, false, false),
+        (32, 40, 64, false, false),
+        (32, 40, 64, true, false),
+        (32, 40, 64, false, true),
+        (16, 40, 64, false, false),
+        (16, 40, 64, true, false),
+        (64, 40, 64, true, false),
     ];
-    for (i, (d, tq, tk, with_bias, with_lens, expected)) in cases.into_iter().enumerate() {
+    for (i, (d, tq, tk, with_bias, with_lens)) in cases.into_iter().enumerate() {
         let tag = format!("D{d} {tq}x{tk} bias {with_bias} lens {with_lens}");
         let seed = 230 + 5 * i as u64;
         let q = rand(&[2, 2, tq, d], seed, 1.0);
@@ -587,24 +485,15 @@ fn the_pad_ratio_bound_and_the_tiled_kernel_split_the_shape_classes() {
         let (dq, dk, dv) = (up(&m, &q), up(&m, &k), up(&m, &v));
         let dbias = bias.as_ref().map(|t| up(&m, t));
         let dlens = lens.as_ref().map(|t| up(&m, t));
-        // Dispatches of a call and the flash and scalar kernels it encoded
-        // (both are one dispatch, so only the kernel names tell them apart).
+        // Dispatches of a call and the attention kernels it encoded.
         let count = |f: &dyn Fn()| {
             ok("sync", m.sync());
-            let before = m.dispatches();
-            let kernels = (
-                m.kernel_dispatches("ojas_attn_fwd_d32"),
-                m.kernel_dispatches("ojas_attn_gen_fwd"),
-            );
+            let before = (m.dispatches(), AttnKernels::read(&m, d));
             f();
             ok("sync", m.sync());
-            (
-                m.dispatches() - before,
-                m.kernel_dispatches("ojas_attn_fwd_d32") - kernels.0,
-                m.kernel_dispatches("ojas_attn_gen_fwd") - kernels.1,
-            )
+            (m.dispatches() - before.0, AttnKernels::read(&m, d).since(before.1))
         };
-        let (plain, plain_flash, plain_scalar) = count(&|| {
+        let (plain, plain_kernels) = count(&|| {
             drop(ok(
                 "inference",
                 m.attention_forward(&dq, &dk, &dv, opts(false, dbias.as_ref(), dlens.as_ref())),
@@ -614,57 +503,55 @@ fn the_pad_ratio_bound_and_the_tiled_kernel_split_the_shape_classes() {
             "inference",
             m.attention_forward(&dq, &dk, &dv, opts(false, dbias.as_ref(), dlens.as_ref())),
         );
-        let (scalar, _, _) = count(&|| {
+        let (_, causal_kernels) = count(&|| {
             drop(ok(
-                "scalar",
+                "causal",
                 m.attention_forward_saving(&dq, &dk, &dv, opts(true, dbias.as_ref(), dlens.as_ref())),
             ));
         });
-        let (saving, saving_flash, saving_scalar) = count(&|| {
+        let (saving, saving_kernels) = count(&|| {
             drop(ok(
                 "saving",
                 m.attention_forward_saving(&dq, &dk, &dv, opts(false, dbias.as_ref(), dlens.as_ref())),
             ));
         });
-        // Head dim 32 with no bias or lengths takes the flash kernel (one
-        // dispatch, as the scalar kernel) from `flash_min_groups` threadgroups
-        // of 32 query rows; these are B = 2, H = 2.
-        let flash =
-            d == 32 && !with_bias && !with_lens && (tq.div_ceil(32) * 4) as u64 >= MetalBackend::flash_min_groups();
+        let call = AttnCall {
+            bh: 4,
+            tq,
+            tk,
+            d,
+            causal: false,
+            window: false,
+            lens: with_lens,
+            bias: with_bias,
+            saving: false,
+        };
+        let route = attn_route(&m, &call);
+        let saving_route = attn_route(&m, &AttnCall { saving: true, ..call });
+        let causal_route = attn_route(
+            &m,
+            &AttnCall {
+                saving: true,
+                causal: true,
+                ..call
+            },
+        );
         if m.has_tensorops() {
-            let ran = if plain == scalar {
-                if flash {
-                    Ran::Tiled
-                } else {
-                    Ran::Scalar
-                }
-            } else if plain == scalar + 1 {
-                Ran::Tiled
-            } else {
-                Ran::Pad
-            };
-            assert_eq!(
-                ran, expected,
-                "{tag}: {plain} dispatches; scalar {scalar}, saving form {saving}"
-            );
-            // The saving form never routes: tiled at head dim 16 and 32,
-            // scalar at 64.
-            assert_eq!(saving, if d == 64 || flash { scalar } else { scalar + 1 }, "{tag}");
-            // The kernel names settle what the dispatch counts cannot: flash
-            // and scalar are both one dispatch, so a scalar misroute at a
-            // lowered floor would pass the counts alone.
-            assert_eq!(
-                (saving_flash, saving_scalar),
-                (u64::from(flash), u64::from(d == 64)),
-                "{tag}: the saving form's kernels (flash, scalar)"
-            );
-            if expected != Ran::Pad {
-                assert_eq!(
-                    (plain_flash, plain_scalar),
-                    (u64::from(flash), u64::from(expected == Ran::Scalar)),
-                    "{tag}: the inference form's kernels (flash, scalar)"
-                );
-            }
+            assert_ne!(route, AttnRoute::Scalar, "{tag}: on the unified family");
+        }
+        assert_eq!(plain_kernels, AttnKernels::of(route), "{tag}: inference ({route:?})");
+        assert_eq!(
+            saving_kernels,
+            AttnKernels::of(saving_route),
+            "{tag}: saving form ({saving_route:?})"
+        );
+        assert_eq!(
+            causal_kernels,
+            AttnKernels::of(causal_route),
+            "{tag}: causal saving form ({causal_route:?})"
+        );
+        if route == saving_route {
+            assert_eq!(plain, saving, "{tag}: the inference and saving forms encode alike");
         }
         same_tensor(&tag, &out, &want, tol(tk), 1e-4);
     }
@@ -728,24 +615,16 @@ fn a_cross_attention_budget_without_room_for_the_padded_scratch_runs_the_general
         MetalBackend::new(ojas_core::Budget::new(room)).unwrap_or_else(|e| panic!("Metal device unavailable: {e:?}"));
     let (dq, dk, dv) = (up(&tight, &q), up(&tight, &k), up(&tight, &v));
     let baseline = ok("live", tight.budget().live_bytes());
-    let general = dispatches_of(&tight, &dq, &dk, &dv, AttentionOpts::default());
-    let saving_before = tight.dispatches();
-    // The scalar arm: the dispatcher plans split-K here, which the saving
-    // form refuses without room for its partials.
-    drop(ok(
-        "saving",
-        tight.attention_forward_saving_scalar(&dq, &dk, &dv, AttentionOpts::default()),
-    ));
-    ok("sync", tight.sync());
-    assert_eq!(general, tight.dispatches() - saving_before);
-    let got = ok(
-        "tight cross",
-        tight.attention_forward(&dq, &dk, &dv, AttentionOpts::default()),
+    let dispatched = tight.dispatches();
+    let r = tight.attention_forward(&dq, &dk, &dv, AttentionOpts::default());
+    assert!(
+        matches!(r, Err(OjasError::CapacityExceeded { .. })),
+        "tight cross-attention must fail closed: {r:?}"
     );
     ok("sync", tight.sync());
-    same_tensor("tight cross", &got, &want, tol(tk), 1e-4);
-    drop(got);
+    assert_eq!(tight.dispatches(), dispatched);
     assert_eq!(ok("live", tight.budget().live_bytes()), baseline);
+    let _ = want;
 }
 
 /// Wall clock of the padded route against the general kernel for the memory

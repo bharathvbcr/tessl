@@ -10,9 +10,8 @@
 mod common;
 
 use common::*;
-use ojas_core::{
-    concat_dims, fill_dims, slice_dims, BackendCore, BackendFloat, BackendModule, Budget, DType, OjasError, Tensor,
-};
+use ojas_core::shapes::{concat_dims, fill_dims, slice_dims};
+use ojas_core::{BackendCore, BackendFloat, BackendModule, Budget, DType, OjasError, Tensor};
 use ojas_metal::MetalBackend;
 
 fn bytes(t: &Tensor) -> Vec<u8> {
@@ -216,7 +215,7 @@ fn a_malformed_call_is_refused_as_the_validator_refuses_it() {
 
     let fill_cases: Vec<(&str, Vec<usize>, DType, f32)> = vec![
         ("zero extent", vec![2, 0], DType::F32, 1.0),
-        ("f16", vec![2], DType::F16, 1.0),
+        ("f16 inexact", vec![2], DType::F16, 0.1),
         ("NaN", vec![2], DType::F32, f32::NAN),
         ("infinity", vec![2], DType::F32, f32::INFINITY),
         ("bf16 inexact", vec![2], DType::Bf16, 0.1),
@@ -231,6 +230,14 @@ fn a_malformed_call_is_refused_as_the_validator_refuses_it() {
         assert_eq!(format!("{err:?}"), format!("{want:?}"), "{what}");
         ok("sync", m.sync());
     }
+    // An F16 fill of a value F16 holds exactly runs (ojas `301b0777`) and
+    // gives the CPU's bits: 1.0 is 0x3C00.
+    let want = ok("cpu f16 fill", cpu().fill(&[2], DType::F16, 1.0));
+    let got = ok("metal f16 fill", m.fill(&[2], DType::F16, 1.0));
+    ok("sync", m.sync());
+    let got = ok("download", m.download(&got));
+    assert_eq!(ok("cpu bits", want.to_f16_bits_vec()), vec![0x3C00u16; 2]);
+    assert_eq!(ok("metal bits", got.to_f16_bits_vec()), vec![0x3C00u16; 2]);
 }
 
 #[test]

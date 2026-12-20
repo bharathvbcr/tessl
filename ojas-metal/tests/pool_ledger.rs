@@ -23,7 +23,9 @@ fn bucket(n: usize, kind: BufferKind) -> u64 {
 /// `OjasError` has no `PartialEq`, so the numbers are compared, not the error.
 fn refusal(error: &str) -> Option<(u64, u64, u64)> {
     match OjasBudgetLedger::capacity_error(error) {
-        Some(OjasError::CapacityExceeded { requested, cap, live }) => Some((requested, cap, live)),
+        Some(OjasError::CapacityExceeded {
+            requested, cap, live, ..
+        }) => Some((requested, cap, live)),
         _ => None,
     }
 }

@@ -54,7 +54,12 @@ pub enum Fail {
     /// out through gusset's error path, not as a reply.
     Frame(String),
     /// tessl's refusal, with its status and message.
-    Tessl { status: i32, message: String },
+    Tessl {
+        /// Numeric status code returned by tessl's C ABI.
+        status: i32,
+        /// Human-readable error message from tessl.
+        message: String,
+    },
 }
 
 impl From<String> for Fail {

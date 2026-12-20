@@ -40,9 +40,13 @@ const THREADS: usize = 4 * 32;
 /// Shape of one training attention call.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AttnTrainDims {
+    /// Number of sequences in the batch.
     pub batch: u32,
+    /// Sequence length in tokens per batch element.
     pub seq: u32,
+    /// Number of query attention heads.
     pub q_heads: u32,
+    /// Number of key/value attention heads (grouped-query attention).
     pub kv_heads: u32,
     /// The score scale, `head_dim^-0.5` for Qwen3.5.
     pub scale: f32,
@@ -106,6 +110,7 @@ pub struct AttnTrainWorkspace {
 }
 
 impl AttnTrainWorkspace {
+    /// Allocate forward/backward attention training scratch buffers for `dims`.
     pub fn new(rt: &Arc<GpuRuntime>, dims: AttnTrainDims) -> Result<Self, String> {
         dims.validate("AttnTrainWorkspace")?;
         // Fresh buffers, written without waiting for the GPU.
@@ -117,6 +122,7 @@ impl AttnTrainWorkspace {
         })
     }
 
+    /// Attention dimensions this workspace was allocated for.
     pub fn dims(&self) -> AttnTrainDims {
         self.dims
     }
@@ -235,8 +241,11 @@ enum AttnBwdStage {
 /// The gradients of [`attn_train_backward`]'s outputs.
 #[derive(Clone, Copy, Debug)]
 pub struct AttnTrainGrads<'a> {
+    /// Output gradient buffer with respect to queries (`dQ`).
     pub dq: &'a GpuBuffer,
+    /// Output gradient buffer with respect to keys (`dK`).
     pub dk: &'a GpuBuffer,
+    /// Output gradient buffer with respect to values (`dV`).
     pub dv: &'a GpuBuffer,
 }
 

@@ -740,6 +740,60 @@ fn every_build_rs_flag_is_in_the_ir_script_or_exempt() {
     }
 }
 
+/// The `.metal` file names in `block` (quoted Rust literals or a shell list),
+/// sorted.
+fn quoted_metal_names(block: &str) -> Vec<String> {
+    let mut names: Vec<String> = block
+        .split(|c: char| c == '"' || c.is_whitespace())
+        .filter(|w| w.ends_with(".metal"))
+        .map(str::to_string)
+        .collect();
+    names.sort_unstable();
+    names
+}
+
+/// The script compiles exactly build.rs's fast-math sources with
+/// `-fmetal-math-mode=fast`: its `TESSL_FAST_MATH` list equals
+/// `FAST_MATH_ALLOWLIST`, checked in both directions, so the IR it checks is
+/// the IR the build ships.
+#[test]
+fn the_ir_scripts_fast_list_is_build_rs_fast_math_allowlist() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let build = std::fs::read_to_string(root.join("build.rs")).expect("build.rs is readable");
+    let script =
+        std::fs::read_to_string(root.join("scripts/check_kernel_ir.sh")).expect("check_kernel_ir.sh is readable");
+    let allow = &build[build
+        .find("const FAST_MATH_ALLOWLIST")
+        .expect("build.rs defines FAST_MATH_ALLOWLIST")..];
+    let allow = &allow[..allow.find("];").expect("FAST_MATH_ALLOWLIST ends")];
+    // Comments in the allowlist name benchmark files, not sources.
+    let allow: String = allow
+        .lines()
+        .map(|l| l.split("//").next().unwrap_or(""))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let build_fast = quoted_metal_names(&allow);
+    let list = &script[script
+        .find("TESSL_FAST_MATH=\"")
+        .expect("check_kernel_ir.sh defines TESSL_FAST_MATH")
+        + "TESSL_FAST_MATH=\"".len()..];
+    let list = &list[..list.find('"').expect("TESSL_FAST_MATH ends")];
+    let script_fast = quoted_metal_names(list);
+    assert!(build_fast.len() >= 10, "allowlist parse found only {build_fast:?}");
+    for name in &build_fast {
+        assert!(
+            script_fast.contains(name),
+            "build.rs compiles {name} with fast math; check_kernel_ir.sh's TESSL_FAST_MATH does not"
+        );
+    }
+    for name in &script_fast {
+        assert!(
+            build_fast.contains(name),
+            "check_kernel_ir.sh compiles {name} with fast math; build.rs's FAST_MATH_ALLOWLIST does not"
+        );
+    }
+}
+
 #[test]
 fn self_compare_matcher_negatives_and_every_operator() {
     let hit = |src: &str| self_compare_lines(&strip_comments(src));

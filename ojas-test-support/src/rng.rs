@@ -10,13 +10,18 @@ pub fn splitmix64_next(state: &mut u64) -> u64 {
 }
 
 /// Deterministic splitmix64 stream; the field is the seed and then the state.
-pub struct SplitMix64(pub u64);
+pub struct SplitMix64(
+    /// Current 64-bit internal generator state (initialized from the seed).
+    pub u64,
+);
 
 impl SplitMix64 {
+    /// Create a new SplitMix64 stream seeded with `seed`.
     pub fn new(seed: u64) -> Self {
         Self(seed)
     }
 
+    /// Advance the stream and return the next pseudo-random `u64`.
     pub fn next_u64(&mut self) -> u64 {
         splitmix64_next(&mut self.0)
     }
@@ -37,6 +42,7 @@ impl SplitMix64 {
         (0..n).map(|_| scale * self.unit()).collect()
     }
 
+    /// Return a uniformly distributed pseudo-random boolean.
     pub fn coin(&mut self) -> bool {
         self.next_u64() & 1 == 1
     }

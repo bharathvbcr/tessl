@@ -2,8 +2,8 @@
 //! exact-f32 GEMM and then adds the bias in place (`ojas_bias_rows`), where
 //! it used to run `linear_forward` and then `broadcast_add_forward`. That
 //! saves the output scan and a second output buffer, and it must not move a
-//! bit: SpikeTrack's memory attention runs its projections through this op,
-//! and its parity gates compare outputs byte for byte.
+//! bit: SpikeTrack's memory attention runs its projections
+//! through this op, and its parity gates compare outputs byte for byte.
 //!
 //! So every case holds the fused op to the two composed ops, bit for bit, on
 //! the same device and inputs: SpikeTrack's projection shapes
@@ -68,7 +68,7 @@ fn fused_f32_linear_bias_reads_an_unaligned_input_view() {
     let m = metal();
     let x = offset_view(&m, &rand(&[33, 24], 11, 1.0), 3, 12);
     let w = up(&m, &rand(&[40, 24], 13, 0.1));
-    let b = up(&m, &rand(&[40], 14, 1.0));
+    let b = offset_view(&m, &rand(&[40], 14, 1.0), 1, 4);
     let got = ok("fused", m.linear_bias_forward(&x, &w, &b));
     let want = ok(
         "bcast",

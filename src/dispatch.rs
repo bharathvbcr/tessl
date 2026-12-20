@@ -234,6 +234,7 @@ impl<'a> Binder<'a> {
         self.write_constants(bytes)
     }
 
+    /// Set the active Metal compute pipeline state on the underlying encoder.
     pub fn set_pipeline(&mut self, pipeline: &ProtocolObject<dyn MTLComputePipelineState>) {
         if self.error.is_some() {
             return;
@@ -311,6 +312,7 @@ impl<'a> Binder<'a> {
         }
     }
 
+    /// Validate `t` and bind its GPU address (including byte offset) at argument table slot `index`.
     pub fn bind_tensor(&mut self, t: &Tensor, index: usize) {
         if let Err(e) = t.validate() {
             self.fail(e);
@@ -325,6 +327,7 @@ impl<'a> Binder<'a> {
         self.bind_owned(&t.buffer, t.byte_offset, GpuRole::Write, index);
     }
 
+    /// Bind `b` at zero byte offset into argument table slot `index`.
     pub fn bind_gpu_buf(&mut self, b: &GpuBuffer, index: usize) {
         self.bind_gpu_buf_offset(b, 0, index);
     }
@@ -471,10 +474,12 @@ impl<'a> Binder<'a> {
         addr
     }
 
+    /// Copy a `u32` scalar into the constant arena and bind it at argument table slot `index`.
     pub fn bind_u32(&mut self, v: u32, index: usize) {
         self.bind_bytes(&v.to_ne_bytes(), index);
     }
 
+    /// Copy an `f32` scalar into the constant arena and bind it at argument table slot `index`.
     pub fn bind_f32(&mut self, v: f32, index: usize) {
         self.bind_bytes(&v.to_ne_bytes(), index);
     }
@@ -694,10 +699,12 @@ fn validate_icb_range(icb_len: usize, start: u64, count: u64) -> Result<(), Stri
 
 // --- Free helpers (call-site sugar) -----------------------------------------
 
+/// Shorthand for `bnd.bind_tensor(t, index)`.
 pub fn set_tensor(bnd: &mut Binder<'_>, t: &Tensor, index: usize) {
     bnd.bind_tensor(t, index);
 }
 
+/// Shorthand for `bnd.bind_gpu_buf(buf, index)`.
 pub fn set_gpu_buf(bnd: &mut Binder<'_>, buf: &GpuBuffer, index: usize) {
     bnd.bind_gpu_buf(buf, index);
 }
@@ -707,10 +714,12 @@ pub fn set_gpu_buf_offset(bnd: &mut Binder<'_>, buf: &GpuBuffer, byte_offset: us
     bnd.bind_gpu_buf_offset(buf, byte_offset, index);
 }
 
+/// Shorthand for `bnd.bind_u32(v, index)`.
 pub fn set_u32(bnd: &mut Binder<'_>, v: u32, index: usize) {
     bnd.bind_u32(v, index);
 }
 
+/// Shorthand for `bnd.bind_f32(v, index)`.
 pub fn set_f32(bnd: &mut Binder<'_>, v: f32, index: usize) {
     bnd.bind_f32(v, index);
 }

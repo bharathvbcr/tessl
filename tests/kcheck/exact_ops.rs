@@ -356,9 +356,7 @@ pub fn run(rt: &Arc<GpuRuntime>, ledger: &mut Ledger) {
             for t in 0..t_len {
                 let row = h * t_len + t;
                 let q_off = row * d_len;
-                let delta: f64 = (0..d_len)
-                    .map(|d| f64::from(gy[q_off + d]) * want_out[q_off + d])
-                    .sum();
+                let delta: f64 = (0..d_len).map(|d| f64::from(gy[q_off + d]) * want_out[q_off + d]).sum();
                 want_delta[row] = delta;
                 for j in 0..=t {
                     let k_off = j * d_len;
@@ -385,9 +383,24 @@ pub fn run(rt: &Arc<GpuRuntime>, ledger: &mut Ledger) {
             &want_delta,
             1e-5,
         );
-        close_peak("exact_causal_sdpa_bwd_dq_f32", &bgq.contents_f32()[..q_len], &want_gq, 1e-5);
-        close_peak("exact_causal_sdpa_bwd_dk_f32", &bgk.contents_f32()[..kv_len], &want_gk, 1e-5);
-        close_peak("exact_causal_sdpa_bwd_dv_f32", &bgv.contents_f32()[..kv_len], &want_gv, 1e-5);
+        close_peak(
+            "exact_causal_sdpa_bwd_dq_f32",
+            &bgq.contents_f32()[..q_len],
+            &want_gq,
+            1e-5,
+        );
+        close_peak(
+            "exact_causal_sdpa_bwd_dk_f32",
+            &bgk.contents_f32()[..kv_len],
+            &want_gk,
+            1e-5,
+        );
+        close_peak(
+            "exact_causal_sdpa_bwd_dv_f32",
+            &bgv.contents_f32()[..kv_len],
+            &want_gv,
+            1e-5,
+        );
     }
 
     // --- Cross-Entropy fwd_rows / fwd_mean / bwd ---

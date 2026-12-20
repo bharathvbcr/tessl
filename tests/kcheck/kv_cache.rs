@@ -278,9 +278,18 @@ fn log_sigmoid(rt: &Arc<GpuRuntime>, ledger: &mut Ledger) {
         let bad = [1.0f32, f32::NAN, -2.0, f32::INFINITY];
         let (got, bits, st) = fwd(rt, &bad);
         assert_eq!(st, [1, 0], "tessl_log_sigmoid_fwd: non-finite input status");
-        assert_eq!((bits[1], bits[3]), (QNAN_BITS, QNAN_BITS), "tessl_log_sigmoid_fwd: rejected elements");
+        assert_eq!(
+            (bits[1], bits[3]),
+            (QNAN_BITS, QNAN_BITS),
+            "tessl_log_sigmoid_fwd: rejected elements"
+        );
         let w = |v: f64| v.min(0.0) - (-v.abs()).exp().ln_1p();
-        assert_rel("tessl_log_sigmoid_fwd finite neighbours", &[got[0], got[2]], &[w(1.0), w(-2.0)], LOG_SIGMOID_REL);
+        assert_rel(
+            "tessl_log_sigmoid_fwd finite neighbours",
+            &[got[0], got[2]],
+            &[w(1.0), w(-2.0)],
+            LOG_SIGMOID_REL,
+        );
     });
 
     ledger.credit(rt, "tessl_log_sigmoid_bwd", &["tessl_log_sigmoid_bwd"], || {
@@ -289,7 +298,11 @@ fn log_sigmoid(rt: &Arc<GpuRuntime>, ledger: &mut Ledger) {
         assert_rel("tessl_log_sigmoid_bwd", &got, &want_bwd, LOG_SIGMOID_REL);
         let (_, bits, st) = bwd(rt, &[0.5, f32::NAN, 0.5], &[1.0, 1.0, f32::NEG_INFINITY]);
         assert_eq!(st, [1, 0], "tessl_log_sigmoid_bwd: non-finite operand status");
-        assert_eq!((bits[1], bits[2]), (QNAN_BITS, QNAN_BITS), "tessl_log_sigmoid_bwd: rejected elements");
+        assert_eq!(
+            (bits[1], bits[2]),
+            (QNAN_BITS, QNAN_BITS),
+            "tessl_log_sigmoid_bwd: rejected elements"
+        );
     });
 }
 
@@ -299,19 +312,26 @@ fn log_sigmoid(rt: &Arc<GpuRuntime>, ledger: &mut Ledger) {
 
 fn check_finite_fp8(rt: &Arc<GpuRuntime>, ledger: &mut Ledger) {
     // 41 finite codes, with NaN codes (0x7f, 0xff) planted at 3 and 37.
-    let mut bytes: Vec<u8> = (0..41u32).map(|i| ((i * 37 + 5) % 0x7e) as u8 | ((i & 1) << 7) as u8).collect();
+    let mut bytes: Vec<u8> = (0..41u32)
+        .map(|i| ((i * 37 + 5) % 0x7e) as u8 | ((i & 1) << 7) as u8)
+        .collect();
     bytes[3] = 0xff;
     bytes[37] = 0x7f;
     let x = bytes_buf(rt, &bytes);
     let run = |first: u32, n: u32, word: u32| -> [u32; 2] {
         let st = buf_u32(rt, &[0, 0]);
-        launch_1d(rt, "tessl_check_finite_fp8", (n as usize).div_ceil(CHECK_PER_THREAD), |b| {
-            b.bind_gpu_buf(&x, 0);
-            b.bind_gpu_buf(&st, 1);
-            b.bind_u32(n, 2);
-            b.bind_u32(word, 3);
-            b.bind_u32(first, 4);
-        });
+        launch_1d(
+            rt,
+            "tessl_check_finite_fp8",
+            (n as usize).div_ceil(CHECK_PER_THREAD),
+            |b| {
+                b.bind_gpu_buf(&x, 0);
+                b.bind_gpu_buf(&st, 1);
+                b.bind_u32(n, 2);
+                b.bind_u32(word, 3);
+                b.bind_u32(first, 4);
+            },
+        );
         sync(rt, "tessl_check_finite_fp8");
         status(&st)
     };
@@ -379,7 +399,12 @@ fn kv_write_typed(rt: &Arc<GpuRuntime>, ledger: &mut Ledger) {
                 let t = r / row;
                 let slot = (at_slot + t) % cap;
                 let dst = cache_first + b * cap_span + slot * row + (r - t * row);
-                want[dst * es..(dst + 1) * es].copy_from_slice(&convert(&src_img, src_dtype, src_first + i, cache_dtype));
+                want[dst * es..(dst + 1) * es].copy_from_slice(&convert(
+                    &src_img,
+                    src_dtype,
+                    src_first + i,
+                    cache_dtype,
+                ));
             }
             if let Some(k) = (0..cache_len).find(|&k| got[k] != want[k]) {
                 panic!(
@@ -518,7 +543,11 @@ fn ring_case(rt: &Arc<GpuRuntime>, c: &RingCase) {
     let (vv, vimg) = kv_values(cache_elems, 93, c.dtype, v_first);
     // `cached_attn_origin`: query 0's window start, the first key any split reads.
     let first_q = c.kv_len - tq;
-    let origin = if c.window > 0 { (first_q + 1).saturating_sub(c.window) } else { 0 };
+    let origin = if c.window > 0 {
+        (first_q + 1).saturating_sub(c.window)
+    } else {
+        0
+    };
     let span = c.kv_len - origin;
     let chunk = span.div_ceil(c.splits);
     let groups = tq * heads;
@@ -532,7 +561,11 @@ fn ring_case(rt: &Arc<GpuRuntime>, c: &RingCase) {
             for hh in 0..heads {
                 let kh = hh / (heads / kv_heads);
                 let pos = c.kv_len - tq + i;
-                let lo = if c.window > 0 { (pos + 1).saturating_sub(c.window) } else { 0 };
+                let lo = if c.window > 0 {
+                    (pos + 1).saturating_sub(c.window)
+                } else {
+                    0
+                };
                 let keys: Vec<(Vec<f64>, Vec<f64>)> = (lo..=pos)
                     .map(|j| {
                         let base = ((b * cap + j % cap) * kv_heads + kh) * d;
@@ -556,28 +589,35 @@ fn ring_case(rt: &Arc<GpuRuntime>, c: &RingCase) {
         } else {
             buf(rt, &vec![0.0; rows * d])
         };
-        launch_tg(rt, "tessl_cached_attn_typed", groups * c.splits, batch, CA_THREADS, |bd| {
-            bd.bind_gpu_buf(&bq, 0);
-            bd.bind_gpu_buf(&bk, 1);
-            bd.bind_gpu_buf(&bv, 2);
-            bd.bind_gpu_buf(&out, 3);
-            bd.bind_gpu_buf(&st, 4);
-            bd.bind_u32(tq as u32, 5);
-            bd.bind_u32(heads as u32, 6);
-            bd.bind_u32(kv_heads as u32, 7);
-            bd.bind_u32(d as u32, 8);
-            bd.bind_u32(cap as u32, 9);
-            bd.bind_u32(c.kv_len as u32, 10);
-            bd.bind_f32(scale, 11);
-            bd.bind_u32(c.splits as u32, 12);
-            bd.bind_u32(chunk as u32, 13);
-            bd.bind_gpu_buf(&part, 14);
-            bd.bind_u32(c.window as u32, 15);
-            bd.bind_u32(origin as u32, 16);
-            bd.bind_u32(c.dtype, 17);
-            bd.bind_u32(k_first as u32, 18);
-            bd.bind_u32(v_first as u32, 19);
-        });
+        launch_tg(
+            rt,
+            "tessl_cached_attn_typed",
+            groups * c.splits,
+            batch,
+            CA_THREADS,
+            |bd| {
+                bd.bind_gpu_buf(&bq, 0);
+                bd.bind_gpu_buf(&bk, 1);
+                bd.bind_gpu_buf(&bv, 2);
+                bd.bind_gpu_buf(&out, 3);
+                bd.bind_gpu_buf(&st, 4);
+                bd.bind_u32(tq as u32, 5);
+                bd.bind_u32(heads as u32, 6);
+                bd.bind_u32(kv_heads as u32, 7);
+                bd.bind_u32(d as u32, 8);
+                bd.bind_u32(cap as u32, 9);
+                bd.bind_u32(c.kv_len as u32, 10);
+                bd.bind_f32(scale, 11);
+                bd.bind_u32(c.splits as u32, 12);
+                bd.bind_u32(chunk as u32, 13);
+                bd.bind_gpu_buf(&part, 14);
+                bd.bind_u32(c.window as u32, 15);
+                bd.bind_u32(origin as u32, 16);
+                bd.bind_u32(c.dtype, 17);
+                bd.bind_u32(k_first as u32, 18);
+                bd.bind_u32(v_first as u32, 19);
+            },
+        );
         if c.splits > 1 {
             launch_tg(rt, "tessl_kv_attn_merge", groups, batch, d, |bd| {
                 bd.bind_gpu_buf(&part, 0);
@@ -625,46 +665,58 @@ fn paged_kv_write(rt: &Arc<GpuRuntime>, ledger: &mut Ledger) {
 
     let check = |mapping: &[u32]| -> [u32; 2] {
         let (sm, st) = (buf_u32(rt, mapping), buf_u32(rt, &[0, 0]));
-        launch_1d(rt, "tessl_paged_kv_check", mapping.len().div_ceil(CHECK_PER_THREAD), |b| {
-            b.bind_gpu_buf(&sm, 0);
-            b.bind_gpu_buf(&st, 1);
-            b.bind_u32(mapping.len() as u32, 2);
-            b.bind_u32(total_slots as u32, 3);
-        });
+        launch_1d(
+            rt,
+            "tessl_paged_kv_check",
+            mapping.len().div_ceil(CHECK_PER_THREAD),
+            |b| {
+                b.bind_gpu_buf(&sm, 0);
+                b.bind_gpu_buf(&st, 1);
+                b.bind_u32(mapping.len() as u32, 2);
+                b.bind_u32(total_slots as u32, 3);
+            },
+        );
         sync(rt, "tessl_paged_kv_check");
         status(&st)
     };
     ledger.credit(rt, "tessl_paged_kv_check", &["tessl_paged_kv_check"], || {
         assert_eq!(check(&good), [0, 0], "tessl_paged_kv_check: valid mapping flagged");
-        assert_eq!(check(&[7, 0, 12, 3, 4]), [1, 0], "tessl_paged_kv_check: slot 12 of 12 missed");
+        assert_eq!(
+            check(&[7, 0, 12, 3, 4]),
+            [1, 0],
+            "tessl_paged_kv_check: slot 12 of 12 missed"
+        );
         assert_eq!(check(&[u32::MAX]), [1, 0], "tessl_paged_kv_check: u32::MAX missed");
     });
 
-    let write = |mapping: &[u32], pool_dtype: u32, src_dtype: u32, pool_first: usize, src_first: usize, st0: [u32; 2]| {
-        let src_img = encode(&values, src_dtype, src_first);
-        let pool_len = (pool_first + total_slots * row) * elem_bytes(pool_dtype);
-        let (src, pool) = (bytes_buf(rt, &src_img), bytes_buf(rt, &vec![SENTINEL; pool_len]));
-        let (sm, st) = (buf_u32(rt, mapping), buf_u32(rt, &st0));
-        launch_1d(rt, "tessl_paged_kv_write", n, |b| {
-            b.bind_gpu_buf(&src, 0);
-            b.bind_gpu_buf(&sm, 1);
-            b.bind_gpu_buf(&pool, 2);
-            b.bind_gpu_buf(&st, 3);
-            b.bind_u32(n as u32, 4);
-            b.bind_u32(row as u32, 5);
-            b.bind_u32(total_slots as u32, 6);
-            b.bind_u32(pool_dtype, 7);
-            b.bind_u32(src_dtype, 8);
-            b.bind_u32(pool_first as u32, 9);
-            b.bind_u32(src_first as u32, 10);
-        });
-        sync(rt, "tessl_paged_kv_write");
-        (src_img, read_bytes(&pool, pool_len), pool_len)
-    };
+    let write =
+        |mapping: &[u32], pool_dtype: u32, src_dtype: u32, pool_first: usize, src_first: usize, st0: [u32; 2]| {
+            let src_img = encode(&values, src_dtype, src_first);
+            let pool_len = (pool_first + total_slots * row) * elem_bytes(pool_dtype);
+            let (src, pool) = (bytes_buf(rt, &src_img), bytes_buf(rt, &vec![SENTINEL; pool_len]));
+            let (sm, st) = (buf_u32(rt, mapping), buf_u32(rt, &st0));
+            launch_1d(rt, "tessl_paged_kv_write", n, |b| {
+                b.bind_gpu_buf(&src, 0);
+                b.bind_gpu_buf(&sm, 1);
+                b.bind_gpu_buf(&pool, 2);
+                b.bind_gpu_buf(&st, 3);
+                b.bind_u32(n as u32, 4);
+                b.bind_u32(row as u32, 5);
+                b.bind_u32(total_slots as u32, 6);
+                b.bind_u32(pool_dtype, 7);
+                b.bind_u32(src_dtype, 8);
+                b.bind_u32(pool_first as u32, 9);
+                b.bind_u32(src_first as u32, 10);
+            });
+            sync(rt, "tessl_paged_kv_write");
+            (src_img, read_bytes(&pool, pool_len), pool_len)
+        };
     ledger.credit(rt, "tessl_paged_kv_write", &["tessl_paged_kv_write"], || {
-        for (pool_dtype, src_dtype, pool_first, src_first) in
-            [(DT_FP8, DT_F32, 3usize, 2usize), (DT_BF16, DT_BF16, 1, 4), (DT_BF16, DT_F32, 0, 0)]
-        {
+        for (pool_dtype, src_dtype, pool_first, src_first) in [
+            (DT_FP8, DT_F32, 3usize, 2usize),
+            (DT_BF16, DT_BF16, 1, 4),
+            (DT_BF16, DT_F32, 0, 0),
+        ] {
             let what = format!("tessl_paged_kv_write pool {pool_dtype} src {src_dtype}");
             let (src_img, got, pool_len) = write(&good, pool_dtype, src_dtype, pool_first, src_first, [0, 0]);
             let es = elem_bytes(pool_dtype);
@@ -672,7 +724,12 @@ fn paged_kv_write(rt: &Arc<GpuRuntime>, ledger: &mut Ledger) {
             for i in 0..n {
                 let (t, col) = (i / row, i % row);
                 let dst = pool_first + good[t] as usize * row + col;
-                want[dst * es..(dst + 1) * es].copy_from_slice(&convert(&src_img, src_dtype, src_first + i, pool_dtype));
+                want[dst * es..(dst + 1) * es].copy_from_slice(&convert(
+                    &src_img,
+                    src_dtype,
+                    src_first + i,
+                    pool_dtype,
+                ));
             }
             if let Some(k) = (0..pool_len).find(|&k| got[k] != want[k]) {
                 panic!("{what}: byte {k} got {:#04x} want {:#04x}", got[k], want[k]);
@@ -694,7 +751,10 @@ fn paged_kv_write(rt: &Arc<GpuRuntime>, ledger: &mut Ledger) {
         assert_eq!(got, want, "tessl_paged_kv_write: out-of-range slot handling");
         // A set status word (the slot check's or the finite check's) blocks all writes.
         let (_, got, _) = write(&good, DT_FP8, DT_F32, 0, 0, [1, 0]);
-        assert!(got.iter().all(|&b| b == SENTINEL), "tessl_paged_kv_write: wrote with ST_IN set");
+        assert!(
+            got.iter().all(|&b| b == SENTINEL),
+            "tessl_paged_kv_write: wrote with ST_IN set"
+        );
     });
 }
 
@@ -756,7 +816,11 @@ fn paged_case(rt: &Arc<GpuRuntime>, c: &PagedCase) {
         let ctx = context_lens[s] as usize;
         for tok in q0..q1 {
             let q_pos = ctx - (q1 - q0) + (tok - q0);
-            let lo = if c.window > 0 { (q_pos + 1).saturating_sub(c.window) } else { 0 };
+            let lo = if c.window > 0 {
+                (q_pos + 1).saturating_sub(c.window)
+            } else {
+                0
+            };
             for hh in 0..heads {
                 let kh = hh / (heads / kv_heads);
                 let keys: Vec<(Vec<f64>, Vec<f64>)> = (lo..=q_pos)
@@ -776,7 +840,11 @@ fn paged_case(rt: &Arc<GpuRuntime>, c: &PagedCase) {
 
     let run = |offsets: &[u32]| -> (Vec<f32>, [u32; 2]) {
         let (bq, bk, bv) = (buf(rt, &q), bytes_buf(rt, &kimg), bytes_buf(rt, &vimg));
-        let (bt, cl, qo) = (buf_u32(rt, &block_tables), buf_u32(rt, &context_lens), buf_u32(rt, offsets));
+        let (bt, cl, qo) = (
+            buf_u32(rt, &block_tables),
+            buf_u32(rt, &context_lens),
+            buf_u32(rt, offsets),
+        );
         let out = buf(rt, &vec![0.0; groups * d]);
         let st = buf_u32(rt, &[0, 0]);
         let part = if c.splits > 1 {

@@ -500,7 +500,10 @@ fn adamw_matches_cpu_on_normal_values(numerics: &str, m: &ojas_metal::MetalBacke
         let want = [down(&cp), down(&cm), down(&cv)];
         for (name, t) in ["p", "m", "v"].iter().zip(&want) {
             if let Some(i) = t.iter().position(|x| x.is_subnormal()) {
-                panic!("{what}: cpu {name}[{i}] = {:e} is subnormal: the input domain drifted", t[i]);
+                panic!(
+                    "{what}: cpu {name}[{i}] = {:e} is subnormal: the input domain drifted",
+                    t[i]
+                );
             }
         }
         let (gp, gm, gv, refused) = production(m, [&p, &g, &m0, &v], config, step);

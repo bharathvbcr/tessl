@@ -1474,9 +1474,15 @@ fn test_register_is_idempotent_and_refuses_a_different_provider() {
         matches!(refused, Err(OjasError::OutOfRange { op: "emeans", .. })),
         "register over a different provider: {refused:?}"
     );
-    assert!(Arc::ptr_eq(&still, &other), "the refused register replaced the other provider");
+    assert!(
+        Arc::ptr_eq(&still, &other),
+        "the refused register replaced the other provider"
+    );
     let back = cluster_engine_provider(ClusterProviderKind::Metal).expect("ours again");
-    assert!(Arc::ptr_eq(&back, &ours), "register after unregister must reinstall the same Arc");
+    assert!(
+        Arc::ptr_eq(&back, &ours),
+        "register after unregister must reinstall the same Arc"
+    );
 }
 
 #[test]

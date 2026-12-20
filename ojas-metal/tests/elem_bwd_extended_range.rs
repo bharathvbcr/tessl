@@ -249,7 +249,10 @@ fn ftz_all(xs: Vec<f32>) -> Vec<f32> {
 fn deferred_fault_once<T: std::fmt::Debug>(m: &MetalBackend, what: &str, r: Result<T, OjasError>) {
     let r = r.unwrap_or_else(|e| panic!("{what}: Metal refused at the call ({e:?}), not as a deferred fault"));
     let first = m.sync();
-    assert!(first.is_err(), "{what}: Metal returned {r:?} with a clean sync; a fault was expected");
+    assert!(
+        first.is_err(),
+        "{what}: Metal returned {r:?} with a clean sync; a fault was expected"
+    );
     assert!(m.sync().is_ok(), "{what}: the fault is reported once");
 }
 
@@ -308,13 +311,19 @@ fn subnormal_operands_and_results_follow_the_declared_flush_to_zero() {
     // zeros (of either sign: the sign of a flushed zero is not pinned).
     let g = f32::from_bits(0x0040_0000);
     let raw = pair(c.div_backward(&scalar(1.0), &scalar(1.0), &scalar(g))).expect("raw CPU div_backward");
-    assert!(raw.iter().all(|v| v.is_subnormal()), "raw CPU gradients {raw:?} should be subnormal");
+    assert!(
+        raw.iter().all(|v| v.is_subnormal()),
+        "raw CPU gradients {raw:?} should be subnormal"
+    );
     let got = ok(
         "metal div_backward(1, 1, 2^-127)",
         pair(m.div_backward(&up(&m, &scalar(1.0)), &up(&m, &scalar(1.0)), &up(&m, &scalar(g)))),
     );
     ok("div_backward(1, 1, 2^-127) sync", m.sync());
-    assert!(got.iter().all(|&v| v == 0.0), "Metal gradients {got:?} should be flushed to zero");
+    assert!(
+        got.iter().all(|&v| v == 0.0),
+        "Metal gradients {got:?} should be flushed to zero"
+    );
 }
 
 #[derive(Clone, Copy, Debug)]

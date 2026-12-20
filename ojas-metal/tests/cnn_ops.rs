@@ -718,7 +718,13 @@ fn avg_pool_overflow_faults_and_batch_norm_survives_large_values_until_its_varia
     ok("sync", m.sync());
     same_tensor("bn 1.2e19 output", &got.output, &want.output, 1e-4, 1e-4);
     same_tensor("bn 1.2e19 saved mean", &got.saved_mean, &want.saved_mean, 1e-4, 1e-4);
-    same_tensor("bn 1.2e19 saved invstd", &got.saved_invstd, &want.saved_invstd, 1e-24, 1e-4);
+    same_tensor(
+        "bn 1.2e19 saved invstd",
+        &got.saved_invstd,
+        &want.saved_invstd,
+        1e-24,
+        1e-4,
+    );
     let (gr, wr) = (
         got.running.as_ref().expect("metal training"),
         want.running.as_ref().expect("cpu training"),

@@ -37,7 +37,11 @@ fn run_as(case: &str, basename: &str, kernel_body: &str) -> Option<(i32, String)
     let dir = Scratch::dir(&format!("tessl_ir_planted_{case}"));
     let src = format!("#include <metal_stdlib>\nusing namespace metal;\n{kernel_body}\n");
     std::fs::write(dir.join(format!("{basename}.metal")), src).unwrap();
-    let out = Command::new("bash").arg(script()).arg(&*dir).output().expect("bash runs");
+    let out = Command::new("bash")
+        .arg(script())
+        .arg(&*dir)
+        .output()
+        .expect("bash runs");
     let code = out.status.code().expect("script exited normally");
     let text = text_of(&out);
     if code == 77 {
@@ -199,7 +203,10 @@ fn a_compile_that_leaves_no_ir_fails_closed() {
 fn a_safe_named_source_with_fast_math_ir_is_rejected() {
     let (code, text, _) = run_with_fake_metal("safe_fast", "planted_safe", &[], FakeIr::Text(FAST_INF_IR));
     assert_eq!(code, 1, "{text}");
-    assert!(text.contains("FAIL tessl:planted_safe: inf/NaN constant in fast-math IR"), "{text}");
+    assert!(
+        text.contains("FAIL tessl:planted_safe: inf/NaN constant in fast-math IR"),
+        "{text}"
+    );
 }
 
 /// `ojas-metal/kernels` is checked by the same rules, with the flags read from
@@ -242,7 +249,11 @@ fn an_ojas_metal_source_with_fast_math_ir_is_rejected() {
 #[test]
 fn the_script_scans_every_ojas_metal_kernel_on_disk() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let out = Command::new("bash").arg(script()).arg("--list").output().expect("bash runs");
+    let out = Command::new("bash")
+        .arg(script())
+        .arg("--list")
+        .output()
+        .expect("bash runs");
     assert_eq!(out.status.code(), Some(0), "{}", text_of(&out));
     let listed = String::from_utf8_lossy(&out.stdout).into_owned();
     let mut scanned: Vec<String> = listed

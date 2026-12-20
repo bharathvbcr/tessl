@@ -76,7 +76,16 @@ fn normalize_on_gpu(inputs: &[(f32, i32)]) -> Vec<(u32, i32)> {
 fn gen_wide_normalize_flushes_subnormals_to_signed_zero_on_the_gpu() {
     let subnormals = [0x0000_0001u32, 0x0000_0002, 0x0040_0000, 0x007f_ffff];
     let exponents = [0i32, -2, 30, 200];
-    let normals = [1.0f32, 1.5, -3.0, f32::MIN_POSITIVE, -f32::MIN_POSITIVE, f32::MAX, 6.1e-5, -1.0e30];
+    let normals = [
+        1.0f32,
+        1.5,
+        -3.0,
+        f32::MIN_POSITIVE,
+        -f32::MIN_POSITIVE,
+        f32::MAX,
+        6.1e-5,
+        -1.0e30,
+    ];
     let mut inputs = Vec::new();
     for &bits in &subnormals {
         for sign in [0u32, 0x8000_0000] {

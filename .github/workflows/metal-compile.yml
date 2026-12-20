@@ -42,7 +42,7 @@ on:
     inputs:
       ojas_ref:
         description: ojas ref
-        default: main
+        default: 909cbf3fea0ddf123e463f52ac891cd95c40d558
 
 permissions:
   contents: read
@@ -53,7 +53,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  OJAS_REF: ${{ inputs.ojas_ref || 'main' }}
+  OJAS_REF: ${{ inputs.ojas_ref || '909cbf3fea0ddf123e463f52ac891cd95c40d558' }}
 
 jobs:
   compile:

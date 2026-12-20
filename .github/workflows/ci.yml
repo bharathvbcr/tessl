@@ -16,9 +16,11 @@ name: CI
 # formats local path dependencies too — is no longer used here. See the `fmt`
 # job.
 #
-# OJAS_REF picks the sibling commit, the way ojas's TESSL_REF picks tessl's. It
-# defaults to main, so a run only reproduces a local tree whose ojas changes
-# have been pushed.
+# OJAS_REF picks the sibling commit, the way ojas's TESSL_REF picks tessl's.
+# Standalone tessl is frozen/archived after consolidation into ojas/extensions/tessl;
+# ojas@main now declares its own `tessl` package with `links = "tessl"`, which
+# collides with this workspace. Default to the last pre-consolidation ojas commit
+# compatible with standalone tessl (909cbf3fea0ddf123e463f52ac891cd95c40d558).
 #
 # Every job that runs cargo therefore needs both checkouts and
 # `defaults.run.working-directory`. `kernel-emulator` is the exception and says
@@ -39,14 +41,14 @@ on:
     inputs:
       ojas_ref:
         description: ojas ref
-        default: main
+        default: 909cbf3fea0ddf123e463f52ac891cd95c40d558
 
 permissions:
   contents: read
 
 env:
   CARGO_TERM_COLOR: always
-  OJAS_REF: ${{ inputs.ojas_ref || 'main' }}
+  OJAS_REF: ${{ inputs.ojas_ref || '909cbf3fea0ddf123e463f52ac891cd95c40d558' }}
 
 # A push to main or nightly schedule always finishes; superseded PR runs cancel.
 concurrency:
@@ -950,7 +952,7 @@ jobs:
       doc-args-list: '--config .cargo/config.local.toml.example'
       install-metal-toolchain: true
       checkout-ojas: true
-      ojas-ref: ${{ inputs.ojas_ref || 'main' }}
+      ojas-ref: ${{ inputs.ojas_ref || '909cbf3fea0ddf123e463f52ac891cd95c40d558' }}
 
   # Uses the pinned canonical deny baseline and merger from bharathvbcr/ojas,
   # activating .cargo/config.local.toml.example in the ephemeral runner so
@@ -985,7 +987,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: bharathvbcr/ojas
-          ref: ${{ inputs.ojas_ref || 'main' }}
+          ref: ${{ inputs.ojas_ref || '909cbf3fea0ddf123e463f52ac891cd95c40d558' }}
           path: code/research/ojas
           persist-credentials: false
 

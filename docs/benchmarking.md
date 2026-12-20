@@ -22,6 +22,8 @@ you changed in the kernel.**
 | `bench_embedgemma2` | EmbeddingGemma 2 `encode` latency and device/process peak memory on the real checkpoint, uniform and ragged batches, JSON out; `--attn-kernel=rows|tiled` times the encoder attention kernel alone at the checkpoint's layer shapes (no weights read), as `METRIC` lines. |
 | `bench_embedgemma2_mm` | EmbeddingGemma 2 multimodal facade `encode` (texts, images and clips in one call) on the real checkpoint: three workloads, JSON out (`bench_paired --format workloads`), a HASH line per workload and the host waits of one call. |
 | `bench_paired` | The one paired-round driver. Alternates any lanes round by round and reports per-round ratios with their spread: `bench_embedgemma2`'s JSON (`--format workloads`), `METRIC name value` lines (`--format metrics`: frozen before/after binaries, `bench_qwen35_train --step` configurations), or JSON rows compared across processes (`--format rows:KEY,VARIANT,VALUE`: tessl against PyTorch MPS / MLX). `--evidence` adds the drift gate, provenance and atomic publication for a quotable artifact. See "Paired rounds" below. |
+| `scripts/bench_gemm_paired.sh` | Gated cross-runtime GEMM pipeline: runs A/A noise-floor controls first, then precision-matched `bf16`/`f32` (`gemm_precision_matched.json`), then separated `tf32-relaxed` (`gemm_tf32_relaxed.json`), and emits a provenance-stamped peak-GFLOP/s summary (`gemm_peaks_summary.json`) only when inline `f64` parity and the hard `1.25×` spread gate pass. |
+| `scripts/bench_panel_walk_paired.sh` | Gated paired panel-walk A/B wrapper over `bench_gemm_tnnt_tune` (built with `TESSL_GEMM_TUNE=1`) comparing `tile_walk` against explicit unswizzled baselines on `4096^3` and `4096x50304x768` shapes with repeated interleaved rounds, noise-floor refusal, bit-exact (`err == 0`) parity verification, and provenance-stamped JSON output (`panel_walk_paired.json`). |
 | `bench_capi` | Retired with ABI 14. Was: What the C ABI's waits cost, through `tessl::capi` itself (one process is one lane, for `bench_paired --format metrics`): `METRIC capi_idle_sync_us`, `capi_forward_us_{label}` and `capi_train_step_ms_{label}` on the tiny training fixture, or `--model=SAFETENSORS --tokens=N` on a checkpoint. `--async` switches the runtime with `tessl_runtime_set_async_encode` (what `tessl_torch` does); without it every kernel is its own waited commit. `bench/capi_torch_overhead.py [--async]` prints the torch half (`torch_mps_sync_idle_us`, `tessl_sync_idle_us`, `ce_call_us`). Results: `bench/results/capi_*`. |
 | `bench_qwen35_train` | Retired with ABI 14. Was: Qwen3.5-2B training ops, and with the checkpoint one whole `train_step` (`--step`, `--async`, `--storage=bf16` for the bf16 tower), a clipped optimizer step (`--clip`), one op alone as a `METRIC` (`--op=attn_train_forward`), or a row-by-row batch (`--batch`), each with its host waits and device peak. |
 
@@ -87,7 +89,9 @@ itself** ranging **0.92×–1.46×**, and `bench_gemm_tnnt_tune` timed productio
 for all its iterations before any variant in exactly the same way, although
 this page called it interleaved. The panel-walk gates in
 `kernels/matmul_tensorops.metal` quote **historical** ratios from that
-pre-2026-10-10 blocked rig and are not current HEAD evidence.
+pre-2026-10-10 blocked rig and are not current HEAD evidence; re-measuring
+`tile_walk` against unswizzled baselines on HEAD requires a quiet run of
+`scripts/bench_panel_walk_paired.sh`.
 
 Any single-run conclusion from those rigs is inside their own noise. Both now
 interleave round by round, every arm once per round with the order reversed
@@ -341,11 +345,13 @@ per-GEMM.
 cargo run --release --bin bench_gemm_sweep
 BENCH_SHAPES="2048x2048x2048,4096x4096x1024" cargo run --release --bin bench_gemm_sweep
 
-# Paired cross-runtime (needs torch and/or mlx importable; recipe under "Paired rounds")
-target/release/bench_paired --format rows:shape,backend,gflops --compare tensorops-f32:mps-f32 \
-  --keys 1024x1024x1024 --rounds 6 --clean-env \
-  'tessl:BENCH_SHAPES=1024x1024x1024,BENCH_ITERS=30,BENCH_WARMUP=10=target/release/bench_gemm_sweep' \
-  'py:BENCH_SHAPES=1024x1024x1024=python3 bench/gemm_sweep_mlx.py --lanes torch --dtypes f32 --iters 30 --warmup 10'
+# Paired cross-runtime GEMM sweep + provenance-stamped peak summary (quiet Apple Silicon host)
+cargo build --release --bin bench_paired --bin bench_gemm_sweep
+scripts/bench_gemm_paired.sh --out-dir bench/results/gemm_paired_head
+
+# Paired panel-walk A/B (tile_walk vs explicit unswizzled baselines on 4096^3 and 4096x50304x768)
+TESSL_GEMM_TUNE=1 cargo build --release --bin bench_gemm_tnnt_tune
+scripts/bench_panel_walk_paired.sh --out-dir bench/results/panel_walk_head
 
 # Tile-geometry and TN/NT A/B lanes. These live behind TESSL_GEMM_TUNE because
 # the 152 measurement kernels are excluded from the default metallib; the
@@ -374,8 +380,8 @@ cargo run --release --bin probe_gemm_parity
 > scaling shape — **not** as a current HEAD performance claim (for example, the
 > committed single-run JSON `bench/results/gemm_sweep_m5pro_f32_bf16.json`
 > recorded 6,605.843 GFLOP/s for `square_2048` f32 rather than 6,431 GFLOP/s).
-> For quotable HEAD GEMM peaks and cross-runtime ratios, run a quiet paired sweep
-> on Apple Silicon.
+> For quotable HEAD GEMM peaks and cross-runtime ratios, run
+> `scripts/bench_gemm_paired.sh` on a quiet Apple Silicon host.
 
 | shape | f32 exact | tf32-relaxed | bf16 | simdgroup f32 |
 | --- | ---: | ---: | ---: | ---: |
@@ -388,17 +394,18 @@ cargo run --release --bin probe_gemm_parity
 | mlp_down (8192×768×3072) | 6,403 | 15,301 | 25,288 | 2,334 |
 | tall_k1024 (4096×4096×1024) | 6,180 | 16,096 | 25,126 | 2,732 |
 
-GFLOP/s. Three things in that table are worth reading rather than skimming.
+Historical GFLOP/s (2026-08-31 single-run snapshot). Three architectural patterns
+in that historical snapshot are worth reading rather than skimming:
 
-**bf16 TensorOps is 11.8× the portable simdgroup fallback at 4096³** (26,642 vs
-2,254) and 4.2× exact f32. That ratio is the entire argument for the
-cooperative-destination path.
+**bf16 TensorOps was ~11.8× the portable simdgroup fallback at 4096³** in that
+snapshot (26,642 vs 2,254) and ~4.2× exact f32. That architectural gap is the
+motivation for the cooperative-destination path.
 
-**At 512³ the simdgroup fallback beats TensorOps f32** — 912 against 796. Not a
+**At 512³ the simdgroup fallback beat TensorOps f32** — 912 against 796. Not a
 regression: at that size the whole GEMM is inside the dispatch floor described
 above, so the comparison measures submit-and-wait latency, not the kernels.
 
-**f32 exact flattens at ~6,400 GFLOP/s from 2048³ onward** while bf16 keeps
+**f32 exact flattened around ~6,400 GFLOP/s from 2048³ onward** while bf16 kept
 climbing to 4096³. Exact f32 uses the 32×32 single-simdgroup kernel with no
 register accumulator, so it is bandwidth-bound where the cooperative kernels are
 not.

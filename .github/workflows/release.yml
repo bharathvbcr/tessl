@@ -141,7 +141,46 @@ jobs:
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run == true }}
         run: cargo publish --locked --dry-run
 
+      - name: Enforce 10 MiB .crate size gate
+        run: |
+          set -euo pipefail
+          CRATE_PATH="target/package/tessl-${VERSION}.crate"
+          if [[ ! -f "$CRATE_PATH" ]]; then
+            echo "error: expected packaged crate at $CRATE_PATH" >&2
+            exit 1
+          fi
+          MAX_BYTES=$((10 * 1024 * 1024))
+          SIZE_BYTES="$(wc -c < "$CRATE_PATH" | tr -d ' ')"
+          echo "Packaged ${CRATE_PATH}: ${SIZE_BYTES} bytes (limit ${MAX_BYTES} bytes)"
+          if (( SIZE_BYTES > MAX_BYTES )); then
+            echo "error: ${CRATE_PATH} is ${SIZE_BYTES} bytes, exceeding crates.io 10 MiB (${MAX_BYTES} bytes) limit" >&2
+            exit 1
+          fi
+
+      - name: Check crates.io for version collision
+        if: ${{ !endsWith(steps.version.outputs.version, '-dev') }}
+        run: |
+          set -euo pipefail
+          URL="https://crates.io/api/v1/crates/tessl/${VERSION}"
+          HTTP_CODE="$(curl -sS -o /dev/null -w '%{http_code}' -A 'tessl-release/1.0' "$URL")"
+          case "$HTTP_CODE" in
+            404)
+              echo "crates.io collision check passed: tessl@${VERSION} is not yet published"
+              ;;
+            200)
+              echo "error: tessl@${VERSION} already exists on crates.io; bump version before releasing" >&2
+              exit 1
+              ;;
+            *)
+              echo "error: unexpected HTTP ${HTTP_CODE} querying ${URL}" >&2
+              exit 1
+              ;;
+          esac
+
       - name: Stage packaged crate, checksum, and release notes
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          DRY_RUN: ${{ inputs.dry_run }}
         run: |
           set -euo pipefail
           STAGE_DIR="$RUNNER_TEMP/release-artifacts"
@@ -158,7 +197,11 @@ jobs:
           )
           # The section extractor is src/bin/release_check.rs (std only, so a bare rustc builds it).
           rustc --edition 2021 -O -o "$RUNNER_TEMP/release_check" src/bin/release_check.rs
-          "$RUNNER_TEMP/release_check" changelog-section CHANGELOG.md "$VERSION" > "${STAGE_DIR}/release-notes.md"
+          if [[ "$EVENT_NAME" == "workflow_dispatch" && "$DRY_RUN" == "true" ]]; then
+            "$RUNNER_TEMP/release_check" changelog-section --dry-run CHANGELOG.md "$VERSION" > "${STAGE_DIR}/release-notes-dry-run.md"
+          else
+            "$RUNNER_TEMP/release_check" changelog-section CHANGELOG.md "$VERSION" > "${STAGE_DIR}/release-notes.md"
+          fi
 
       - name: Upload verified release artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -317,7 +360,7 @@ jobs:
             exit 0
           fi
           VERSION="$VERSION" NEXT_DEV="$NEXT_DEV" python3 - <<'PY'
-          import os, pathlib, re
+          import os, pathlib
           ver = os.environ["VERSION"]
           nxt = os.environ["NEXT_DEV"]
           for manifest in [
@@ -329,18 +372,8 @@ jobs:
               p = pathlib.Path(manifest)
               if p.exists():
                   p.write_text(p.read_text().replace(f'version = "{ver}"', f'version = "{nxt}"', 1))
-          for lock_path in ["Cargo.lock", "go/engine/Cargo.lock"]:
-              lock = pathlib.Path(lock_path)
-              if lock.exists():
-                  text = lock.read_text()
-                  text = re.sub(
-                      r'(name = "tessl"\nversion = ")' + re.escape(ver) + r'"',
-                      r'\g<1>' + nxt + '"',
-                      text,
-                      count=1,
-                  )
-                  lock.write_text(text)
           PY
+          ./scripts/sync_release_lockfiles.sh "$NEXT_DEV"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add Cargo.toml Cargo.lock go/engine/Cargo.lock ojas-metal/Cargo.toml ojas-cluster-metal/Cargo.toml ojas-qwen35-metal/Cargo.toml

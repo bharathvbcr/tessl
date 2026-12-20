@@ -25,22 +25,35 @@ pub const K_CF_NUMBER_SINT64_TYPE: CfIndex = 4;
 
 #[link(name = "CoreFoundation", kind = "framework")]
 extern "C" {
+    /// Releases one reference to `cf` (non-null), freeing it at zero.
     pub fn CFRelease(cf: CfTypeRef);
+    /// Non-zero when `a` and `b` are equal by their type's equality.
     pub fn CFEqual(a: CfTypeRef, b: CfTypeRef) -> Boolean;
+    /// The `CFTypeID` of `cf`, to compare with a type's `...GetTypeID()`.
     pub fn CFGetTypeID(cf: CfTypeRef) -> usize;
+    /// The `CFTypeID` of `CFNumber`.
     pub fn CFNumberGetTypeID() -> usize;
+    /// The `CFTypeID` of `CFString`.
     pub fn CFStringGetTypeID() -> usize;
+    /// A new immutable `CFData` holding a copy of `length` bytes (+1; null on failure).
     pub fn CFDataCreate(allocator: CfTypeRef, bytes: *const u8, length: CfIndex) -> CfTypeRef;
+    /// The byte length of `data`.
     pub fn CFDataGetLength(data: CfTypeRef) -> CfIndex;
+    /// A pointer to `data`'s bytes, valid while `data` is alive and unmodified.
     pub fn CFDataGetBytePtr(data: CfTypeRef) -> *const u8;
+    /// A new `CFURL` for the file-system path in `buffer[..buf_len]` (+1; null on failure).
     pub fn CFURLCreateFromFileSystemRepresentation(
         allocator: CfTypeRef,
         buffer: *const u8,
         buf_len: CfIndex,
         is_directory: Boolean,
     ) -> CfTypeRef;
+    /// The value `dict` maps `key` to, not retained (the Get rule); null when absent.
     pub fn CFDictionaryGetValue(dict: CfTypeRef, key: *const c_void) -> *const c_void;
+    /// Writes `number` converted to `the_type` through `value_ptr`; non-zero when the conversion is exact.
     pub fn CFNumberGetValue(number: CfTypeRef, the_type: CfIndex, value_ptr: *mut c_void) -> Boolean;
+    /// Copies `string` into `buffer` as a NUL-terminated C string in `encoding`;
+    /// non-zero on success, zero when it does not fit or cannot be converted.
     pub fn CFStringGetCString(string: CfTypeRef, buffer: *mut u8, buffer_size: CfIndex, encoding: u32) -> Boolean;
 }
 

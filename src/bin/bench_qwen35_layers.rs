@@ -136,12 +136,12 @@
 //! qwen35_fused_swiglu_gemm_m5pro.txt` hold those comparisons).
 
 mod common;
-#[path = "common/json.rs"]
-mod json;
 #[path = "common/prefill_ids.rs"]
 mod prefill_ids;
 #[path = "common/qwen35_stage_profile.rs"]
 mod qwen35_stage_profile;
+
+use common::json;
 
 use std::sync::Arc;
 use std::time::Instant;

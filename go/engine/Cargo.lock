@@ -100,10 +100,12 @@ dependencies = [
 [[package]]
 name = "ojas-core"
 version = "0.1.0"
+source = "git+https://github.com/bharathvbcr/ojas.git?rev=c37f43f636cc87b70b00e5f6361ac0bb799196f4#c37f43f636cc87b70b00e5f6361ac0bb799196f4"
 
 [[package]]
 name = "ojas-io"
 version = "0.1.0"
+source = "git+https://github.com/bharathvbcr/ojas.git?rev=c37f43f636cc87b70b00e5f6361ac0bb799196f4#c37f43f636cc87b70b00e5f6361ac0bb799196f4"
 dependencies = [
  "ojas-core",
  "ojas-simd",
@@ -112,6 +114,7 @@ dependencies = [
 [[package]]
 name = "ojas-simd"
 version = "0.1.0"
+source = "git+https://github.com/bharathvbcr/ojas.git?rev=c37f43f636cc87b70b00e5f6361ac0bb799196f4#c37f43f636cc87b70b00e5f6361ac0bb799196f4"
 
 [[package]]
 name = "static_assertions"
@@ -140,43 +143,3 @@ dependencies = [
  "gusset",
  "tessl",
 ]
-
-[[patch.unused]]
-name = "ojas-autograd"
-version = "0.1.0"
-
-[[patch.unused]]
-name = "ojas-cluster"
-version = "0.1.0"
-
-[[patch.unused]]
-name = "ojas-cpu"
-version = "0.1.0"
-
-[[patch.unused]]
-name = "ojas-data"
-version = "0.1.0"
-
-[[patch.unused]]
-name = "ojas-device"
-version = "0.1.0"
-
-[[patch.unused]]
-name = "ojas-kernels"
-version = "0.1.0"
-
-[[patch.unused]]
-name = "ojas-model"
-version = "0.1.0"
-
-[[patch.unused]]
-name = "ojas-oracle"
-version = "0.1.0"
-
-[[patch.unused]]
-name = "ojas-qwen35"
-version = "0.1.0"
-
-[[patch.unused]]
-name = "ojas-train"
-version = "0.1.0"

@@ -1,9 +1,11 @@
-//! The TensorOps flash kernel on cross-attention: `ojas_attn_fwd_d32` run with
-//! `cross` (`Tq != Tk`, every key visible, no window; the generalisation of the
-//! causal forward `attn_fwd_tiled_body`), taken by `attention_forward_saving`
-//! and `attention_forward` for head dim 32 with no bias and no key lengths once
-//! a call launches `FLASH_MIN_GROUPS` threadgroups of 32 query rows; a shorter
-//! Q stays on split-K, whose threadgroups cut the keys instead.
+//! The TensorOps flash kernel on cross-attention: the unified forward
+//! `ojas_attn_fwd_d32` in one pass (`Tq != Tk`, every key visible, no window),
+//! taken by `attention_forward_saving` and `attention_forward` once a call
+//! launches `FLASH_MIN_GROUPS` threadgroups of 32 query rows; a shorter Q over
+//! more than one key tile runs split-K, whose threadgroups cut the keys
+//! instead. Since ojas `05a0bf6f` bias, key lengths, causal calls and every
+//! head dim to the limit take the same family; the route is the shared model
+//! in `common` (`attn_route`).
 //!
 //! Every output is held to the CPU reference and to both device references the
 //! dispatcher used to pick between (`attention_forward_saving_splitk` and
@@ -30,18 +32,22 @@ use common::*;
 use ojas_core::{AttentionOpts, BackendCore, BackendModule, Budget, OjasError, Tensor};
 use ojas_metal::MetalBackend;
 
-const FLASH: &str = "ojas_attn_fwd_d32";
+const FLASH: [&str; 2] = ["ojas_attn_fwd_d32", "ojas_attn_fwd_d16"];
+
+/// Dispatches of either specialised flash kernel so far.
+fn flash_dispatches(m: &MetalBackend) -> u64 {
+    FLASH.iter().map(|n| m.kernel_dispatches(n)).sum()
+}
+
 const SCALAR: &str = "ojas_attn_gen_fwd";
-/// Split-K's pipelines, one per head dim it covers.
-const PART: [&str; 2] = ["ojas_xattn_part_d32", "ojas_xattn_part_d16"];
-const COMBINE: [&str; 2] = ["ojas_xattn_combine_d32", "ojas_xattn_combine_d16"];
+/// Generic split-K combine pipeline used by unified TensorOps split-K.
+const COMBINE: &str = "ojas_attn_splitk_combine";
 
 /// The attention kernels one call encoded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Ran {
     flash: u64,
     scalar: u64,
-    part: u64,
     combine: u64,
 }
 
@@ -49,29 +55,25 @@ impl Ran {
     const FLASH: Ran = Ran {
         flash: 1,
         scalar: 0,
-        part: 0,
         combine: 0,
     };
     const SCALAR: Ran = Ran {
         flash: 0,
         scalar: 1,
-        part: 0,
         combine: 0,
     };
     const SPLITK: Ran = Ran {
-        flash: 0,
+        flash: 1,
         scalar: 0,
-        part: 1,
         combine: 1,
     };
 }
 
 fn snapshot(m: &MetalBackend) -> Ran {
     Ran {
-        flash: m.kernel_dispatches(FLASH),
+        flash: FLASH.iter().map(|n| m.kernel_dispatches(n)).sum(),
         scalar: m.kernel_dispatches(SCALAR),
-        part: PART.iter().map(|n| m.kernel_dispatches(n)).sum(),
-        combine: COMBINE.iter().map(|n| m.kernel_dispatches(n)).sum(),
+        combine: m.kernel_dispatches(COMBINE),
     }
 }
 
@@ -80,7 +82,6 @@ fn since(m: &MetalBackend, before: Ran) -> Ran {
     Ran {
         flash: now.flash - before.flash,
         scalar: now.scalar - before.scalar,
-        part: now.part - before.part,
         combine: now.combine - before.combine,
     }
 }
@@ -178,11 +179,35 @@ fn dispatches(m: &MetalBackend, host: &Operands, which: Which) -> u64 {
     m.dispatches() - before
 }
 
-/// What the dispatcher runs for `c`: the flash kernel on a TensorOps device
-/// when the call launches at least `flash_min_groups` threadgroups, else
-/// split-K.
-fn dispatcher_flash(m: &MetalBackend, c: &Case) -> bool {
-    m.has_tensorops() && c.groups() >= MetalBackend::flash_min_groups()
+/// The shared route model's view of `c` with `opts()` (`common::attn_route`,
+/// written from the dispatcher's constants; ojas `05a0bf6f`).
+fn call_of(c: &Case) -> AttnCall {
+    AttnCall {
+        bh: c.b * c.h,
+        tq: c.tq,
+        tk: c.tk,
+        d: D,
+        causal: false,
+        window: false,
+        lens: false,
+        bias: false,
+        saving: true,
+    }
+}
+
+/// What the dispatcher runs for `c`: the route model's route.
+fn dispatcher_route(m: &MetalBackend, c: &Case) -> AttnRoute {
+    attn_route(m, &call_of(c))
+}
+
+/// The kernels a route runs, as this file counts them.
+fn ran_of(route: AttnRoute) -> Ran {
+    match route {
+        AttnRoute::Flash => Ran::FLASH,
+        AttnRoute::SplitK => Ran::SPLITK,
+        AttnRoute::Scalar => Ran::SCALAR,
+        AttnRoute::Bf16Cross => panic!("bf16 accumulation is off in this file"),
+    }
 }
 
 fn expected(flash: bool) -> Ran {
@@ -203,18 +228,14 @@ fn check(m: &MetalBackend, c: &Case, host: &Operands, count: bool) {
     let tag = format!("{c:?}");
     let tensorops = m.has_tensorops();
     let planned = ok(&tag, m.attention_saving_kernel(&dev.q, &dev.k, &dev.v, opts()));
-    let flash_dispatched = dispatcher_flash(m, c);
-    assert_eq!(
-        planned,
-        if flash_dispatched { "flash" } else { "splitk" },
-        "{tag}: planned kernel"
-    );
+    let route = dispatcher_route(m, c);
+    assert_eq!(planned, route.planned(), "{tag}: planned kernel");
     let (want, want_lse) = ok(&tag, cpu.attention_forward_saving(&host.q, &host.k, &host.v, opts()));
     let ((auto, auto_lse), ran_auto) = call(m, &dev, Which::Auto);
     let ((got, got_lse), ran_flash) = call(m, &dev, Which::Flash);
     let ((sk, sk_lse), ran_sk) = call(m, &dev, Which::SplitK);
     let ((sc, sc_lse), ran_sc) = call(m, &dev, Which::Scalar);
-    assert_eq!(ran_auto, expected(flash_dispatched), "{tag}: the dispatcher's kernel");
+    assert_eq!(ran_auto, ran_of(route), "{tag}: the dispatcher's kernel ({route:?})");
     assert_eq!(
         ran_flash,
         expected(tensorops),
@@ -409,7 +430,7 @@ fn a_budget_that_holds_only_the_outputs_still_runs_the_flash_kernel() {
     // planes; split-K's own launch is 2 groups of 128 rows). Split-K's
     // partials do not fit this budget, so it is refused where the flash
     // kernel does not take the call.
-    if dispatcher_flash(&tight, &c) {
+    if dispatcher_route(&tight, &c) == AttnRoute::Flash {
         let ((got, got_lse), ran_auto) = call(&tight, &dev, Which::Auto);
         assert_eq!(ran_auto, Ran::FLASH, "the dispatcher's flash route");
         same_tensor("auto output", &got, &want, tol(c.tk), 1e-4);
@@ -508,13 +529,13 @@ fn the_dispatcher_routes_on_the_threadgroup_floor() {
     // (flash only for a floor of 8 or less).
     let c = Case::new(1, 8, 8, 1, 5184);
     let dev = Operands::host(&c, 970).up(&m);
-    let one_row = dispatcher_flash(&m, &c);
+    let one_row = dispatcher_route(&m, &c);
     assert_eq!(
         ok("one row", m.attention_saving_kernel(&dev.q, &dev.k, &dev.v, opts())),
-        if one_row { "flash" } else { "splitk" }
+        one_row.planned()
     );
     let (_, ran) = call(&m, &dev, Which::Auto);
-    assert_eq!(ran, expected(one_row), "one query row: observed");
+    assert_eq!(ran, ran_of(one_row), "one query row: observed");
 }
 
 /// A NaN or infinity anywhere in an operand, including the ragged last key
@@ -557,16 +578,15 @@ fn a_non_finite_operand_faults_under_the_name_that_was_called() {
     let _kept = deferred(&m, "attention_forward", r, "attention_forward");
 }
 
-/// A call the flash route does not cover stays on its kernel: a bias, key
-/// lengths and head dim 16 are split-K, causal and an unrouted head dim (such
-/// as 48) the scalar one, whatever its threadgroup count (the planner and the
-/// kernels encoded agree). The shapes are sized from the floor, so the covered
-/// call is at it.
+/// The calls the old flash route did not cover take the unified family now
+/// (ojas `05a0bf6f`): a bias, key lengths, causal, head dim 16 and an off-bucket
+/// head dim (48, which pads onto the 64 entry) are each planned and run as the
+/// shared route model says (single pass at this floor-sized shape, split-K
+/// where it is short), never the scalar kernel on a TensorOps device. The
+/// shapes are sized from the floor, so the plain call is at it.
 #[test]
-fn the_calls_the_route_does_not_cover_are_planned_and_run_elsewhere() {
+fn bias_lens_causal_and_other_head_dims_run_as_the_route_model_says() {
     let m = metal();
-    // 8 planes of enough 32-row query blocks to reach the floor: flash if the
-    // call were covered.
     let rows = 32 * (MetalBackend::flash_min_groups() as usize).div_ceil(8);
     let big = Case::new(1, 8, 8, rows, 64);
     assert!(big.groups() >= MetalBackend::flash_min_groups());
@@ -574,54 +594,62 @@ fn the_calls_the_route_does_not_cover_are_planned_and_run_elsewhere() {
     let dev = host_ops.up(&m);
     let bias = up(&m, &rand(&[1, 8, rows, 64], 971, 1.0));
     let lens = up(&m, &host_u32(&[50], &[1]));
-    let kernel =
-        |ops: &Operands, o: AttentionOpts<'_>| ok("kernel", m.attention_saving_kernel(&ops.q, &ops.k, &ops.v, o));
-    let observed = |ops: &Operands, o: AttentionOpts<'_>| {
+    let check_one = |what: &str, ops: &Operands, o: AttentionOpts<'_>, call: AttnCall| {
+        let route = attn_route(&m, &call);
+        if m.has_tensorops() {
+            assert_ne!(route, AttnRoute::Scalar, "{what}: on the unified family");
+        }
+        let planned = ok(what, m.attention_saving_kernel(&ops.q, &ops.k, &ops.v, o));
+        assert_eq!(planned, route.planned(), "{what}: planned");
         ok("sync", m.sync());
-        let before = snapshot(&m);
-        let out = ok("call", m.attention_forward_saving(&ops.q, &ops.k, &ops.v, o));
+        let before = AttnKernels::read(&m, call.d);
+        let out = ok(what, m.attention_forward_saving(&ops.q, &ops.k, &ops.v, o));
         ok("sync", m.sync());
         drop(out);
-        since(&m, before)
+        assert_eq!(
+            AttnKernels::read(&m, call.d).since(before),
+            AttnKernels::of(route),
+            "{what}: observed ({route:?})"
+        );
     };
-    assert_eq!(kernel(&dev, opts()), if m.has_tensorops() { "flash" } else { "splitk" });
-    assert_eq!(
-        observed(&dev, opts()),
-        expected(m.has_tensorops()),
-        "the covered call at the floor"
+    let plain = call_of(&big);
+    check_one("the plain call at the floor", &dev, opts(), plain);
+    check_one(
+        "bias",
+        &dev,
+        AttentionOpts {
+            bias: Some(&bias),
+            ..opts()
+        },
+        AttnCall { bias: true, ..plain },
     );
-    let with_bias = AttentionOpts {
-        bias: Some(&bias),
-        ..opts()
-    };
-    assert_eq!(
-        kernel(&dev, with_bias),
-        if m.has_tensorops() { "flash" } else { "splitk" }
+    check_one(
+        "key lengths",
+        &dev,
+        AttentionOpts {
+            key_lens: Some(&lens),
+            ..opts()
+        },
+        AttnCall { lens: true, ..plain },
     );
-    assert_eq!(observed(&dev, with_bias), expected(m.has_tensorops()));
-    let with_lens = AttentionOpts {
-        key_lens: Some(&lens),
-        ..opts()
-    };
-    assert_eq!(kernel(&dev, with_lens), "splitk");
-    assert_eq!(observed(&dev, with_lens), Ran::SPLITK);
-    let causal = AttentionOpts { causal: true, ..opts() };
-    assert_eq!(kernel(&dev, causal), "scalar");
-    assert_eq!(observed(&dev, causal), Ran::SCALAR);
+    check_one(
+        "causal",
+        &dev,
+        AttentionOpts { causal: true, ..opts() },
+        AttnCall { causal: true, ..plain },
+    );
     let d16 = Operands {
         q: up(&m, &rand(&[1, 8, rows, 16], 972, 1.0)),
         k: up(&m, &rand(&[1, 8, 64, 16], 973, 1.0)),
         v: up(&m, &rand(&[1, 8, 64, 16], 974, 1.0)),
     };
-    assert_eq!(kernel(&d16, opts()), "splitk");
-    assert_eq!(observed(&d16, opts()), Ran::SPLITK, "head dim 16: observed");
+    check_one("head dim 16", &d16, opts(), AttnCall { d: 16, ..plain });
     let d48 = Operands {
         q: up(&m, &rand(&[1, 8, rows, 48], 975, 1.0)),
         k: up(&m, &rand(&[1, 8, 90, 48], 976, 1.0)),
         v: up(&m, &rand(&[1, 8, 90, 48], 977, 1.0)),
     };
-    assert_eq!(kernel(&d48, opts()), "scalar");
-    assert_eq!(observed(&d48, opts()), Ran::SCALAR, "head dim 48: observed");
+    check_one("head dim 48", &d48, opts(), AttnCall { d: 48, tk: 90, ..plain });
 }
 
 #[test]
@@ -658,7 +686,7 @@ fn flash_cross_attention_with_additive_bias_matches_cpu() {
         );
         let (dq, dk, dv, dbias) = (up(&m, &q), up(&m, &k), up(&m, &v), up(&m, &bias));
         ok("sync", m.sync());
-        let before_flash = m.kernel_dispatches(FLASH);
+        let before_flash = flash_dispatches(&m);
         let before_scalar = m.kernel_dispatches(SCALAR);
         let got = ok(
             "metal",
@@ -675,7 +703,7 @@ fn flash_cross_attention_with_additive_bias_matches_cpu() {
         ok("sync", m.sync());
         if m.has_tensorops() && (tq.div_ceil(32) * h * b) >= 56 {
             assert!(
-                m.kernel_dispatches(FLASH) > before_flash,
+                flash_dispatches(&m) > before_flash,
                 "expected flash kernel to run for [{b},{h},{tq}x{tk},{d}] with bias"
             );
             assert_eq!(
@@ -722,7 +750,7 @@ fn flash_cross_attention_adversarial_additive_bias_stress() {
         ),
     );
     let (dq, dk, dv, dbias_masked) = (up(&m, &q), up(&m, &k), up(&m, &v), up(&m, &bias_masked));
-    let before_flash = m.kernel_dispatches(FLASH);
+    let before_flash = flash_dispatches(&m);
     let got_masked = ok(
         "metal masked",
         m.attention_forward(
@@ -736,7 +764,7 @@ fn flash_cross_attention_adversarial_additive_bias_stress() {
         ),
     );
     assert!(
-        m.kernel_dispatches(FLASH) > before_flash,
+        flash_dispatches(&m) > before_flash,
         "flash kernel must run for extreme negative bias"
     );
     same_tensor(

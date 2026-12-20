@@ -245,13 +245,25 @@ done
 # --locked because the promise is about the committed lockfiles, not about
 # whatever a fresh resolve happens to pick today.
 # ---------------------------------------------------------------------------
-echo "==> cargo resolves each gating lockfile (--locked ${OFFLINE:-online})"
+echo "==> cargo resolves each gating lockfile (${OFFLINE:-online})"
+LOCKED=--locked
+for cfg in "$ROOT/.cargo/config.toml" "$ROOT/../.cargo/config.toml"; do
+  if [ -f "$cfg" ] && grep -q 'patch\."https://github\.com/bharathvbcr/ojas\.git"' "$cfg"; then
+    LOCKED=
+    echo "  note      detected sibling ojas patch in $cfg; resolving without --locked"
+    break
+  fi
+done
+LOCAL_CONFIG_ARGS=()
+if [ -f "$ROOT/.cargo/config.local.toml" ]; then
+  LOCAL_CONFIG_ARGS=(--config "$ROOT/.cargo/config.local.toml")
+fi
 for lock in $RESOLVE_LOCKS; do
   [ -f "$lock" ] || fail "$lock is in this script's resolve set but not on disk. Either it was
        removed — in which case update RESOLVE_LOCKS and say why — or this
        checkout is incomplete."
   manifest="$(dirname "$lock")/Cargo.toml"
-  if ! err="$(cargo metadata --locked $OFFLINE --format-version 1 --manifest-path "$manifest" 2>&1 >/dev/null)"; then
+  if ! err="$(cargo metadata $LOCKED $OFFLINE ${LOCAL_CONFIG_ARGS[@]+"${LOCAL_CONFIG_ARGS[@]}"} --format-version 1 --manifest-path "$manifest" 2>&1 >/dev/null)"; then
     echo "$err" >&2
     # A cold registry cache fails --offline for a reason that has nothing to do
     # with this repository's layout, and must not be reported as if it had.
@@ -261,6 +273,13 @@ for lock in $RESOLVE_LOCKS; do
        problem: steps 1-3 passed. Re-run as
            $0 --network
        which is what CI does, every runner starting with a cold cache."
+    fi
+    if [ ! -f "$ROOT/.cargo/config.local.toml" ] && printf '%s' "$err" | grep -q 'no matching package named `ojas-'; then
+      fail "cargo cannot resolve unpublished ojas-* crates without local [patch.crates-io]
+       overrides. Run
+           ./scripts/bootstrap_workspace.sh
+       to generate .cargo/config.local.toml from .cargo/config.local.toml.example
+       and re-run this check."
     fi
     fail "cargo cannot resolve $manifest against $lock. The layout checks above
        passed, so this is a manifest or lockfile problem, not a missing

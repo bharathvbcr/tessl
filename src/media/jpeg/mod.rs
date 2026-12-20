@@ -114,10 +114,15 @@ pub(crate) fn invalid<T>(msg: impl Into<String>) -> R<T> {
 /// (`default_decompress_parms`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum JpegColorSpace {
+    /// Single-channel luminance (`Y`).
     Grayscale,
+    /// 3-channel ITU-R BT.601 luma/chroma (`YCbCr`).
     YCbCr,
+    /// 3-channel direct RGB components.
     Rgb,
+    /// 4-channel subtractive CMYK components.
     Cmyk,
+    /// 4-channel Adobe YCCK components.
     Ycck,
     /// Two components, or more than four.
     Unknown,
@@ -143,7 +148,9 @@ pub enum JpegCoding {
 pub struct JpegInfo {
     /// Components stored in the file (1, 3 or 4).
     pub components: usize,
+    /// Detected color space of the JPEG image components.
     pub color_space: JpegColorSpace,
+    /// Entropy coding mode (baseline sequential, extended sequential, or progressive).
     pub coding: JpegCoding,
     /// The scans decoded (1 for a sequential file with all components in one).
     pub scans: usize,
@@ -160,9 +167,13 @@ pub struct JpegInfo {
 /// A decoded picture: `height * width * 3` bytes of RGB, row-major.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JpegImage {
+    /// Image width in pixels.
     pub width: usize,
+    /// Image height in pixels.
     pub height: usize,
+    /// Interleaved 8-bit sRGB pixels (`width * height * 3` bytes, row-major).
     pub rgb: Vec<u8>,
+    /// Structural metadata parsed from the JPEG headers and scans.
     pub info: JpegInfo,
 }
 
@@ -229,6 +240,7 @@ pub(crate) struct Src<'a> {
 }
 
 impl Src<'_> {
+    /// Read and advance by one byte from the JPEG byte stream.
     #[inline]
     pub fn byte(&mut self) -> R<u8> {
         match self.data.get(self.pos) {
@@ -240,6 +252,7 @@ impl Src<'_> {
         }
     }
 
+    /// Read a big-endian 16-bit unsigned integer from the JPEG byte stream.
     #[inline]
     pub fn u16(&mut self) -> R<u32> {
         let a = u32::from(self.byte()?);
@@ -359,6 +372,7 @@ pub(crate) struct Decoder<'a> {
 }
 
 impl<'a> Decoder<'a> {
+    /// Create a new JPEG decoder positioned at the start of `bytes`.
     pub fn new(bytes: &'a [u8]) -> Self {
         Decoder {
             inp: Input {

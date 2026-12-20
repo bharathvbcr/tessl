@@ -232,6 +232,7 @@ fn morton_tg_count(tiles_n: usize, tiles_m: usize) -> usize {
 /// slice axes: TN slices A's M on dim0; NT slices B's N on dim1.
 const USE_TN_NT_DESCRIPTORS: bool = true;
 
+/// Matrix multiplication kernel implementation selected for GEMM dispatches.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GemmBackend {
     /// MPP TensorOps `matmul2d` (Metal 4 / macOS 26+, M5 accelerators).
@@ -241,6 +242,7 @@ pub enum GemmBackend {
 }
 
 impl GemmBackend {
+    /// Metal compute kernel entry-point name for `f32` GEMM on this backend.
     pub fn kernel_name_f32(self) -> &'static str {
         match self {
             GemmBackend::TensorOps => "matmul2d_tensorops_f32",

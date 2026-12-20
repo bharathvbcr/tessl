@@ -26,6 +26,7 @@
 // -fmetal-math-mode=safe; transcendentals are `precise::`.
 #include <metal_stdlib>
 #include "act.h"
+#include "norm_rescale.h"
 using namespace metal;
 
 #define GEMMA_ST_IN 0u
@@ -215,14 +216,33 @@ kernel void ojas_l2_normalize_fwd(
 {
     if (r >= rows) return;
     const ulong at = (ulong)r * dim;
-    float sum_sq = 0.0f;
-    for (uint c = 0u; c < dim; ++c) {
-        const float v = gemma_bf16(x[at + c]);
-        sum_sq = gemma_bf16(sum_sq + gemma_bf16(v * v));
+    const TesslNormRescale res = tessl_norm_sum_sq_serial(x + at, dim, 1u);
+    if (!res.ok) {
+        device uint *ob = (device uint *)out;
+        for (uint c = 0u; c < dim; ++c) {
+            ob[at + c] = TESSL_NORM_QNAN_BITS;
+        }
+        return;
     }
-    const float inv = precise::divide(1.0f, max(precise::sqrt(sum_sq), eps));
+    if (!res.scaled) {
+        const float inv = precise::divide(1.0f, max(precise::sqrt(res.sum_sq), eps));
+        for (uint c = 0u; c < dim; ++c) {
+            out[at + c] = x[at + c] * inv;
+        }
+        return;
+    }
+    const float norm_u = precise::sqrt(res.sum_sq);
+    const float eps_u = precise::divide(eps, res.scale);
+    if (!isfinite(eps_u) || !(norm_u > eps_u)) {
+        const float inv_eps = precise::divide(1.0f, eps);
+        for (uint c = 0u; c < dim; ++c) {
+            out[at + c] = x[at + c] * inv_eps;
+        }
+        return;
+    }
+    const float inv_u = precise::divide(1.0f, norm_u);
     for (uint c = 0u; c < dim; ++c) {
-        out[at + c] = x[at + c] * inv;
+        out[at + c] = precise::divide(x[at + c], res.scale) * inv_u;
     }
 }
 
@@ -239,20 +259,45 @@ kernel void ojas_l2_normalize_bwd(
 {
     if (r >= rows) return;
     const ulong at = (ulong)r * dim;
-    float sum_sq = 0.0f;
-    if (bf16_acc != 0u) {
+    const TesslNormRescale res = tessl_norm_sum_sq_serial(x + at, dim, bf16_acc);
+    if (!res.ok) {
+        gemma_flag(st, GEMMA_ST_OUT);
+        device uint *ob = (device uint *)out;
         for (uint c = 0u; c < dim; ++c) {
-            const float v = gemma_bf16(x[at + c]);
-            sum_sq = gemma_bf16(sum_sq + gemma_bf16(v * v));
+            ob[at + c] = TESSL_NORM_QNAN_BITS;
         }
-    } else {
-        for (uint c = 0u; c < dim; ++c) {
-            const float v = x[at + c];
-            sum_sq += v * v;
-        }
+        return;
     }
-    const float norm = precise::sqrt(sum_sq);
-    if (!(norm > eps)) {
+    if (!res.scaled) {
+        const float norm = precise::sqrt(res.sum_sq);
+        if (!(norm > eps)) {
+            for (uint c = 0u; c < dim; ++c) {
+                const float d = g[at + c] / eps;
+                out[at + c] = d;
+                if (!isfinite(d)) gemma_flag(st, GEMMA_ST_OUT);
+            }
+            return;
+        }
+        float dot = 0.0f;
+        if (bf16_acc != 0u) {
+            for (uint c = 0u; c < dim; ++c) {
+                const float y = gemma_bf16(x[at + c] / norm);
+                const float gv = gemma_bf16(g[at + c]);
+                dot = gemma_bf16(dot + gemma_bf16(y * gv));
+            }
+        } else {
+            for (uint c = 0u; c < dim; ++c) dot += (x[at + c] / norm) * g[at + c];
+        }
+        for (uint c = 0u; c < dim; ++c) {
+            const float d = (g[at + c] - (x[at + c] / norm) * dot) / norm;
+            out[at + c] = d;
+            if (!isfinite(d)) gemma_flag(st, GEMMA_ST_OUT);
+        }
+        return;
+    }
+    const float norm_u = precise::sqrt(res.sum_sq);
+    const float eps_u = precise::divide(eps, res.scale);
+    if (!isfinite(eps_u) || !(norm_u > eps_u)) {
         for (uint c = 0u; c < dim; ++c) {
             const float d = g[at + c] / eps;
             out[at + c] = d;
@@ -263,15 +308,19 @@ kernel void ojas_l2_normalize_bwd(
     float dot = 0.0f;
     if (bf16_acc != 0u) {
         for (uint c = 0u; c < dim; ++c) {
-            const float y = gemma_bf16(x[at + c] / norm);
+            const float y = gemma_bf16(precise::divide(precise::divide(x[at + c], res.scale), norm_u));
             const float gv = gemma_bf16(g[at + c]);
             dot = gemma_bf16(dot + gemma_bf16(y * gv));
         }
     } else {
-        for (uint c = 0u; c < dim; ++c) dot += (x[at + c] / norm) * g[at + c];
+        for (uint c = 0u; c < dim; ++c) {
+            const float y = precise::divide(precise::divide(x[at + c], res.scale), norm_u);
+            dot += y * g[at + c];
+        }
     }
     for (uint c = 0u; c < dim; ++c) {
-        const float d = (g[at + c] - (x[at + c] / norm) * dot) / norm;
+        const float y = precise::divide(precise::divide(x[at + c], res.scale), norm_u);
+        const float d = precise::divide(precise::divide(g[at + c] - y * dot, norm_u), res.scale);
         out[at + c] = d;
         if (!isfinite(d)) gemma_flag(st, GEMMA_ST_OUT);
     }

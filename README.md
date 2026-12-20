@@ -70,7 +70,7 @@ The name is short for *tessellation* — the design centers around how matrix op
 - **Cooperative Register Accumulators:** High-throughput cooperative destination kernels (`get_destination_cooperative_tensor`) holding `f32` accumulators in GPU registers across the entire $K$-reduction, eliminating device memory round-trips for NN, TN, NT, and accumulating paths.
 - **In-Kernel Grid Swizzling & Bounds Checking:** Column-panel tile swizzling bounding operand rereads (once $B$ holds $\ge 2^{23}$ elements, one `tile_walk` policy for every GEMM family), combined with origin-shifted slice bounds checking for ragged edges.
 - **Zero-Wait Execution Pipeline:** Packed command encoding with bump-allocated constant arenas (16 MiB) and `MTLSharedEvent` synchronization—host threads never block mid-step, except to rewind the constant arena once per ~12 MiB of constants in a run that never synchronizes.
-- **Neural-Network Kernel Library:** 50 Metal source files providing 435 kernel entry points — RMSNorm, gated MLP activations (SiLU / GELU-tanh), flash attention (sliding-window $h{=}128/256$, global $h{=}512$), fused RMSNorm+QKV+RoPE, MLX-format Q4 GEMV/GEMM, Q8 GEMV and per-group matmul2d, KV-cache stores, embedding lookup, row-wise softmax/sum/max, and softcap sampling. All reachable through 95 shape-checked entry points in `tessl::nn`, not as raw pipeline-name strings.
+- **Neural-Network Kernel Library:** 53 Metal source files providing 471 kernel entry points — RMSNorm, gated MLP activations (SiLU / GELU-tanh), flash attention (sliding-window $h{=}128/256$, global $h{=}512$), fused RMSNorm+QKV+RoPE, MLX-format Q4 GEMV/GEMM, Q8 GEMV and per-group matmul2d, KV-cache stores, embedding lookup, row-wise softmax/sum/max, and softcap sampling. All reachable through 95 shape-checked entry points in `tessl::nn`, not as raw pipeline-name strings.
 - **Qwen3.5 Layer Kernels (`tessl::qwen35`):** the gated delta net as two fused dispatches (a parallel per-chunk prep with the 64×64 triangular solve in threadgroup memory, then a sequential `simdgroup_matrix` scan), a snapshot-reading recurrent decode, shared-prefix attention (one KV prefix at batch stride 0 for many questions), causal conv+SiLU, gated RMSNorm, Qwen's partial RoPE and output gate, and scoring of only the answer rows — see [docs/qwen35.md](docs/qwen35.md). Checked against transformers' own Qwen3.5 code on a CPU emulator of the kernels and compiled by Apple's Metal compiler in CI (`-std=metal4.0 -Werror`), and tested on the M5 Pro GPU (`tests/qwen35_kernels.rs`); per-kernel, forward and `train_step` timings on the M5 Pro are in the same document.
 - **Qwen3.5 Training kernels (`qwen35_bwd`, `gdn_train`, `attn_train`, `cross_entropy`; the whole-step `tessl::qwen35_train` retired with ABI 14, owner decision D5, and ojas's Tape now owns the step):** historically one full training step of the Qwen3.5 text model — forward with per-layer recompute, causal-LM loss, and every parameter's gradient — without leaving Metal. The gated delta rule saves one state per 64 tokens (32 MiB/layer at the 2B's shapes, T = 2048, versus 435 MiB in torch); the LM-head cross-entropy runs in vocabulary chunks and never forms `[rows, vocab]` logits; every weight gradient is a per-block partial summed in order, so a step is deterministic with no atomics. A step can also be split in two halves for a loss computed outside tessl, accumulated into a gradient bank, and scored only at chosen positions. Measured against transformers' own f32 reference in [docs/qwen35.md](docs/qwen35.md).
 - **TimesFM 3 forecasting (`tessl::timesfm3`, `timesfm3_forecast`, `timesfm3_host`):** `google/timesfm-3.0-pytorch` from `config.json` and `model.safetensors` to quantile forecasts on the GPU: upstream's forecaster (ragged series, NaN filling, z-normalisation, symmetric averaging, covariates, grouping) and `decode()` on the host around an exact-f32 Metal forward, plus a `timesfm3_forecast` command line from CSV to CSV — no Python on the path. Held to upstream's own PyTorch code on a seeded tiny model and on the real checkpoint (max error ≤ 1.4e-5 of peak) in [TimesFM 3](docs/timesfm3.md).
@@ -141,7 +141,7 @@ flowchart TD
     subgraph MetallibShaders["Compiled Metallib Shader Kernels"]
         TensorOps["matmul_tensorops.metal<br/>(MPP TensorOps matmul2d · Register Accumulation)"]
         SimdFallback["matmul_simdgroup.metal<br/>(Portable SIMDgroup Matrix Fallback)"]
-        NnKernels["50 Kernel Sources (435 Entry Points)<br/>RMSNorm · FlashAttn SWA/Global · MLX Q4/Q8 · RoPE · Qwen3.5 fwd/bwd · AdamW · BERT"]
+        NnKernels["53 Kernel Sources (471 Entry Points)<br/>RMSNorm · FlashAttn SWA/Global · MLX Q4/Q8 · RoPE · Qwen3.5 fwd/bwd · AdamW · BERT"]
     end
 
     Downstream -->|Typed API Calls| TesslAPI
@@ -169,15 +169,16 @@ this table: they omitted PyTorch and MLX versions, mixed `tf32-relaxed` into the
 table as exact `f32`, skipped inline output parity, and failed the hard 1.25×
 paired-spread gate. On HEAD, the 2026-11-09 M5 Pro re-measure against PyTorch 2.15.0 MPS
 was refused at the 1.25× noise floor (A/A controls spread up to 4.1× on `tessl` and 2.8×
-on PyTorch on the small shapes). Until a quiet Apple Silicon run passes both A/A controls
-and paired A/B rounds within 1.25× plus inline `f64` parity, no unverified HEAD speedup
-ratio or single-run peak GFLOP/s table is published.
+on PyTorch on the small shapes; see
+`bench/results/gemm_speed_bf16_vs_torch215_m5pro_verdict.txt`). Until a quiet Apple
+Silicon run passes both A/A controls and paired A/B rounds within 1.25× plus inline `f64`
+parity, no unverified HEAD speedup ratio or single-run peak GFLOP/s table is published.
 
 ### Precision-Matched GEMM Comparisons (`bf16` vs `bf16`, exact `f32` vs `f32`)
 
 | Comparison | Precision Match | Inline `f64` Parity | 1.25× Spread Gate | HEAD Status / Artifact |
 |---|---|---|---|---|
-| **bf16 vs. PyTorch MPS bf16** | `bf16` vs `bf16` | Required (`bench_gemm_sweep`) | **Refused** (A/A spread up to 4.1× / 2.8×) | No ratio published (pending quiet HEAD run) |
+| **bf16 vs. PyTorch MPS bf16** | `bf16` vs `bf16` | Required (`bench_gemm_sweep`) | **Refused** (A/A spread up to 4.1× / 2.8×) | No ratio published (`bench/results/gemm_speed_bf16_vs_torch215_m5pro_verdict.txt`) |
 | **f32 exact vs. PyTorch MPS f32** | exact `f32` vs `f32` | Required (`bench_gemm_sweep`) | **Pending quiet HEAD run** (≤ 1.25× gate) | No verified HEAD artifact yet (`scripts/bench_gemm_paired.sh`) |
 | **bf16 vs. MLX bf16** | `bf16` vs `bf16` | Required (`bench_gemm_sweep`) | **Pending quiet HEAD run** (≤ 1.25× gate) | No verified HEAD artifact yet (`scripts/bench_gemm_paired.sh`) |
 | **f32 exact vs. MLX f32** | exact `f32` vs `f32` | Required (`bench_gemm_sweep`) | **Pending quiet HEAD run** (≤ 1.25× gate) | No verified HEAD artifact yet (`scripts/bench_gemm_paired.sh`) |
@@ -203,22 +204,25 @@ rounds. tessl is 5.09× / 5.35× / 5.35× / 4.47× faster than torch 2.14.1 on M
 200 / 1,024 / 2,048 / 8,192 tokens, **but mlx-lm 0.32 beats tessl at every
 length**: it takes 0.890× / 0.887× / 0.896× / 0.836× of tessl's time, each
 interval entirely below 1. This supersedes the earlier unpaired 8k comparison.
-Raw file: `bench/results/qwen35_prefill_score_h2h_m5pro.txt`, which also records the
-open follow-up to profile the MLX lead at 1k and 8k. The same comparison is in
+Evidence artifact: `bench/results/qwen35_prefill_score_h2h_m5pro.json` (summary
+notes: `bench/results/qwen35_prefill_score_h2h_m5pro.txt`, which also records the
+open follow-up to profile the MLX lead at 1k and 8k). The same comparison is in
 [docs/qwen35.md](docs/qwen35.md).
 
 ### Peak GEMM Throughput
 
 Single-run peak GFLOP/s medians from the 2026-08-31 sweep were retracted because they
 lacked paired noise-floor controls, spread bounds, and external baselines (see the
-historical snapshot note in [docs/benchmarking.md](docs/benchmarking.md)). Peak GEMM
-throughput figures await a quiet paired HEAD run through `scripts/bench_gemm_paired.sh`
-(keeping `tf32-relaxed` separate from precision-matched `bf16` and exact `f32`).
+historical snapshot note in [docs/benchmarking.md](docs/benchmarking.md)). A passing
+quiet run of `scripts/bench_gemm_paired.sh` emits a provenance-stamped
+`gemm_peaks_summary.json` alongside `gemm_precision_matched.json` and
+`gemm_tf32_relaxed.json` (keeping `tf32-relaxed` separate from precision-matched
+`bf16` and exact `f32`).
 
 | Precision | Status | Reproduction Command |
 |---|---|---|
-| `bf16` / exact `f32` (precision-matched) | **Pending quiet HEAD run** (≤ 1.25× gate) | `scripts/bench_gemm_paired.sh` |
-| `tf32-relaxed` (accuracy-trading, separated) | **Pending quiet HEAD run** (≤ 1.25× gate) | `scripts/bench_gemm_paired.sh` |
+| `bf16` / exact `f32` (precision-matched) | **Pending quiet HEAD run** (≤ 1.25× gate) | `scripts/bench_gemm_paired.sh` (`gemm_peaks_summary.json`) |
+| `tf32-relaxed` (accuracy-trading, separated) | **Pending quiet HEAD run** (≤ 1.25× gate) | `scripts/bench_gemm_paired.sh` (`gemm_peaks_summary.json`) |
 
 <!-- bench-provenance:end -->
 
@@ -227,16 +231,14 @@ throughput figures await a quiet paired HEAD run through `scripts/bench_gemm_pai
 > - **Clock drift.** Single-run cross-runtime numbers fluctuate 15–20% on identical
 >   work as the power governor moves. Use the paired sweep
 >   (`scripts/bench_gemm_paired.sh` / `bench_paired`, [docs/benchmarking.md](docs/benchmarking.md));
->   for kernel-vs-kernel A/B use `bench_gemm_tile_tune` or `bench_gemm_tnnt_tune`
->   behind `TESSL_GEMM_TUNE=1`.
+>   for kernel-vs-kernel A/B use `scripts/bench_panel_walk_paired.sh`,
+>   `bench_gemm_tile_tune`, or `bench_gemm_tnnt_tune` behind `TESSL_GEMM_TUNE=1`.
 > - **Dispatch floor.** Below ~2 GFLOP of total work both runtimes sit on a
 >   ~0.25 ms host submit-and-wait floor, which measures driver dispatch latency
 >   rather than shader throughput.
 > - **Provenance enforcement.** Hosted CI runs `python3 scripts/check_bench_provenance.py`
->   on every pull request to validate `bench/results/` citations globally (blocking
->   imported `PROVENANCE.md` files, retired logs, `EXCEEDS 10%` drift flags, dirty trees,
->   and refused paired verdicts) and to enforce backed numeric claims inside the
->   `bench-provenance` markers.
+>   on every pull request to block unverified, imported, retired, or noisy (`> 1.25×`
+>   spread) performance claims in `README.md`.
 
 ---
 
@@ -322,7 +324,7 @@ flowchart TD
 2. **Zero Pre-Zero Overhead:** Register accumulators are initialized via `.set(i, 0.0f)` in shader code. The host-side `zero_f32(C)` pre-pass is completely eliminated.
 3. **Single Store to Memory:** Device memory $C$ is written **exactly once** (`cT.store(tC)`) at threadgroup termination.
 4. **Ragged Edge Handling:** Boundary tiles use origin-shifted full-extent tensor slices (`mA.slice(...)`, `mB.slice(...)`, `mC.slice(...)`), executing the same cooperative register accumulation without dropping tail elements.
-5. **Column-Panel Grid Swizzling (`tile_walk`):** Every GEMM family (exact `f32` NN/TN/NT and accumulate forms, `bf16` cooperative NN/TN/NT and accumulate forms, and `int8` dequant) shares one `tile_walk` traversal policy that walks output $C$ in 512-row column panels once $B$ holds $N \times K \ge 2^{23}$ elements (32 MiB of `f32`, 16 MiB of `bf16`, 8 MiB of `int8`) to bound operand $B$ DRAM rereads across tile rows, while keeping Morton/Z-order on square power-of-two grids. Earlier swizzle speedup ratios from the pre-2026-10-10 blocked tuning rig (whose self-spread was 0.92×–1.46×; see [docs/benchmarking.md](docs/benchmarking.md)) are retracted pending a quiet paired A/B run on HEAD.
+5. **Column-Panel Grid Swizzling (`tile_walk`):** Every GEMM family (exact `f32` NN/TN/NT and accumulate forms, `bf16` cooperative NN/TN/NT and accumulate forms, and `int8` dequant) shares one `tile_walk` traversal policy that walks output $C$ in 512-row column panels once $B$ holds $N \times K \ge 2^{23}$ elements (32 MiB of `f32`, 16 MiB of `bf16`, 8 MiB of `int8`) to bound operand $B$ DRAM rereads across tile rows, while keeping Morton/Z-order on square power-of-two grids. Earlier swizzle speedup ratios from the pre-2026-10-10 blocked tuning rig (whose self-spread was 0.92×–1.46×; see [docs/benchmarking.md](docs/benchmarking.md)) are retracted until a quiet paired A/B run of `scripts/bench_panel_walk_paired.sh` passes bit-exact (`err == 0`) parity and the noise-floor gate on HEAD.
 
 ---
 
@@ -370,19 +372,25 @@ cargo add tessl
 ```
 
 That fetches the crates.io release, 0.2.0 (published 2026-09-18). It predates the
-`ojas-core` and `ojas-io` path dependencies, so it lacks the API this README
-describes. `ojas-core` and `ojas-io` are not on crates.io, so current `main` builds
-only from source, with an ojas checkout beside this one:
+`ojas-core` and `ojas-io` dependencies, so it lacks the API this README
+describes. `Cargo.toml` declares versioned `ojas-core` and `ojas-io` dependencies
+for publishing, and those crates are not yet published on crates.io, so current
+`main` builds from source with a sibling `ojas` checkout and local
+`[patch.crates-io]` overrides:
 
 ```bash
 git clone https://github.com/bharathvbcr/ojas.git  research/ojas
 git clone https://github.com/bharathvbcr/tessl.git research/tessl
-cd research/tessl && ./scripts/check_siblings.sh
+cd research/tessl && ./scripts/bootstrap_workspace.sh
 ```
 
-The directories must be named `ojas` and `tessl` and sit side by side (`Cargo.toml`
-points at `../ojas/ojas-core`). To set up ojas, tessl and gusset together, with a
-copy-paste prompt for a coding agent, see ojas's README, "Quick start"
+`./scripts/bootstrap_workspace.sh` copies `.cargo/config.local.toml.example` to
+`.cargo/config.local.toml` (gitignored; existing files are preserved unless
+`--force` is passed) and runs `./scripts/check_siblings.sh`. Pass
+`--config .cargo/config.local.toml` to local `cargo` commands (or copy the
+`[patch.crates-io]` table into `<parent>/.cargo/config.toml` so Cargo picks it
+up automatically). To set up ojas, tessl and gusset together, with a copy-paste
+prompt for a coding agent, see ojas's README, "Quick start"
 (<https://github.com/bharathvbcr/ojas#quick-start>).
 
 Both snippets below are compiled and run as examples, so they cannot drift from
@@ -678,7 +686,7 @@ suite is warning-free. Each row is a capability the crate does not have.
 | **Host `MTLTensor` Int4 descriptor** | A host-created Int4 tensor would let this module build a prefill descriptor itself. | `nn::gemm_q4_mlx_tensorops` is built, parity-tested (`tests/gemm_q4_mlx_tensorops.rs`, `tests/int4b_tensorops.rs`), and called by Qwen Q4 with `M>1` (`src/qwen35_q4.rs`, `src/qwen35_model.rs`). `M==1` stays on `gemv_q4_mlx_simd`. A fused residual for `M>1` is a separate add. `gemm_q8_tensorops` is the group-wise Q8 matmul (groups 32, 64, and 128); gemma-metal's multi-row Q8 path calls it, and `gemv_q8` stays the M=1 path. Both cooperative GEMMs were timed on `(M, 4096, 4096)` for M in {1, 16, 64, 128, 256, 512, 1024, 2048}. No speedup is claimed. `QUANT_PREFILL_GEMM_WIRED` stays false because the host `MTLTensor` Int4 descriptor is unbound. `nn::gemm_i8_dequant` still ships the legacy int8 case. `i8_pipeline::gemm_i8` and `gemm_w4a8` are the newer int8 and int4-weight paths; a failed int4b probe is an explicit unsupported error and does not fall back to the host. |
 | **No CPU fallback** | Without a Metal 4 device, nothing runs. | Deliberate. This is an Apple-silicon runtime, and a silent CPU path would make every "GPU" benchmark here meaningless. |
 | **GPU CI on hosted runners** | Whether the suite runs unattended, or only on hardware I own. | Measured, not assumed: it does not. On `macos-26` the Metal Toolchain installs and every source under `kernels/` compiles and lints — the `check` job's `cargo build` does exactly that every push — but the device probe fails, so the shaders build there and cannot execute. The suite therefore runs on a gated self-hosted M5 runner. CI covers build, clippy, rustdoc, the device-free cargo tests (run with the Metal device hidden, including the static tile audit), the kernel IR fast-math scan and the parity harness's host-only sections on every push; the GPU tests do not run unattended. The `gpu` job is gated on `vars.HAS_METAL_RUNNER == 'true'` and skips pull requests from forks, but that `if` lives in a workflow file a fork's PR can edit, so it is a guard against accidents, not a security boundary. **No runner is registered**, and none should be on this public repository until the owner has set "Approval for running fork pull request workflows from contributors" to "Require approval for all external contributors" (Settings, Actions, General) and limited the runner to this repository with a runner group; neither is asserted to be set. Both are owner actions (ft-2ffbdcd5). Until then the recorded manual GPU run (ft-2238696a) is the stand-in. |
-| **Benchmark numbers in CI** | Paired GEMM and panel-walk measurements are reproducible only by hand on quiet Apple Silicon. | Hosted runners are virtualised and shared, so a timing from one describes the runner. Hosted CI still enforces artifact provenance (`python3 scripts/check_bench_provenance.py`) on every pull request and push to `main`. The `bench` job runs the sweep on bare-metal Apple silicon and is gated behind `vars.HAS_METAL_RUNNER == 'true'` and the same accident guard as `gpu` (not a security boundary; see that row). **No runner is registered** (owner action, ft-2ffbdcd5), so the job never runs; quiet manual paired runs on Apple Silicon are required before publishing HEAD numbers. |
+| **Benchmark numbers in CI** | Paired GEMM and panel-walk measurements are reproducible only by hand on quiet Apple Silicon. | Hosted runners are virtualised and shared, so a timing from one describes the runner. Hosted CI still enforces artifact provenance (`scripts/check_bench_provenance.py`) on every pull request. The `bench` job runs the sweep on bare-metal Apple silicon and is gated behind `vars.HAS_METAL_RUNNER == 'true'` and the same accident guard as `gpu` (not a security boundary; see that row). **No runner is registered** (owner action, ft-2ffbdcd5), so the job never runs; quiet manual runs of `scripts/bench_gemm_paired.sh` and `scripts/bench_panel_walk_paired.sh` are required before publishing HEAD numbers. |
 
 ---
 

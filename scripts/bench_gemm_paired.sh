@@ -19,7 +19,8 @@
 #
 # Exit status:
 #   0  A/A controls, precision-matched A/B, and tf32-relaxed A/B all passed
-#      inline f64 parity and the spread gate; artifacts are published.
+#      inline f64 parity and the spread gate; artifacts and gemm_peaks_summary.json
+#      are published.
 #   1  Runtime or inline parity failure.
 #   2  Usage error or missing release binaries.
 #   3  Noise-floor refusal (A/A control or paired-round spread exceeded --max-spread).
@@ -58,9 +59,24 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-BENCH_PAIRED="$ROOT/target/release/bench_paired"
-BENCH_SWEEP="$ROOT/target/release/bench_gemm_sweep"
+BENCH_PAIRED="${BENCH_PAIRED_BIN:-$ROOT/target/release/bench_paired}"
+BENCH_SWEEP="${BENCH_SWEEP_BIN:-$ROOT/target/release/bench_gemm_sweep}"
 PY_SWEEP="$ROOT/bench/gemm_sweep_mlx.py"
+SUMMARIZE_PEAKS="$ROOT/scripts/summarize_gemm_peaks.py"
+
+if ! python3 - "$MAX_SPREAD" <<'PY'
+import math, sys
+try:
+    v = float(sys.argv[1])
+except ValueError:
+    sys.exit(1)
+if not (math.isfinite(v) and 1.0 <= v <= 1.25):
+    sys.exit(1)
+PY
+then
+  echo "bench_gemm_paired.sh: --max-spread must be in [1.0, 1.25] (got '$MAX_SPREAD')" >&2
+  exit 2
+fi
 
 for bin in "$BENCH_PAIRED" "$BENCH_SWEEP"; do
   if [ ! -x "$bin" ]; then
@@ -96,7 +112,7 @@ for lane in "${LANE_LIST[@]}"; do
   esac
 done
 
-echo "==> Step 1/3: A/A noise-floor controls (hard max spread ${MAX_SPREAD}x)"
+echo "==> Step 1/4: A/A noise-floor controls (hard max spread ${MAX_SPREAD}x)"
 
 "$BENCH_PAIRED" \
   --format rows:shape,backend,gflops \
@@ -145,7 +161,7 @@ if [ "$HAS_MLX" -eq 1 ]; then
     "mlx_b${PY_PREFIX}=$PYTHON_BIN $PY_SWEEP --lanes mlx --dtypes f32,bf16 --iters $ITERS --warmup $WARMUP --variant-suffix _b"
 fi
 
-echo "==> Step 2/3: Precision-matched A/B comparisons (bf16 vs bf16, exact f32 vs f32)"
+echo "==> Step 2/4: Precision-matched A/B comparisons (bf16 vs bf16, exact f32 vs f32)"
 
 MATCHED_COMPARES=()
 if [ "$HAS_TORCH" -eq 1 ]; then
@@ -170,7 +186,7 @@ if [ -n "$PY_SHAPES_ENV" ]; then PY_PREFIX=":${PY_SHAPES_ENV}"; fi
   "tessl:${TESSL_SHAPES_ENV}BENCH_ITERS=${ITERS},BENCH_WARMUP=${WARMUP}=$BENCH_SWEEP" \
   "py${PY_PREFIX}=$PYTHON_BIN $PY_SWEEP --lanes $LANES --dtypes f32,bf16 --iters $ITERS --warmup $WARMUP"
 
-echo "==> Step 3/3: Separate accuracy-trading A/B comparisons (tf32-relaxed vs f32)"
+echo "==> Step 3/4: Separate accuracy-trading A/B comparisons (tf32-relaxed vs f32)"
 
 TF32_COMPARES=()
 if [ "$HAS_TORCH" -eq 1 ]; then
@@ -192,4 +208,11 @@ fi
   "tessl:${TESSL_SHAPES_ENV}BENCH_ITERS=${ITERS},BENCH_WARMUP=${WARMUP}=$BENCH_SWEEP" \
   "py${PY_PREFIX}=$PYTHON_BIN $PY_SWEEP --lanes $LANES --dtypes f32 --iters $ITERS --warmup $WARMUP"
 
-echo "All gates passed. Provenance-stamped artifacts written under $OUT_DIR/."
+echo "==> Step 4/4: Provenance-stamped peak-GFLOP/s summary (precision-matched separated from tf32-relaxed)"
+
+python3 "$SUMMARIZE_PEAKS" \
+  --matched "$OUT_DIR/gemm_precision_matched.json" \
+  --tf32 "$OUT_DIR/gemm_tf32_relaxed.json" \
+  --out "$OUT_DIR/gemm_peaks_summary.json"
+
+echo "All gates passed. Provenance-stamped artifacts (including gemm_peaks_summary.json) written under $OUT_DIR/."

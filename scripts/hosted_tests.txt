@@ -18,7 +18,7 @@ bin bench_attn_cli 1
 bin build_artifact_contract 3
 bin capi_contract 81
 bin ce_collapse_host 7
-bin check_kernel_ir_planted 6
+bin check_kernel_ir_planted 10
 # Runs scripts/check_release_ready.sh in fixture git repos with a fake cargo and rustc.
 bin check_release_ready_script 57
 # Runs scripts/check_siblings.sh against fixture trees. Device-free, but slower
@@ -43,7 +43,7 @@ bin host_access_ban 6
 bin hosted_selection 26
 bin hosted_tests_script 9
 bin i8_tile_walk_pin 12
-bin kernel_fast_math 16
+bin kernel_fast_math 17
 bin media_decode 21
 bin media_jpeg 14
 bin media_leaks 1

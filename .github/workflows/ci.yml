@@ -524,9 +524,10 @@ jobs:
 
       - name: Kernel IR fast-math scan (tune rigs included)
         # Compiles every kernels/*.metal, tune included (TESSL_GEMM_TUNE adds
-        # kernels/tune/*.metal exactly as build.rs does), to LLVM IR with
-        # build.rs's flags and fails on an inf/NaN constant, an fcmp uno/ord, or
-        # an isfinite site whose bit test did not survive. Exit 77 means "no
+        # kernels/tune/*.metal exactly as build.rs does), with build.rs's flags,
+        # and every ojas-metal/kernels/*.metal with ojas-metal/build.rs's flags,
+        # to LLVM IR, and fails on an inf/NaN constant in fast-math IR, an fcmp
+        # uno/ord, or an isfinite site whose bit test did not survive. Exit 77 means "no
         # Metal compiler"; the step before already proved there is one on this
         # runner, so a skip here is a misconfiguration and fails like any other
         # non-zero exit. tests/check_kernel_ir_planted.rs plants a -INFINITY and

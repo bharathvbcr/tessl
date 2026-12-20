@@ -466,9 +466,13 @@ pub fn dtw(cost: &[f32], rows: usize, cols: usize) -> Result<(Vec<usize>, Vec<us
 /// One aligned word with start/end seconds and average token probability.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WordTimestamp {
+    /// Decoded word text (may include leading space as emitted by the tokenizer).
     pub word: String,
+    /// Word start time in seconds from the beginning of the audio.
     pub start: f64,
+    /// Word end time in seconds from the beginning of the audio.
     pub end: f64,
+    /// Mean token probability across the word's constituent subword tokens.
     pub probability: f64,
 }
 
@@ -773,8 +777,11 @@ fn ends_sentence(word: &str) -> bool {
 /// One word inside a [`CaptionGroup`], matching `caption-skin.html`'s `GROUPS[g].words[i]`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CaptionWord {
+    /// Display text for this caption word.
     pub text: String,
+    /// Word start timestamp in seconds.
     pub start: f64,
+    /// Word end timestamp in seconds.
     pub end: f64,
     /// Optional CSS class suffix (e.g. `"cap-num"`, `"cap-brand"`, `"cap-cta"`).
     pub kind: Option<String>,
@@ -783,8 +790,11 @@ pub struct CaptionWord {
 /// One lower-third subtitle group displayed together in HyperFrames `caption-skin.html`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CaptionGroup {
+    /// Group start timestamp in seconds.
     pub start: f64,
+    /// Group end timestamp in seconds.
     pub end: f64,
+    /// Ordered caption words displayed together in this group.
     pub words: Vec<CaptionWord>,
 }
 
@@ -818,13 +828,21 @@ impl Default for CaptionGroupOptions {
 /// One transcribed segment (used by SRT, VTT, and Whisper JSON formatters).
 #[derive(Clone, Debug, PartialEq)]
 pub struct TranscriptSegment {
+    /// Zero-based sequential segment index.
     pub id: usize,
+    /// Segment start timestamp in seconds.
     pub start: f64,
+    /// Segment end timestamp in seconds.
     pub end: f64,
+    /// Full decoded text of the segment.
     pub text: String,
+    /// Word-level timestamps aligned within this segment.
     pub words: Vec<WordTimestamp>,
+    /// Average token log-probability across the segment.
     pub avg_logprob: f64,
+    /// Estimated probability that the segment contains no speech.
     pub no_speech_prob: f64,
+    /// Gzip compression ratio of `text`, used to detect repetition loops.
     pub compression_ratio: f64,
 }
 

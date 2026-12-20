@@ -35,7 +35,9 @@ Evidence for the "retired to ojas" rows:
 - ABI 14 removed the Qwen3.5 training step, the host AdamW object and 13 training C-ABI symbols (`src/capi.rs:82-91`; CHANGELOG.md, Unreleased, "Removed"). `src/qwen35_adamw.rs` keeps only the per-op f32 launcher `adamw_step` (`src/qwen35_adamw.rs:131`) with `AdamWHyper` (`:29`).
 - Not-to-grow list: no generic training logic, no second autograd, no second `Tensor`/`Budget`/error model, no second safetensors/JSON/NPY parser, no portable-backend abstractions (architecture.md, "What tessl should not grow").
 
-gusset, the in-process Go/Rust bridge, is not a path dependency of tessl. The Go binding's engine crate takes it as a git dependency (`go/engine/Cargo.toml:25`, `rev = "984209b5..."`) and `go/go.mod` requires `github.com/bharathvbcr/gusset v0.0.3` from the module proxy. A local checkout is needed only to build ojas itself (`AGENTS.md:15-21`). sparsl, the sparse and scan compute extension, is a companion project and not a dependency (`README.md`, "Related Projects").
+<!-- BEGIN GENERATED: gusset-pin-dev-guide -->
+gusset, the in-process Go/Rust bridge, is not a path dependency of tessl. The Go binding's engine crate pins release tag `v0.0.3` (`go/engine/Cargo.toml:24`) and `go/go.mod` requires `github.com/bharathvbcr/gusset v0.0.3` from the module proxy (no `replace`). A local checkout is needed only to build ojas itself (`AGENTS.md:16-20`). sparsl, the sparse and scan compute extension, is a companion project and not a dependency (`README.md`, "Related Projects").
+<!-- END GENERATED: gusset-pin-dev-guide -->
 
 ## 3. Prerequisites
 
@@ -44,8 +46,8 @@ gusset, the in-process Go/Rust bridge, is not a path dependency of tessl. The Go
 | Hardware and OS | Apple silicon, macOS 26 or newer. There is no CPU fallback; without a Metal 4 device nothing runs. | `README.md`, "Requirements" and "Known Gaps" |
 | Toolchain | Xcode 26 with the Metal Toolchain (`xcodebuild -downloadComponent MetalToolchain`). `build.rs` compiles the shaders ahead of time with `xcrun metal`, never `xcrun -sdk macosx metal`. | `README.md` Requirements; `build.rs:10-11` |
 | Rust | 1.100 or newer; it must not sit below the ojas workspace floor. | `Cargo.toml:3-17` |
-| Sibling checkout | ojas at `../ojas`, because `ojas-core` and `ojas-io` are mandatory path dependencies. | `Cargo.toml:126-127` (the two `path = "../ojas/..."` lines) |
-| Preflight | `./scripts/check_siblings.sh [--network]` reports a missing or misplaced ojas before cargo fails with a manifest error. | `scripts/check_siblings.sh:1-30`, `tests/check_siblings_script.rs` |
+| Sibling checkout | ojas at `../ojas`, patched locally via `.cargo/config.local.toml` (generated from `.cargo/config.local.toml.example`) because `Cargo.toml` declares unpublished versioned `ojas-core` and `ojas-io` dependencies. | `Cargo.toml:146-147`, `.cargo/config.local.toml.example` |
+| Bootstrap & preflight | `./scripts/bootstrap_workspace.sh [--force] [--network]` creates `.cargo/config.local.toml` (without overwriting an existing file unless `--force`) and runs `./scripts/check_siblings.sh`. | `scripts/bootstrap_workspace.sh`, `scripts/check_siblings.sh`, `tests/check_siblings_script.rs` |
 
 The `cargo add tessl` release on crates.io (0.2.0, 2026-09-18 per `README.md` Quickstart) predates the ojas path dependencies. Current `main` builds only from source with the two repositories side by side.
 

@@ -14,29 +14,42 @@
 
 #![cfg(target_os = "macos")]
 
-mod common;
-
 use std::time::{Duration, Instant};
 
 use ojas_core::{BackendCore, Budget};
-use ojas_cpu::{CosineSchedule, LrSchedule};
 use ojas_data::TokenBin;
 use ojas_metal::{MetalBackend, WaitCounts};
-use ojas_model::{init_params, ModelSpec, TrainConfig, Trainer};
+use ojas_model::{gpt_train_config, gpt_trainer, init_params, GptProviderConfig, GptTrainerExt, ModelSpec};
 use ojas_test_support::skip::{open_or_skip, Gpu};
+use ojas_train::schedule::LrSchedule;
 
 fn token_bin(len: usize, vocab: u32) -> ((), TokenBin) {
-    let mut tokens = Vec::with_capacity(len);
-    let mut x = 0u32;
-    for i in 0..len {
-        if i % 97 == 0 {
-            x = (i as u32 / 97 * 31 + 7) % vocab;
-        } else {
-            x = (5 * x + 3) % vocab;
+    let bin = if vocab <= 65536 {
+        let mut tokens = Vec::with_capacity(len);
+        let mut x = 1u32;
+        for i in 0..len {
+            if i % 97 == 0 {
+                x = (i as u32 / 97 * 31 + 7) % vocab;
+            } else {
+                x = (5 * x + 3) % vocab;
+            }
+            tokens.push(x as u16);
         }
-        tokens.push(x);
-    }
-    ((), TokenBin::from_u32(tokens))
+        TokenBin::from_u16(tokens)
+    } else {
+        let mut tokens = Vec::with_capacity(len);
+        let mut x = 1u32;
+        for i in 0..len {
+            if i % 97 == 0 {
+                x = (i as u32 / 97 * 31 + 7) % vocab;
+            } else {
+                x = (5 * x + 3) % vocab;
+            }
+            tokens.push(x);
+        }
+        TokenBin::from_u32(tokens)
+    };
+    ((), bin)
 }
 
 const STEPS: usize = 3;
@@ -92,15 +105,16 @@ fn measure(run: &Run, inline: bool) -> Option<Vec<Step>> {
     let spec = run.spec;
     let params = init_params(&spec, 5, &Budget::new(run.budget)).unwrap();
     let (_tmp, bin) = token_bin(run.tokens, spec.vocab as u32);
-    let schedule = LrSchedule::Cosine(CosineSchedule::new(2, 40).unwrap());
-    let config = TrainConfig::nanolab(run.batch, run.seq, run.accum, 1337, schedule);
-    let mut t = Trainer::new(backend, spec, &params, bin, config).unwrap();
-    t.step().unwrap();
+    let schedule = LrSchedule::cosine(2, 40).unwrap();
+    let train_cfg = gpt_train_config(run.accum, 1337, schedule);
+    let provider_cfg = GptProviderConfig::new(run.batch, run.seq);
+    let mut t = gpt_trainer(backend, spec, &params, bin, provider_cfg, train_cfg).unwrap();
+    t.step_sampled().unwrap();
     let per_step = (0..STEPS)
         .map(|_| {
             let before = t.backend().wait_counts();
             let start = Instant::now();
-            t.step().unwrap();
+            t.step_sampled().unwrap();
             Step {
                 time: start.elapsed(),
                 waits: t.backend().wait_counts().since(&before),

@@ -23,7 +23,7 @@
 //!   and a bf16 table), rank 16 / alpha 16 adapters (f32, `A` random and `B`
 //!   zero) on the ten `LoraKind` linears of every layer, `forward_loss_lora`
 //!   (the fused tied head over every position), `backward`, and one
-//!   `ojas_core::BackendModule::adamw_step` per adapter tensor with both moments resident.
+//!   `ojas_core::BackendOptim::adamw_step` per adapter tensor with both moments resident.
 //!   `QWEN35_MEM_CKPT` is `on` (every layer a checkpointed segment, the
 //!   default) or `off`. One warmup step, then three timed steps: the row
 //!   carries the first step's wall, every step's wall, tokens/s as the mean
@@ -119,8 +119,8 @@ use ojas_model::qwen35::{
     MixerParams, Qwen35Lora, Qwen35Params, Qwen35Spec, LORA_KINDS,
 };
 
-use ojas_autograd::{Tape, Var};
-use ojas_core::{BackendCore, BackendModule, Budget, DType, Tensor};
+use ojas_autograd::{Grad, Tape, Var};
+use ojas_core::{BackendCore, BackendModule, BackendOptim, Budget, DType, Tensor};
 use ojas_io::sha256::open_sha256_hex;
 use ojas_io::SafeTensors;
 use ojas_metal::{MetalBackend, UploadCounts, WaitCounts};
@@ -131,8 +131,8 @@ use ojas_model::qwen35::{
 };
 use ojas_model::{ActivationCheckpoint, DEFAULT_CE_CHUNK};
 use ojas_qwen35::Snapshot;
-use ojas_train::lappi::step as lstep;
-use ojas_train::lappi::step::StepProvider as _;
+use ojas_train::step as lstep;
+use ojas_train::step::StepProvider as _;
 
 use common::{footprint_or_refuse, refused, single_weights_file, snapshot_dir, Row};
 
@@ -522,7 +522,10 @@ fn bind_linear_dw(tape: &mut Tape<MetalBackend>, base: &Qwen35Params<Tensor>) ->
             }
             (MixerParams::Attention(b), MixerParams::Attention(s)) => {
                 b.wq = leaf(&s.wq)?;
-                b.wgate = leaf(&s.wgate)?;
+                b.wgate = match &s.wgate {
+                    Some(g) => Some(leaf(g)?),
+                    None => None,
+                };
                 b.wk = leaf(&s.wk)?;
                 b.wv = leaf(&s.wv)?;
                 b.wo = leaf(&s.wo)?;
@@ -614,6 +617,7 @@ impl LoraTrainer {
                 beta2: 0.999,
                 eps: 1e-8,
                 weight_decay: 0.0,
+                grad_scale: 1.0,
             },
             checkpoint,
             steps: 0,
@@ -686,11 +690,12 @@ impl LoraTrainer {
             self.backward_ms = ms(backward_start.elapsed());
             // With the dW skip a base parameter holding a gradient is a
             // fault; the full-dW variant gives the linears one on purpose.
-            if let Some(i) = vars
+            let held_by = vars
                 .iter()
-                .position(|v| tape.grad(*v).ok().and_then(|g| g.present()).is_some())
-                .filter(|_| !self.variant.full_dw)
-            {
+                .map(|v| tape.grad(*v).map(|g| matches!(g, Grad::Present(_))))
+                .collect::<Result<Vec<bool>, _>>()
+                .map_err(at("base gradient"))?;
+            if let Some(i) = held_by.iter().position(|held| *held).filter(|_| !self.variant.full_dw) {
                 return Err(StepFault {
                     phase: "frozen gradient",
                     error: format!("base parameter {i} holds a gradient"),
@@ -701,10 +706,7 @@ impl LoraTrainer {
             // silent fall back to the skipped backward would be the plain
             // `tape-lora` row under another name.
             if self.variant.full_dw {
-                let held = vars
-                    .iter()
-                    .filter(|v| tape.grad(**v).ok().and_then(|g| g.present()).is_some())
-                    .count();
+                let held = held_by.iter().filter(|held| **held).count();
                 let want = match &self.base {
                     Base::Dense(base) => linear_leaf_count(base),
                     Base::Packed(_) => {
@@ -733,8 +735,8 @@ impl LoraTrainer {
                 .flat_map(|site| std::iter::once(&site.a).chain(&site.b))
                 .map(|v| {
                     tape.take_grad(*v)
-                        .ok()
-                        .and_then(|g| g.present())
+                        .map_err(at("adapter gradient"))?
+                        .present()
                         .ok_or_else(|| StepFault {
                             phase: "adapter gradient",
                             error: "an adapter leaf has no gradient".to_string(),
@@ -1057,12 +1059,7 @@ fn provider_base_identity(path: &std::path::Path) -> BaseIdentity {
             .map(str::to_string)
     });
     let sha256 = blob.unwrap_or_else(|| open_sha256_hex(path).unwrap().1);
-    BaseIdentity {
-        file_name: path.file_name().unwrap().to_string_lossy().into_owned(),
-        sha256,
-        shards: Vec::new(),
-        quantizer: None,
-    }
+    BaseIdentity::single(path.file_name().unwrap().to_string_lossy().into_owned(), sha256, None)
 }
 
 /// One provider step's mean cross-entropy and its two phases' device-complete
@@ -1108,12 +1105,13 @@ fn provider_step(
         .map_err(|e| ("accumulate", format!("{e:?}")))?;
     m.sync().map_err(|e| ("sync accumulate", format!("{e:?}")))?;
     let accumulate_ms = ms(started.elapsed());
-    let hyper = lstep::AdamWHyper {
+    let hyper = lstep::AdamWConfig {
         lr: LORA_LR,
         beta1: 0.9,
         beta2: 0.999,
         eps: 1e-8,
         grad_scale,
+        weight_decay: 0.0,
     };
     let next = p.step_count() + 1;
     let optimizer = Instant::now();
@@ -1180,18 +1178,11 @@ fn tape_provider(snap: &Snapshot, ids: &[u32], mut r: Row, clip: bool) -> Row {
         (targets, adapters)
     };
     r.num("adapter_sites", targets.len() as u64);
-    let open_cfg = OpenConfig {
-        spec,
-        prefix: cfg.tower_prefix.clone(),
-        base_file: None,
-        base_id: provider_base_identity(&weights),
-        base_path: weights,
-        linears: DType::Bf16,
-        table: DType::Bf16,
-        widest: n,
-        chunk: DEFAULT_CE_CHUNK,
-        activations: checkpoint,
-    };
+    let identity = provider_base_identity(&weights);
+    let open_cfg = OpenConfig::new(spec, cfg.tower_prefix.clone(), weights, identity, n)
+        .with_linears(DType::Bf16)
+        .with_table(DType::Bf16)
+        .with_activations(checkpoint);
     let hooks = DeviceHooks {
         freeze: Some(Box::new(|b: &MetalBackend, t: &Tensor| b.freeze_checked(t))),
         rebind: Some(Box::new(|b: &MetalBackend, budget: Budget| b.with_budget(budget))),
@@ -1396,7 +1387,7 @@ fn provider_clip_rounds(
 #[test]
 #[ignore = "opens a Metal runtime; run in the GPU window with --release -- --ignored --test-threads=1"]
 fn gpu_lora_step_trains_only_the_adapters() {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ojas-model/tests/fixtures/qwen35_tiny");
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ojas-metal/tests/fixtures/qwen35_tiny");
     let snap = Snapshot::from_dir(&dir).unwrap();
     let cfg = snap.config.clone();
     let spec = cfg.tape_spec();

@@ -25,6 +25,7 @@ const RMS_NORM: &str = include_str!("../kernels/rms_norm.metal");
 const SOFTCAP_SAMPLE: &str = include_str!("../kernels/softcap_sample.metal");
 const SIMD_GEMM: &str = include_str!("../kernels/matmul_simdgroup.metal");
 const UTILS: &str = include_str!("../kernels/utils.metal");
+const KV_CACHE: &str = include_str!("../kernels/kv_cache.metal");
 const KV_STORE: &str = include_str!("../kernels/kv_store.metal");
 const QKV_ROPE: &str = include_str!("../kernels/rms_qkv_rope.metal");
 const ATTN_DECODE: &str = include_str!("../kernels/flash_attn_decode.metal");
@@ -68,6 +69,7 @@ const DEQUANT_RS: &str = include_str!("../src/dequant.rs");
 const LINEAR_Q_AFFINE: &str = include_str!("../kernels/linear_q_affine.metal");
 const TIMESFM3: &str = include_str!("../kernels/timesfm3.metal");
 const TIMESFM3_RS: &str = include_str!("../src/timesfm3.rs");
+const EXACT_OPS: &str = include_str!("../kernels/exact_ops.metal");
 const WHISPER: &str = include_str!("../kernels/whisper.metal");
 
 /// Every `.metal` file this suite inspects.
@@ -87,6 +89,7 @@ const INSPECTED_KERNELS: &[&str] = &[
     "embedgemma2_text.metal",
     "emeans.metal",
     "encoder_attn.metal",
+    "exact_ops.metal",
     "flash_attn_decode.metal",
     "flash_attn_global_h512.metal",
     "flash_attn_rows.metal",
@@ -101,6 +104,7 @@ const INSPECTED_KERNELS: &[&str] = &[
     "gemv_q8.metal",
     "gqa_decode.metal",
     "i8_w8a8.metal",
+    "kv_cache.metal",
     "kv_store.metal",
     "linear_q_affine.metal",
     "matmul_simdgroup.metal",
@@ -157,6 +161,12 @@ const EXEMPT_KERNELS: &[(&str, &str)] = &[
          representability is the `dispatch.rs` guard already required below.",
     ),
     ("mlp_silu.metal", "Elementwise over a 1D grid, as mlp_gelu_tanh.metal."),
+    (
+        "log_sigmoid.metal",
+        "Elementwise over a 1D grid, as mlp_gelu_tanh.metal: forward and \
+         backward index every buffer by the thread id alone, with no offset \
+         arithmetic.",
+    ),
     (
         "matmul_fixed_order.metal",
         "One output per thread. Every address is a ulong product of the \
@@ -479,6 +489,32 @@ fn attention_and_kv_cache_offsets_are_widened_before_multiplication() {
         KV_STORE,
         "if (dst_offset + count > capacity) return;",
         "KV store bounds test",
+    );
+
+    require(
+        KV_CACHE,
+        "const ulong dst_idx = (ulong)b * cap_span + (ulong)slot * row + (ulong)(r - t * row);",
+        "typed KV ring write offset",
+    );
+    require(
+        KV_CACHE,
+        "const ulong kb = (((ulong)b * cap + j % cap) * kv_heads + kh) * d;",
+        "typed cached attention KV offset",
+    );
+    require(
+        KV_CACHE,
+        "const ulong dst_idx = (ulong)slot * row + (ulong)col;",
+        "paged KV write offset",
+    );
+    require(
+        KV_CACHE,
+        "const ulong kb = (((ulong)phys_blk * block_size + blk_off) * kv_heads + kh) * d;",
+        "paged attention KV pool offset",
+    );
+    require(
+        KV_CACHE,
+        "const ulong at = pb + (ulong)s * (d + 2u);",
+        "KV split-merge partial offset",
     );
 
     require(
@@ -1017,6 +1053,20 @@ fn dequant_affine_offsets_are_widened() {
     forbid(DEQUANT_AFFINE, "const uint first", "dequant_affine first code index");
     forbid(DEQUANT_AFFINE, "const uint group", "dequant_affine group index");
     require(DEQUANT_RS, "if words > u32::MAX as usize {", "dequant host word bound");
+    require(
+        DEQUANT_RS,
+        "if elems > u32::MAX as usize {",
+        "dequant_fp8 host elem bound",
+    );
+    for (needle, what) in [
+        ("if (gid >= n_elems) return;", "fp8 grid guard"),
+        ("const ulong elem = (ulong)gid;", "fp8 elem index"),
+        ("const ulong group = elem >> group_shift;", "fp8 group index"),
+        ("data[(ulong)data_first + elem]", "fp8 data index"),
+        ("scales[(ulong)scales_first + group]", "fp8 scales index"),
+    ] {
+        require(DEQUANT_AFFINE, needle, what);
+    }
     // `plan` drops its whole-word check on this premise: every group size is a power of two, a
     // multiple of 8 and at least 32 (the smallest the kernel is documented and tested for).
     require(
@@ -1401,6 +1451,27 @@ fn timesfm3_addresses_are_widened_and_rows_are_host_capped() {
     require(DISPATCH_RS, "if n > u32::MAX as usize {", label);
     require(TIMESFM3_RS, "pub const MAX_ROWS: usize = 8192;", label);
     require(TIMESFM3_RS, "if rows > MAX_ROWS {", label);
+}
+
+/// Every 2D/3D offset in `exact_ops.metal` widens to `ulong` before multiplying.
+#[test]
+fn exact_ops_offsets_are_widened() {
+    let label = "exact_ops.metal wide offsets";
+    require(EXACT_OPS, "ulong base = (ulong)row * (ulong)dim;", label);
+    require(EXACT_OPS, "ulong off = (ulong)r * (ulong)dim + (ulong)col;", label);
+    require(
+        EXACT_OPS,
+        "if ((ulong)idx >= (ulong)p.total_heads * (ulong)p.time) return;",
+        label,
+    );
+    require(EXACT_OPS, "ulong q_off = (ulong)idx * (ulong)p.dim;", label);
+    require(
+        EXACT_OPS,
+        "ulong kv_head_off = (ulong)kvh * (ulong)p.time * (ulong)p.dim;",
+        label,
+    );
+    require(EXACT_OPS, "ulong base = (ulong)row * (ulong)p.vocab;", label);
+    forbid(EXACT_OPS, "if (idx >= p.total_heads * p.time) return;", label);
 }
 
 /// Every `.metal` file under `kernels/` is either inspected by this file or listed

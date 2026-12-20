@@ -8,8 +8,6 @@
 
 #![cfg(target_os = "macos")]
 
-mod common;
-
 use std::sync::{Mutex, MutexGuard};
 
 use ojas_autograd::{Tape, Var};
@@ -17,10 +15,6 @@ use ojas_core::{Backend, BackendCore, BackendId, Budget, Numerics, OjasError, Te
 use ojas_cpu::CpuBackend;
 use ojas_metal::MetalBackend;
 use ojas_test_support::skip::{open_or_skip, Gpu};
-
-const GRAPH_VOCAB: usize = 7;
-const GRAPH_DIM: usize = 5;
-const GRAPH_ROWS: usize = 3;
 
 fn data(seed: u32, n: usize) -> Vec<f32> {
     (0..n)
@@ -34,6 +28,10 @@ fn data(seed: u32, n: usize) -> Vec<f32> {
 fn bits(t: &Tensor) -> Vec<u32> {
     t.to_f32_vec().unwrap().iter().map(|v| v.to_bits()).collect()
 }
+
+const GRAPH_VOCAB: usize = 7;
+const GRAPH_DIM: usize = 5;
+const GRAPH_ROWS: usize = 3;
 
 struct Graph {
     params: [Var; 3],
@@ -161,11 +159,7 @@ fn metal_seeded_backward_stays_on_the_device_and_agrees_with_the_cpu() {
             "seeded backward read a tensor back"
         );
         for (i, (var, cvar)) in g.params.iter().zip(cg.params).enumerate() {
-            let mut grad = tape
-                .take_grad(*var)
-                .expect("leaf gradient result")
-                .present()
-                .expect("leaf gradient");
+            let mut grad = tape.take_grad(*var).unwrap().present().expect("leaf gradient");
             assert_eq!(grad.device(), Some(BackendId::Metal));
             if let Err(e) = grad.device_buffer_mut() {
                 panic!("the taken Metal gradient is not uniquely owned: {e}");

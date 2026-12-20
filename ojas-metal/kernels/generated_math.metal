@@ -182,6 +182,38 @@ threadgroup_barrier(mem_flags::mem_threadgroup);
 return sh[0];
 }
 
+// a * b and a * (b * c) in the extended-range float: no reordering of the
+// products can overflow an intermediate that the written order keeps finite.
+inline float gen_rescale2(float a, float b) {
+return gen_wide_to_f32(gen_wide_mul(gen_wide_from_f32(a), gen_wide_from_f32(b)));
+}
+
+inline float gen_rescale3(float a, float b, float c) {
+return gen_wide_to_f32(gen_wide_mul(gen_wide_from_f32(a), gen_wide_mul(gen_wide_from_f32(b), gen_wide_from_f32(c))));
+}
+
+// a / b in the extended-range float: the divisor's mantissa is in [1, 2), so a
+// compiler that divides through a reciprocal cannot flush 1 / b to zero when
+// |b| > 2^126.
+inline float gen_quot(float a, float b) {
+return gen_wide_to_f32(gen_wide_div(gen_wide_from_f32(a), gen_wide_from_f32(b)));
+}
+
+// 0.5 * x from the bits (exact; a result below the normal range is the zero of
+// its sign), so `gen_half(p) - gen_half(t)` cannot be refactored into the
+// overflowing 0.5 * (p - t).
+inline float gen_half(float x) {
+const uint w = as_type<uint>(x);
+const uint e = w & 0x7f800000u;
+if (e == 0x7f800000u) {
+return x;
+}
+if (e <= 0x00800000u) {
+return as_type<float>(w & 0x80000000u);
+}
+return as_type<float>(w - 0x00800000u);
+}
+
 // sub_forward: Elementwise subtraction y = a - b.
 kernel void ojas_gen_sub_fwd(
     device const float *x0 [[buffer(0)]],
@@ -586,7 +618,7 @@ kernel void ojas_gen_mse_loss_fwd_partial(
                 const float p = gen_flush_subnormal(x0[i]);
                 const float t = gen_flush_subnormal(x1[i]);
                 if (isfinite(p) && isfinite(t)) {
-                    const float u = precise::divide(0.5f * p - 0.5f * t, m);
+                    const float u = precise::divide(gen_half(p) - gen_half(t), m);
                     const float ua = fmin(fabs(u), 1.0f);
                     acc += ua * ua;
                 }
@@ -620,7 +652,7 @@ kernel void ojas_gen_mse_loss_bwd(
     if (!isfinite(t)) bad_in = true;
     const float d = (p - t);
     const float s = p_scale;
-    const float _y0_v = ((isfinite(d)) ? ((s * d)) : (((s * p) - (s * t))));
+    const float _y0_v = ((isfinite(d)) ? ((s * d)) : ((gen_wide_to_f32(gen_wide_mul(gen_wide_from_f32(s), gen_wide_from_f32(p))) - gen_wide_to_f32(gen_wide_mul(gen_wide_from_f32(s), gen_wide_from_f32(t))))));
     if (!isfinite(_y0_v)) bad_out = true;
     y0[i] = gen_flush_subnormal(_y0_v);
     if (bad_in) atomic_store_explicit(&st[GEN_ST_IN], 1u, memory_order_relaxed);
@@ -652,7 +684,7 @@ kernel void ojas_gen_l1_loss_fwd_partial(
                 const float p = gen_flush_subnormal(x0[i]);
                 const float t = gen_flush_subnormal(x1[i]);
                 if (isfinite(p) && isfinite(t)) {
-                    const float u = precise::divide(0.5f * p - 0.5f * t, m);
+                    const float u = precise::divide(gen_half(p) - gen_half(t), m);
                     const float ua = fmin(fabs(u), 1.0f);
                     acc += ua;
                 }
@@ -723,7 +755,7 @@ kernel void ojas_gen_huber_loss_fwd_partial(
                 const float p = gen_flush_subnormal(x0[i]);
                 const float t = gen_flush_subnormal(x1[i]);
                 if (isfinite(p) && isfinite(t)) {
-                    const float u = precise::divide(0.5f * p - 0.5f * t, m);
+                    const float u = precise::divide(gen_half(p) - gen_half(t), m);
                     const float ua = fmin(fabs(u), 1.0f);
                     if (quad_only) {
                         acc += 0.5f * (ua * ua);
@@ -1715,7 +1747,7 @@ if (!isfinite(res)) atomic_store_explicit(&st[GEN_ST_OUT], 1u, memory_order_rela
 out[0] = gen_flush_subnormal(res);
 }
 }
-// Pass 1 stage 1 of two-pass max-rescaled loss reduction: max |0.5 * p - 0.5 * t| per chunk.
+// Pass 1 stage 1 of two-pass max-rescaled loss reduction: max |p / 2 - t / 2| per chunk.
 kernel void ojas_gen_diff_max_partial(
 device const float *x0 [[buffer(0)]],
 device const float *x1 [[buffer(1)]],
@@ -1739,7 +1771,7 @@ const float t = gen_flush_subnormal(x1[i]);
 if (!isfinite(p) || !isfinite(t)) {
 bad_in = true;
 } else {
-m_acc = fmax(m_acc, fabs(0.5f * p - 0.5f * t));
+m_acc = fmax(m_acc, fabs(gen_half(p) - gen_half(t)));
 }
 }
 }
@@ -1798,17 +1830,17 @@ if (m > 0.0f) {
 const float mean = precise::divide(total, n_f32);
 if (loss_kind == 0u) {
 const float s = 2.0f * m;
-res = s * (s * mean);
+res = gen_rescale3(s, s, mean);
 } else if (loss_kind == 1u) {
-res = (2.0f * mean) * m;
+res = gen_rescale2(2.0f * mean, m);
 } else {
 if (0.5f * delta >= m) {
 const float s = 2.0f * m;
-res = s * (s * mean);
+res = gen_rescale3(s, s, mean);
 } else if (delta <= 1.0f) {
-res = ((2.0f * delta) * mean) * m;
+res = gen_rescale2((2.0f * delta) * mean, m);
 } else {
-res = ((2.0f * mean) * m) * delta;
+res = gen_rescale3(delta, 2.0f * mean, m);
 }
 }
 }

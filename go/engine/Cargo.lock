@@ -100,12 +100,12 @@ dependencies = [
 [[package]]
 name = "ojas-core"
 version = "0.1.0"
-source = "git+https://github.com/bharathvbcr/ojas.git?rev=c1d2114e7c30c6db879eb152adf8b064d542b61a#c1d2114e7c30c6db879eb152adf8b064d542b61a"
+source = "git+https://github.com/bharathvbcr/ojas.git?rev=c37f43f636cc87b70b00e5f6361ac0bb799196f4#c37f43f636cc87b70b00e5f6361ac0bb799196f4"
 
 [[package]]
 name = "ojas-io"
 version = "0.1.0"
-source = "git+https://github.com/bharathvbcr/ojas.git?rev=c1d2114e7c30c6db879eb152adf8b064d542b61a#c1d2114e7c30c6db879eb152adf8b064d542b61a"
+source = "git+https://github.com/bharathvbcr/ojas.git?rev=c37f43f636cc87b70b00e5f6361ac0bb799196f4#c37f43f636cc87b70b00e5f6361ac0bb799196f4"
 dependencies = [
  "ojas-core",
  "ojas-simd",
@@ -114,7 +114,7 @@ dependencies = [
 [[package]]
 name = "ojas-simd"
 version = "0.1.0"
-source = "git+https://github.com/bharathvbcr/ojas.git?rev=c1d2114e7c30c6db879eb152adf8b064d542b61a#c1d2114e7c30c6db879eb152adf8b064d542b61a"
+source = "git+https://github.com/bharathvbcr/ojas.git?rev=c37f43f636cc87b70b00e5f6361ac0bb799196f4#c37f43f636cc87b70b00e5f6361ac0bb799196f4"
 
 [[package]]
 name = "static_assertions"

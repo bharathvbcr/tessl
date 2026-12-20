@@ -521,12 +521,31 @@ pub fn run(rt: &Arc<GpuRuntime>, ledger: &mut Ledger) {
         let want_scale: Vec<f32> = a.iter().map(|&v| v * scale).collect();
         bits_eq("exact_scale_fwd_f32", &by.contents_f32()[..n], &want_scale);
 
-        // Strided unary (transposed [2, 4] -> [4, 2] sigmoid) and strided binary (add).
+        // Strided unary (transposed [2, 4] -> [4, 2] sigmoid) and strided binary
+        // (add): output (i, j) reads element i + 4 j of each [2, 4] input. Each
+        // result is compared bit for bit, inside its credit, with the host
+        // value of the same arithmetic: the CPU Exact sigmoid on
+        // `ojas_core::exp_exact` (what `exact_sigmoid` computes) and an f32 add.
+        let transposed = |v: &[f32]| -> Vec<f32> { (0..4).flat_map(|i| (0..2).map(move |j| v[i + 4 * j])).collect() };
+        let exact_sigmoid = |x: f32| -> f32 {
+            if x >= 0.0 {
+                1.0 / (1.0 + ojas_core::exp_exact(-x))
+            } else {
+                let e = ojas_core::exp_exact(x);
+                e / (1.0 + e)
+            }
+        };
         let u_geom: Vec<u32> = vec![4, 2, 1, 4];
         ledger.credit(rt, "exact_strided_unary", &["exact_strided_unary"], || {
             ok(
                 "exact_strided_unary",
                 exact_ops::strided_unary_f32(rt, &ba, 0, &u_geom, &by, 0, n as u32, 2, 2, 0, 0.0, &bstatus, 0),
+            );
+            let want: Vec<f32> = transposed(&a).into_iter().map(exact_sigmoid).collect();
+            bits_eq(
+                "exact_strided_unary (transposed sigmoid)",
+                &by.contents_f32()[..n],
+                &want,
             );
         });
         let b_geom: Vec<u32> = vec![4, 2, 1, 4, 1, 4];
@@ -535,6 +554,8 @@ pub fn run(rt: &Arc<GpuRuntime>, ledger: &mut Ledger) {
                 "exact_strided_binary",
                 exact_ops::strided_binary_f32(rt, &ba, 0, &bb, 0, &b_geom, &by, 0, n as u32, 2, 0, 0, &bstatus, 0),
             );
+            let want: Vec<f32> = transposed(&a).iter().zip(transposed(&b)).map(|(&x, y)| x + y).collect();
+            bits_eq("exact_strided_binary (transposed add)", &by.contents_f32()[..n], &want);
         });
         assert_eq!(
             bstatus.contents_u32()[0],

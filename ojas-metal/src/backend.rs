@@ -1880,13 +1880,20 @@ impl MetalBackend {
 
     /// Dispatches a strided unary forward op.
     ///
-    /// Under [`Numerics::Exact`], `relu_forward` (`mode == 0`), `silu_forward`
-    /// (`mode == 1`), `sigmoid_forward` (`mode == 2`), and `scale_forward`
-    /// (`mode == 6`) route to `exact_strided_unary` using `exact_sigmoid` for
-    /// sigmoid/SiLU and non-finite fault reporting; unsupported modes fail
-    /// closed via [`Self::refuse_non_exact`]. As with other Metal
-    /// `Numerics::Exact` kernels, Apple GPU flushes f32 subnormals to zero, so
-    /// bit-identity with CPU `Exact` holds on normal values.
+    /// Under [`Numerics::Exact`], `relu_forward` (`mode == 0`) and
+    /// `scale_forward` (`mode == 6`) route to `exact_strided_unary` with
+    /// non-finite fault reporting; other unsupported modes fail closed via
+    /// [`Self::refuse_non_exact`]. As with other Metal `Numerics::Exact`
+    /// kernels, Apple GPU flushes f32 subnormals to zero, so bit-identity with
+    /// CPU `Exact` holds on normal values.
+    ///
+    /// `silu_forward` (`mode == 1`) and `sigmoid_forward` (`mode == 2`) keep
+    /// their pre-`301b0777` refusal under `Numerics::Exact`: an F16 input is a
+    /// dtype error and a non-contiguous F32 view is refused as not supported.
+    /// `exact_strided_unary` forms them in f32 (`v * exact_sigmoid(v)`, as the
+    /// contiguous kernels and CPU Exact's contiguous path do), but CPU Exact's
+    /// strided path forms them in f64 and rounds once, so the two differ by an
+    /// ulp on ordinary inputs (`tests/strided_pointwise.rs`).
     fn strided_unary_op(
         &self,
         op: &'static str,
@@ -1900,6 +1907,16 @@ impl MetalBackend {
             self.refuse_non_exact(op)?;
         }
         let xa = self.arg_strided(op, input)?;
+        if exact && matches!(mode, 1 | 2) {
+            if input.dtype() != DType::F32 {
+                return Err(OjasError::Dtype {
+                    op,
+                    expected: DType::F32,
+                    got: input.dtype(),
+                });
+            }
+            return Err(shape(op, "non-contiguous view is not supported"));
+        }
         let rank = u32_dim(op, dims.shape.len())?;
         u32_dim(op, dims.elems)?;
         let is_f16 = u32::from(input.dtype() == DType::F16);

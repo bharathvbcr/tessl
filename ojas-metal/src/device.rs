@@ -7118,6 +7118,7 @@ impl Worker {
             &self.rt, &xv.buf, xv.off, &wv.buf, wv.off, &y.buf, y.off, rows, dim, eps, &st.buf, st.off,
         )
         .map_err(metal_err)?;
+        self.waits.note_kernel("exact_rms_norm_fwd_f32");
         Ok(self.keep(vec![y]))
     }
 
@@ -7137,6 +7138,8 @@ impl Worker {
             &self.rt, &xv.buf, xv.off, &rstd.buf, &gv.buf, gv.off, &gw.buf, gw.off, rows, dim, &st.buf, st.off,
         )
         .map_err(metal_err)?;
+        self.waits.note_kernel("exact_rms_norm_bwd_dx_f32");
+        self.waits.note_kernel("exact_rms_norm_bwd_dw_f32");
         Ok(self.keep(vec![gx, gw]))
     }
 
@@ -7147,6 +7150,7 @@ impl Worker {
         let st = self.status(OP)?;
         tessl::exact_ops::softmax_fwd_f32(&self.rt, &xv.buf, xv.off, &y.buf, y.off, rows, dim, &st.buf, st.off)
             .map_err(metal_err)?;
+        self.waits.note_kernel("exact_softmax_fwd_f32");
         Ok(self.keep(vec![y]))
     }
 
@@ -7159,6 +7163,7 @@ impl Worker {
             &self.rt, &yv.buf, yv.off, &gv.buf, gv.off, &gx.buf, gx.off, rows, dim, &st.buf, st.off,
         )
         .map_err(metal_err)?;
+        self.waits.note_kernel("exact_softmax_bwd_f32");
         Ok(self.keep(vec![gx]))
     }
 
@@ -7195,6 +7200,7 @@ impl Worker {
             &st.buf, st.off,
         )
         .map_err(metal_err)?;
+        self.waits.note_kernel("exact_causal_sdpa_fwd_f32");
         Ok(self.keep(vec![out, lse]))
     }
 
@@ -7237,6 +7243,7 @@ impl Worker {
             gyv.off, &delta.buf, &gq.buf, gq.off, &gk.buf, gk.off, &gv.buf, gv.off, params, &st.buf, st.off,
         )
         .map_err(metal_err)?;
+        self.waits.note_kernel("exact_causal_sdpa_bwd_f32");
         Ok(self.keep(vec![gq, gk, gv]))
     }
 
@@ -7277,6 +7284,8 @@ impl Worker {
         .map_err(metal_err)?;
         tessl::exact_ops::ce_fwd_mean_f32(&self.rt, &row_loss.buf, &out.buf, out.off, rows, denom, &st.buf, st.off)
             .map_err(metal_err)?;
+        self.waits.note_kernel("exact_ce_fwd_rows_f32");
+        self.waits.note_kernel("exact_ce_fwd_mean_f32");
         Ok(self.keep(vec![out]))
     }
 
@@ -7306,6 +7315,7 @@ impl Worker {
             &self.rt, &lv.buf, lv.off, &tv.buf, tv.off, &grad.buf, grad.off, params, &st.buf, st.off,
         )
         .map_err(metal_err)?;
+        self.waits.note_kernel("exact_ce_bwd_f32");
         Ok(self.keep(vec![grad]))
     }
 
@@ -7322,6 +7332,7 @@ impl Worker {
         let n = u32_of(xv.n)?;
         tessl::exact_ops::unary_f32(&self.rt, kernel, &xv.buf, xv.off, &y.buf, y.off, n, &st.buf, st.off)
             .map_err(metal_err)?;
+        self.waits.note_kernel(kernel);
         Ok(self.keep(vec![y]))
     }
 
@@ -7342,6 +7353,7 @@ impl Worker {
             &self.rt, kernel, &av.buf, av.off, &bv.buf, bv.off, &y.buf, y.off, n, &st.buf, st.off,
         )
         .map_err(metal_err)?;
+        self.waits.note_kernel(kernel);
         Ok(self.keep(vec![y]))
     }
 
@@ -7353,6 +7365,7 @@ impl Worker {
         let n = u32_of(xv.n)?;
         tessl::exact_ops::scale_fwd_f32(&self.rt, &xv.buf, xv.off, &y.buf, y.off, n, scale, &st.buf, st.off)
             .map_err(metal_err)?;
+        self.waits.note_kernel("exact_scale_fwd_f32");
         Ok(self.keep(vec![y]))
     }
 
@@ -7384,6 +7397,7 @@ impl Worker {
             &self.rt, &xbuf, x.off, geom, &out.buf, out.off, n, rank, mode, is_f16, scalar, &st.buf, st.off,
         )
         .map_err(metal_err)?;
+        self.waits.note_kernel("exact_strided_unary");
         Ok(self.keep(vec![out]))
     }
 
@@ -7414,6 +7428,7 @@ impl Worker {
             &self.rt, &abuf, a.off, &bbuf, b.off, geom, &out.buf, out.off, n, rank, mode, flags, &st.buf, st.off,
         )
         .map_err(metal_err)?;
+        self.waits.note_kernel("exact_strided_binary");
         Ok(self.keep(vec![out]))
     }
 
@@ -7439,6 +7454,7 @@ impl Worker {
             f64_scalars,
         )
         .map_err(metal_err)?;
+        self.waits.note_kernel("exact_adamw_step_f32");
         Ok(Reply::Done)
     }
 

@@ -1289,10 +1289,15 @@ impl MetalBackend {
     /// thread has encoded since it opened, shared by every clone: what ran,
     /// where a planner query such as `attention_saving_kernel` says what would.
     /// Counted when the kernel is encoded, so read it after `sync`. It counts
-    /// only Ojas's own pipelines, the ones the device thread's `k1`, `k2` and
-    /// `ktg` helpers dispatch; kernels tessl dispatches (`encoder_attn`, the
-    /// GEMMs) are not counted and read 0 here. Telemetry for tests and
-    /// benches, not a stable API.
+    /// Ojas's own pipelines, the ones the device thread's `k1`, `k2` and
+    /// `ktg` helpers dispatch, plus the tessl kernels the device thread names
+    /// as it encodes them: the fixed-order GEMMs (`matmul_fixed_order_*_f32`)
+    /// and the `Numerics::Exact` kernels of `tessl::exact_ops`, under the
+    /// pipeline name (`exact_softmax_fwd_f32`, `exact_strided_unary`, ...; a
+    /// multi-pipeline op such as `exact_causal_sdpa_bwd_f32` counts once per
+    /// call). Other kernels tessl dispatches (`encoder_attn`, the fast GEMMs)
+    /// are not counted and read 0 here. Telemetry for tests and benches, not a
+    /// stable API.
     #[doc(hidden)]
     pub fn kernel_dispatches(&self, name: &str) -> u64 {
         self.link.kernel_dispatches(name)

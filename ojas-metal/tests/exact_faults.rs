@@ -6,10 +6,13 @@
 //! 2. `adamw_step` on Metal `Numerics::Exact` propagates `bad_flag` asynchronously
 //!    through the status slab, returns `OjasError::NonFinite`, and leaves parameters
 //!    and moments unmodified.
-//! 3. Non-contiguous `F32` and `F16` inputs to exact pointwise ops (and non-contiguous
-//!    or broadcasted inputs to `mul_backward` and `residual_add_backward`) fail closed
-//!    with `OjasError::Unsupported` under `Numerics::Exact` while `Numerics::Fast`
-//!    continues to succeed.
+//!
+//! Strided, broadcast and `F16` operands under `Numerics::Exact` are covered in
+//! `strided_pointwise.rs`: `relu_forward`, `scale_forward`, `mul_forward` and
+//! `residual_add_forward` run them on `exact_strided_unary`/`exact_strided_binary`
+//! bit for bit with CPU Exact, while `silu_forward` and `sigmoid_forward` refuse
+//! a non-contiguous `F32` view (`Shape`) or an `F16` input (`Dtype`), because
+//! CPU Exact's strided path rounds them differently.
 
 #![cfg(target_os = "macos")]
 

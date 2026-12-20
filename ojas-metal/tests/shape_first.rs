@@ -821,6 +821,10 @@ fn a_sibling_handle_runs_well_formed_calls_on_the_pools_tensors() {
 
 /// Decision 4: contiguity is the backend's and comes after the validator,
 /// so a non-contiguous device view in a malformed call reports the shape.
+/// Well formed, the view runs (ojas `301b0777`: strided elementwise operands)
+/// and matches the CPU on the same view, at `vision_ops.rs`'s binary
+/// tolerance (`strided_pointwise.rs` holds the strided kernels to the CPU
+/// across ops, broadcasts, offsets and F16).
 #[test]
 fn a_non_contiguous_view_in_a_malformed_call_reports_the_validator_error() {
     let g = MetalBackend::new(Budget::new(1 << 24)).expect("Metal device");
@@ -831,27 +835,27 @@ fn a_non_contiguous_view_in_a_malformed_call_reports_the_validator_error() {
     let want = format!("{:?}", mul_forward_dims(&transposed, &y).unwrap_err());
     let got = format!("{:?}", g.mul_forward(&transposed, &y).unwrap_err());
     assert_eq!(got, want);
-    // Well formed, it is refused for the layout, as before.
+    let cpu = common::cpu();
+    let host_transposed = f(&[2, 3]).view(&[3, 2], &[1, 3], 0).unwrap();
+    let want = cpu.mul_forward(&host_transposed, &f(&[3, 2])).unwrap();
     let z = g.upload(&f(&[3, 2])).unwrap();
-    match g.mul_forward(&transposed, &z) {
-        Err(OjasError::Shape { detail, .. }) => {
-            assert_eq!(detail, "non-contiguous view is not supported")
-        }
-        other => panic!("{other:?}"),
-    }
+    let got = g.mul_forward(&transposed, &z).unwrap();
     g.sync().unwrap();
+    common::same_tensor("mul on a transposed view", &got, &want, 1e-4, 1e-4);
 }
 
 /// D17: `ojas_core::permute_dims` refuses a zero axis, so an empty device
-/// view gets the validator's error before placement or dispatch.
+/// view gets the validator's error before placement or dispatch: the same
+/// error, whatever its detail text says (ojas `18c69959` added the shape).
 #[test]
 fn permute_refuses_an_empty_device_view() {
     let g = MetalBackend::new(Budget::new(1 << 24)).expect("Metal device");
     let x = g.upload(&f(&[2, 3])).unwrap();
     let empty = x.view(&[0, 3], &[3, 1], 0).unwrap();
+    let want = format!("{:?}", permute_dims(&empty, &[1, 0]).unwrap_err());
     match g.permute(&empty, &[1, 0]) {
-        Err(OjasError::Shape { op: "permute", detail }) => assert_eq!(detail, "empty tensor"),
-        other => panic!("expected Shape(empty tensor), got {other:?}"),
+        Err(e @ OjasError::Shape { op: "permute", .. }) => assert_eq!(format!("{e:?}"), want),
+        other => panic!("expected the validator's Shape refusal {want}, got {other:?}"),
     }
     g.sync().unwrap();
 }

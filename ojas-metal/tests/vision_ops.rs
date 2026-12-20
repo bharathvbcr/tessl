@@ -270,10 +270,16 @@ fn the_ops_refuse_what_the_validators_refuse_before_any_device_work() {
         ),
         "linear_backward_weight",
     );
-    // A transposed view is not read in storage order.
-    let base = up(&m, &rand(&[3, 4], 9, 1.0));
+    // A transposed view is read through its strides by tanh (ojas
+    // `301b0777`), matching the CPU on the same view; reduce_sum still
+    // refuses it for its layout.
+    let host_base = rand(&[3, 4], 9, 1.0);
+    let base = up(&m, &host_base);
     let view = base.view(&[4, 3], &[1, 4], 0).expect("view");
-    is_shape_refusal(m.tanh_forward(&view), "tanh_forward");
+    let host_view = host_base.view(&[4, 3], &[1, 4], 0).expect("host view");
+    let want = ok("cpu tanh on the view", cpu().tanh_forward(&host_view));
+    let got = ok("metal tanh on the view", m.tanh_forward(&view));
+    same_tensor("tanh_forward on a transposed view", &got, &want, ATOL, RTOL);
     is_shape_refusal(m.reduce_sum(&view, 0), "reduce_sum");
     // A host tensor is a placement error, not a silent upload.
     match m.tanh_forward(&rand(&[2, 3], 10, 1.0)) {

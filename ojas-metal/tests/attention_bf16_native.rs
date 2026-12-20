@@ -23,6 +23,15 @@ fn to_bf16_dev(m: &MetalBackend, host: &ojas_core::Tensor) -> ojas_core::Tensor 
     ok("to_bf16", m.to_bf16(&dev_f32))
 }
 
+/// `same_tensor` takes its reference on the host (it reads it with
+/// `to_f32_vec`, which refuses a device tensor). The f32 reference here is the
+/// Metal f32 run, so it is downloaded first; `got` stays on the device, as the
+/// residency check in `same_tensor` requires.
+fn same_as_device(what: &str, got: &ojas_core::Tensor, want: &ojas_core::Tensor, atol: f32, rtol: f32) {
+    let want_host = ok(what, want.to_host(&ojas_core::Budget::new(8 * GIB)));
+    same_tensor(what, got, &want_host, atol, rtol);
+}
+
 #[test]
 fn native_bf16_causal_sdpa_forward_and_backward_match_f32_within_bf16_tol() {
     let m = metal();
@@ -65,11 +74,11 @@ fn native_bf16_causal_sdpa_forward_and_backward_match_f32_within_bf16_tol() {
         ok("sync bf16", m_bf16.sync());
 
         let tag = format!("sdpa[{b},{h}/{hkv},{t},{d},w={window:?}]");
-        same_tensor(&format!("{tag} y"), &yb, &yf, 3e-2, 3e-2);
-        same_tensor(&format!("{tag} lse"), &lseb, &lsef, 3e-2, 3e-2);
-        same_tensor(&format!("{tag} dq"), &dqb, &dqf, 5e-2, 5e-2);
-        same_tensor(&format!("{tag} dk"), &dkb, &dkf, 5e-2, 5e-2);
-        same_tensor(&format!("{tag} dv"), &dvb, &dvf, 5e-2, 5e-2);
+        same_as_device(&format!("{tag} y"), &yb, &yf, 3e-2, 3e-2);
+        same_as_device(&format!("{tag} lse"), &lseb, &lsef, 3e-2, 3e-2);
+        same_as_device(&format!("{tag} dq"), &dqb, &dqf, 5e-2, 5e-2);
+        same_as_device(&format!("{tag} dk"), &dkb, &dkf, 5e-2, 5e-2);
+        same_as_device(&format!("{tag} dv"), &dvb, &dvf, 5e-2, 5e-2);
     }
 }
 
@@ -124,12 +133,12 @@ fn native_bf16_general_attention_forward_and_backward_cover_masks_bias_and_split
     ok("sync f32", m.sync());
     ok("sync bf16", m_bf16.sync());
 
-    same_tensor("gen bf16 y", &yb, &yf, 3e-2, 3e-2);
-    same_tensor("gen bf16 lse", &lseb, &lsef, 3e-2, 3e-2);
-    same_tensor("gen bf16 dq", &gb.q, &gf.q, 5e-2, 5e-2);
-    same_tensor("gen bf16 dk", &gb.k, &gf.k, 5e-2, 5e-2);
-    same_tensor("gen bf16 dv", &gb.v, &gf.v, 5e-2, 5e-2);
-    same_tensor(
+    same_as_device("gen bf16 y", &yb, &yf, 3e-2, 3e-2);
+    same_as_device("gen bf16 lse", &lseb, &lsef, 3e-2, 3e-2);
+    same_as_device("gen bf16 dq", &gb.q, &gf.q, 5e-2, 5e-2);
+    same_as_device("gen bf16 dk", &gb.k, &gf.k, 5e-2, 5e-2);
+    same_as_device("gen bf16 dv", &gb.v, &gf.v, 5e-2, 5e-2);
+    same_as_device(
         "gen bf16 dbias",
         gb.bias.as_ref().unwrap(),
         gf.bias.as_ref().unwrap(),

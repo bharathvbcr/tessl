@@ -30,8 +30,7 @@
 
 mod common;
 
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::PathBuf;
 
 use common::*;
 use ojas_core::backend_contract::check_adamw;
@@ -148,72 +147,10 @@ kernel void ref_adamw_classify(
 }
 "#;
 
-fn xcrun(args: &[&str]) -> String {
-    let mut cmd = Command::new("xcrun");
-    if std::env::var_os("DEVELOPER_DIR").is_none() {
-        let xcode = "/Applications/Xcode.app/Contents/Developer";
-        if Path::new(xcode).is_dir() {
-            cmd.env("DEVELOPER_DIR", xcode);
-        }
-    }
-    let out = cmd
-        .args(args)
-        .output()
-        .unwrap_or_else(|e| panic!("xcrun {args:?}: {e}"));
-    assert!(
-        out.status.success(),
-        "xcrun {args:?} failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
-}
-
 /// Compile [`REFERENCE_MSL`] the way `build.rs` compiles the production
 /// kernels and return the metallib's path.
 fn build_reference_metallib() -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("adamw_msl_parity");
-    std::fs::create_dir_all(&dir).expect("create the scratch directory");
-    let src = dir.join("adamw_reference.metal");
-    let air = dir.join("adamw_reference.air");
-    let lib = dir.join("adamw_reference.metallib");
-    std::fs::write(&src, REFERENCE_MSL).expect("write the reference kernel");
-    let sdk = xcrun(&["--sdk", "macosx", "--show-sdk-path"]);
-    let metal = xcrun(&["-f", "metal"]);
-    let metallib = xcrun(&["-f", "metallib"]);
-    let mut compile = Command::new(&metal);
-    if std::env::var_os("DEVELOPER_DIR").is_none() {
-        let xcode = "/Applications/Xcode.app/Contents/Developer";
-        if Path::new(xcode).is_dir() {
-            compile.env("DEVELOPER_DIR", xcode);
-        }
-    }
-    let status = compile
-        .args([
-            "-std=metal4.0",
-            "-O2",
-            "-ffp-contract=off",
-            "-fmetal-math-mode=safe",
-            "-isysroot",
-            &sdk,
-            "-mmacosx-version-min=26.0",
-            "-c",
-        ])
-        .arg(&src)
-        .arg("-o")
-        .arg(&air)
-        .status()
-        .expect("spawn metal");
-    assert!(status.success(), "the reference kernel failed to compile");
-    let mut link = Command::new(&metallib);
-    if std::env::var_os("DEVELOPER_DIR").is_none() {
-        let xcode = "/Applications/Xcode.app/Contents/Developer";
-        if Path::new(xcode).is_dir() {
-            link.env("DEVELOPER_DIR", xcode);
-        }
-    }
-    let status = link.arg(&air).arg("-o").arg(&lib).status().expect("spawn metallib");
-    assert!(status.success(), "the reference metallib failed to link");
-    lib
+    compile_test_metallib("adamw_reference", REFERENCE_MSL, &[])
 }
 
 /// The retired scalar struct, formed as `adamw_scalars` formed it. `None`

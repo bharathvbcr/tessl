@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
@@ -33,6 +35,80 @@ pub fn bounded_within<T: Send + 'static>(what: &str, bound: Duration, f: impl Fn
         Err(mpsc::RecvTimeoutError::Timeout) => panic!("{what}: no result in {bound:?}; it hung"),
         Err(mpsc::RecvTimeoutError::Disconnected) => panic!("{what}: the helper thread panicked"),
     }
+}
+
+/// `tool` (`xcrun`, or a path `xcrun -f` returned) as a command, with
+/// `DEVELOPER_DIR` pointed at the Xcode app when the caller left it unset and
+/// the app is installed, so the Metal toolchain is found under a
+/// Command Line Tools selection too.
+fn xcode_command(tool: &str) -> Command {
+    let mut cmd = Command::new(tool);
+    if std::env::var_os("DEVELOPER_DIR").is_none() {
+        let xcode = "/Applications/Xcode.app/Contents/Developer";
+        if Path::new(xcode).is_dir() {
+            cmd.env("DEVELOPER_DIR", xcode);
+        }
+    }
+    cmd
+}
+
+/// `xcrun args`' trimmed stdout; panics when it fails.
+pub fn xcrun(args: &[&str]) -> String {
+    let out = xcode_command("xcrun")
+        .args(args)
+        .output()
+        .unwrap_or_else(|e| panic!("xcrun {args:?}: {e}"));
+    assert!(
+        out.status.success(),
+        "xcrun {args:?} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+/// Compile `source` to a metallib with the flags `build.rs` gives ojas-metal's
+/// kernels (`-std=metal4.0 -O2 -ffp-contract=off -fmetal-math-mode=safe`,
+/// macOS 26), searching `include_dirs` for its `#include`s, and return the
+/// metallib's path under `CARGO_TARGET_TMPDIR/<stem>/`.
+pub fn compile_test_metallib(stem: &str, source: &str, include_dirs: &[&Path]) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(stem);
+    std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("create {}: {e}", dir.display()));
+    let src = dir.join(format!("{stem}.metal"));
+    let air = dir.join(format!("{stem}.air"));
+    let lib = dir.join(format!("{stem}.metallib"));
+    std::fs::write(&src, source).unwrap_or_else(|e| panic!("write {}: {e}", src.display()));
+    let sdk = xcrun(&["--sdk", "macosx", "--show-sdk-path"]);
+    let metal = xcrun(&["-f", "metal"]);
+    let metallib = xcrun(&["-f", "metallib"]);
+    let mut compile = xcode_command(&metal);
+    compile.args([
+        "-std=metal4.0",
+        "-O2",
+        "-ffp-contract=off",
+        "-fmetal-math-mode=safe",
+        "-isysroot",
+        &sdk,
+        "-mmacosx-version-min=26.0",
+    ]);
+    for inc in include_dirs {
+        compile.arg("-I").arg(inc);
+    }
+    let status = compile
+        .arg("-c")
+        .arg(&src)
+        .arg("-o")
+        .arg(&air)
+        .status()
+        .expect("spawn metal");
+    assert!(status.success(), "{stem}: the test kernel failed to compile");
+    let status = xcode_command(&metallib)
+        .arg(&air)
+        .arg("-o")
+        .arg(&lib)
+        .status()
+        .expect("spawn metallib");
+    assert!(status.success(), "{stem}: the test metallib failed to link");
+    lib
 }
 
 pub const CAP: u64 = 16 << 20;

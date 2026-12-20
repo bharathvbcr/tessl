@@ -71,6 +71,7 @@ pub enum CbReplayApiGap {
 }
 
 impl CbReplayApiGap {
+    /// Returns a human-readable description of this command-buffer replay API gap.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Mtl4CbHasNoReplayApi => {
@@ -110,11 +111,14 @@ pub fn cb_replay_api_gap_summary() -> String {
 /// Which ping-pong slot is active for record / replay bookkeeping.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CbSlot {
+    /// First ping-pong command-buffer slot (index 0).
     A = 0,
+    /// Second ping-pong command-buffer slot (index 1).
     B = 1,
 }
 
 impl CbSlot {
+    /// Returns the opposite ping-pong slot (`A <-> B`).
     pub fn peer(self) -> Self {
         match self {
             CbSlot::A => CbSlot::B,
@@ -122,6 +126,7 @@ impl CbSlot {
         }
     }
 
+    /// Returns the zero-based array index (`0` or `1`) for this slot.
     pub fn index(self) -> usize {
         self as usize
     }
@@ -143,6 +148,7 @@ pub enum CbReplayPhase {
 /// One half of the A/B pair.
 #[derive(Clone, Debug)]
 pub struct CbReplaySlot {
+    /// Current lifecycle phase of this command-buffer slot.
     pub phase: CbReplayPhase,
     /// Generation counter bumped on each successful `begin_record`.
     pub generation: u64,
@@ -205,6 +211,7 @@ impl Default for PingPongCbReplay {
 }
 
 impl PingPongCbReplay {
+    /// Creates a new ping-pong replay coordinator with both slots initially idle.
     pub fn new() -> Self {
         Self {
             slots: [CbReplaySlot::default(), CbReplaySlot::default()],
@@ -227,18 +234,22 @@ impl PingPongCbReplay {
         self
     }
 
+    /// Returns the currently active ping-pong slot.
     pub fn active_slot(&self) -> CbSlot {
         self.active
     }
 
+    /// Returns the state of the specified command-buffer slot.
     pub fn slot(&self, s: CbSlot) -> &CbReplaySlot {
         &self.slots[s.index()]
     }
 
+    /// Returns the number of live (non-replayed) command-buffer encodes performed.
     pub fn live_encodes(&self) -> u64 {
         self.live_encodes
     }
 
+    /// Returns the number of replay attempts rejected because replay is not wired.
     pub fn not_wired_hits(&self) -> u64 {
         self.not_wired_hits
     }
@@ -259,6 +270,7 @@ impl PingPongCbReplay {
         self.layer_live_replays
     }
 
+    /// Returns true if an encoded [`crate::decode_icb::DecodeIcb`] is attached and ready.
     pub fn decode_icb_wired(&self) -> bool {
         self.decode_icb.as_ref().map(|d| d.encoded()).unwrap_or(false)
     }
@@ -268,6 +280,7 @@ impl PingPongCbReplay {
         self.decode_icb.as_ref().map(|d| d.is_layer_graph()).unwrap_or(false)
     }
 
+    /// Returns a reference to the attached [`crate::decode_icb::DecodeIcb`], if any.
     pub fn decode_icb(&self) -> Option<&crate::decode_icb::DecodeIcb> {
         self.decode_icb.as_ref()
     }
@@ -507,11 +520,16 @@ impl PingPongCbReplay {
     }
 }
 
+/// Errors returned by [`PingPongCbReplay`] state transitions.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CbReplayError {
+    /// Attempted to begin recording into a slot that is already recording.
     AlreadyRecording,
+    /// Attempted to finish recording a slot that is not in the recording phase.
     NotRecording,
+    /// Attempted to submit or replay a slot that is not in the ready phase.
     NotReady,
+    /// Attempted to mutate or reuse a slot whose command buffer is still in flight.
     InFlight,
     /// True encode-once / ICB path not connected to `GpuRuntime` yet.
     /// See [`survey_cb_replay_api_gaps`].

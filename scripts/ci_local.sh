@@ -22,6 +22,10 @@ echo "==> sibling checkouts (ojas), before anything that would fail confusingly 
 echo "==> fmt (tessl's own packages; see scripts/fmt_check.sh for why not --all)"
 ./scripts/fmt_check.sh
 
+echo "==> benchmark provenance (CI: bench-provenance job; device-free)"
+python3 scripts/check_bench_provenance.py
+python3 -m unittest bench/test_bench_provenance.py -v
+
 echo "==> build (workspace, release, all targets)"
 cargo build --workspace --release --all-targets
 

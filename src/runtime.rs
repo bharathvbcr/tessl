@@ -121,11 +121,14 @@ pub enum BufferKind {
 /// `recommended_working_set`.
 #[derive(Clone, Copy, Debug)]
 pub struct DeviceMemoryInfo {
+    /// Metal `recommendedMaxWorkingSetSize` in bytes.
     pub recommended_working_set: u64,
+    /// Total physical system/device memory size in bytes.
     pub memory_size: u64,
     /// Fraction of `recommended_working_set` stored by [`GpuRuntime::set_wired_fraction`].
     /// Default 0.9 at assemble. Printed by the arch02 banner. Not an admission cap.
     pub wired_budget: u64,
+    /// Maximum number of cached buffers retained in the runtime pool.
     pub pool_cache_cap: usize,
     /// `MTLDevice::hasUnifiedMemory`: the GPU has no dedicated local memory and
     /// shares system memory with the CPU (Apple silicon, Intel integrated).
@@ -615,8 +618,11 @@ impl BufferPool {
     }
 }
 
+/// Reusable Metal 4 argument table and its configured buffer-slot capacity.
 pub struct PersistentArgumentTable {
+    /// Underlying Metal 4 argument table object.
     pub table: Retained<ProtocolObject<dyn MTL4ArgumentTable>>,
+    /// Maximum number of buffer bindings supported by `table`.
     pub max_buffers: u64,
 }
 
@@ -1075,6 +1081,7 @@ impl ParamsBuffer {
         self.push_u32(v.to_bits())
     }
 
+    /// Returns a reference to the backing GPU buffer for this scalar pool.
     pub fn buffer(&self) -> &crate::tensor::GpuBuffer {
         &self.buffer
     }
@@ -1134,7 +1141,9 @@ pub struct GpuRuntime {
     /// Times `MTL4CommitFeedback` has been delivered. The command buffer
     /// protocol has no status; this counts the feedback path that does.
     commit_feedback_reports: Arc<AtomicU64>,
+    /// Underlying Metal device used for all allocations and compute dispatches.
     pub device: Retained<ProtocolObject<dyn MTLDevice>>,
+    /// Primary compiled Metal shader library (`tessl.metallib`).
     pub library: Retained<ProtocolObject<dyn MTLLibrary>>,
     /// Extra metallibs (e.g. gemma-metal overlay) searched after [`Self::library`].
     overlay_libraries: Mutex<Vec<Retained<ProtocolObject<dyn MTLLibrary>>>>,
@@ -1401,6 +1410,7 @@ impl GpuRuntime {
             .set("Metal 4 SharedEvent wait timed out (poison_as_shared_event_timeout_for_test)");
     }
 
+    /// Creates a [`GpuRuntime`] using the system default Metal device and embedded metallib.
     pub fn new() -> Result<Arc<Self>, String> {
         Self::from_embedded_metallib(/*timestamps*/ true, Shared::new())
     }
@@ -1455,10 +1465,12 @@ impl GpuRuntime {
         Self::assemble(device, library, timestamps, shared)
     }
 
+    /// Creates a [`GpuRuntime`] loading shaders from `path` with GPU timestamps enabled.
     pub fn from_metallib_path(path: &Path) -> Result<Arc<Self>, String> {
         Self::from_metallib_path_opts(path, /*timestamps*/ true)
     }
 
+    /// Creates a [`GpuRuntime`] loading shaders from `path` with configurable GPU timestamps.
     pub fn from_metallib_path_opts(path: &Path, timestamps: bool) -> Result<Arc<Self>, String> {
         let device =
             MTLCreateSystemDefaultDevice().ok_or_else(|| "MTLCreateSystemDefaultDevice returned nil".to_string())?;
@@ -1561,10 +1573,12 @@ impl GpuRuntime {
         Ok(rt)
     }
 
+    /// Returns true if the Metal device supports Metal 4 cooperative TensorOps.
     pub fn has_tensorops(&self) -> bool {
         self.has_tensorops
     }
 
+    /// Returns the human-readable Metal device name (e.g. `"Apple M4 Max"`).
     pub fn device_name(&self) -> String {
         self.device.name().to_string()
     }
@@ -1581,10 +1595,12 @@ impl GpuRuntime {
         self.device.maxThreadgroupMemoryLength()
     }
 
+    /// Sets the active matmul precision mode for subsequent dispatches.
     pub fn set_precision(&self, mode: PrecisionMode) {
         self.precision.store(mode.to_u8(), Ordering::Release);
     }
 
+    /// Returns the currently active matmul precision mode.
     pub fn precision(&self) -> PrecisionMode {
         PrecisionMode::from_u8(self.precision.load(Ordering::Acquire))
     }
@@ -1598,18 +1614,22 @@ impl GpuRuntime {
         self.relaxed_precision.store(on, Ordering::Release);
     }
 
+    /// Returns true if relaxed floating-point precision is enabled for TensorOps kernels.
     pub fn relaxed_precision(&self) -> bool {
         self.relaxed_precision.load(Ordering::Acquire)
     }
 
+    /// Enables or disables TensorOps-backed flash attention kernels.
     pub fn set_flash_tensorops(&self, on: bool) {
         self.flash_tensorops.store(on, Ordering::Release);
     }
 
+    /// Returns true if TensorOps-backed flash attention kernels are enabled.
     pub fn flash_tensorops(&self) -> bool {
         self.flash_tensorops.load(Ordering::Acquire)
     }
 
+    /// Returns a snapshot of the device's memory capacity and wired-budget configuration.
     pub fn memory_info(&self) -> DeviceMemoryInfo {
         *self.memory_info.lock().unwrap()
     }
@@ -2379,6 +2399,7 @@ impl GpuRuntime {
         Ok(())
     }
 
+    /// Returns and resets the accumulated compute dispatch counter.
     pub fn take_dispatch_count(&self) -> usize {
         self.dispatch_count.swap(0, Ordering::AcqRel)
     }
@@ -2524,6 +2545,7 @@ impl GpuRuntime {
         Ok(overlays.clone())
     }
 
+    /// Allocates a cold (pool-cached) GPU buffer of at least `nbytes` bytes.
     pub fn alloc_buffer(&self, nbytes: usize) -> Result<crate::tensor::GpuBuffer, String> {
         self.alloc_buffer_kind(nbytes, BufferKind::Cold)
     }
@@ -2597,10 +2619,12 @@ impl GpuRuntime {
         })
     }
 
+    /// Allocates a hot (short-lived scratch) GPU buffer of at least `nbytes` bytes.
     pub fn alloc_buffer_hot(&self, nbytes: usize) -> Result<crate::tensor::GpuBuffer, String> {
         self.alloc_buffer_kind(nbytes, BufferKind::Hot)
     }
 
+    /// Allocates a GPU buffer of `nbytes` bytes using the specified [`BufferKind`] pool.
     pub fn alloc_buffer_kind(&self, nbytes: usize, kind: BufferKind) -> Result<crate::tensor::GpuBuffer, String> {
         if self.poison.is_set() {
             return Err(self.poison.error());
@@ -2643,6 +2667,7 @@ impl GpuRuntime {
         })
     }
 
+    /// Releases `buf`, scheduling it for pool recycling once in-flight command buffers finish.
     pub fn recycle_buffer(&self, buf: crate::tensor::GpuBuffer) {
         // Last Arc Drop schedules cold recycle after CB complete.
         drop(buf);
@@ -2724,6 +2749,7 @@ impl GpuRuntime {
         Ok(())
     }
 
+    /// Returns true if the runtime's bump-arena scratch allocator is currently enabled.
     pub fn bump_enabled(&self) -> bool {
         self.bump.lock().ok().map(|b| b.is_some()).unwrap_or(false)
     }
@@ -2746,6 +2772,7 @@ impl GpuRuntime {
         self.alloc_tensor_f32(shape)
     }
 
+    /// Allocates a zero-initialized cold `f32` tensor with the given `shape`.
     pub fn alloc_tensor_f32(self: &Arc<Self>, shape: &[usize]) -> Result<crate::tensor::Tensor, String> {
         self.alloc_tensor_kind(shape, crate::tensor::DType::F32, BufferKind::Cold, true)
     }
@@ -2764,14 +2791,17 @@ impl GpuRuntime {
         self.alloc_tensor_kind(shape, crate::tensor::DType::F16, BufferKind::Cold, true)
     }
 
+    /// Allocates a zero-initialized hot `f16` tensor with the given `shape`.
     pub fn alloc_tensor_f16_hot(self: &Arc<Self>, shape: &[usize]) -> Result<crate::tensor::Tensor, String> {
         self.alloc_tensor_kind(shape, crate::tensor::DType::F16, BufferKind::Hot, true)
     }
 
+    /// Allocates a zero-initialized cold `bf16` tensor with the given `shape`.
     pub fn alloc_tensor_bf16(self: &Arc<Self>, shape: &[usize]) -> Result<crate::tensor::Tensor, String> {
         self.alloc_tensor_kind(shape, crate::tensor::DType::BF16, BufferKind::Cold, true)
     }
 
+    /// Allocates a zero-initialized hot `bf16` tensor with the given `shape`.
     pub fn alloc_tensor_bf16_hot(self: &Arc<Self>, shape: &[usize]) -> Result<crate::tensor::Tensor, String> {
         self.alloc_tensor_kind(shape, crate::tensor::DType::BF16, BufferKind::Hot, true)
     }
@@ -3901,6 +3931,7 @@ fn try_init_metal4(device: &ProtocolObject<dyn MTLDevice>, timestamps: bool) -> 
     })
 }
 
+/// Constructs a Metal `MTLSize` with dimensions `(w, h, d)`.
 pub fn mtl_size(w: usize, h: usize, d: usize) -> MTLSize {
     MTLSize {
         width: w,

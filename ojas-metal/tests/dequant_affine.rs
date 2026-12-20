@@ -13,21 +13,24 @@ mod common;
 #[allow(dead_code)]
 mod mlx_affine_common;
 
-use std::path::Path;
-
 use common::{metal, GIB};
+use ojas_core::shapes::dequant_affine_bf16_dims;
 use ojas_core::{
-    dequant_affine_bf16_dims, f32_to_bf16, quantize_affine, AffineSpec, BackendCore, BackendFloat, BackendModule,
-    Budget, DType, OjasError, Tensor,
+    f32_to_bf16, quantize_affine, AffineSpec, BackendCore, BackendFloat, BackendModule, BackendOptim, Budget, DType,
+    OjasError, Tensor,
 };
 use ojas_cpu::CpuBackend;
 use ojas_metal::{MetalBackend, WaitCounts};
 
 const OP: &str = "dequant_affine_bf16";
-const RING: usize = 64;
+/// The dequant fault ring's word count, `DEQUANT_FAULT_WORDS` in
+/// `src/device.rs` (512 since ojas `f0c5fe63`); `the_ring_matches_the_device`
+/// holds the two together.
+const RING: usize = 512;
+const DEVICE_RS: &str = include_str!("../src/device.rs");
 
 fn golden_dir() -> std::path::PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../ojas-core/tests/fixtures/mlx_affine")
+    mlx_affine_common::fixture_dir()
 }
 
 fn host() -> Budget {
@@ -319,19 +322,40 @@ fn a_faulted_word_is_zeroed_before_reuse() {
     let m = metal();
     let (bad, ok) = (overflowing(AffineSpec::q8()).up(&m), good(AffineSpec::q8()).up(&m));
     let mut outs = Vec::new();
-    // 130 dequants, the bad one early, no scan between: two forced settles free every word.
-    for i in 0..130 {
+    // 2 * RING + 2 dequants, the bad one early, no scan between: two forced settles free every
+    // word.
+    let n = 2 * RING + 2;
+    m.sync().unwrap();
+    let before = m.wait_counts();
+    for i in 0..n {
         let p = if i == 3 { &bad } else { &ok };
         outs.push(p.run(&m).unwrap());
     }
-    assert_fault(&m, "one bad dequant among 130", OP);
-    // The words the bad one raised were zeroed on the way back: 130 clean ones report nothing,
+    assert_eq!(ring_waits(&m, &before), 2, "{n} dequants force two settles");
+    assert_fault(&m, &format!("one bad dequant among {n}"), OP);
+    // The words the bad one raised were zeroed on the way back: n clean ones report nothing,
     // across the same forced settles.
     outs.clear();
-    for _ in 0..130 {
+    for _ in 0..n {
         outs.push(ok.run(&m).unwrap());
     }
     m.sync().expect("a stale fault word reported a clean dequant");
+}
+
+/// The test's `RING` is the device's ring, read from the source as
+/// `norm_kernel_contract.rs` reads its kernels: the constant is not exported.
+#[test]
+fn the_ring_matches_the_device() {
+    let decl = "const DEQUANT_FAULT_WORDS: usize = ";
+    let at = DEVICE_RS.find(decl).expect("device.rs declares DEQUANT_FAULT_WORDS");
+    let rest = &DEVICE_RS[at + decl.len()..];
+    let value: usize = rest[..rest.find(';').expect("the declaration ends")]
+        .trim()
+        .replace('_', "")
+        .parse()
+        .expect("DEQUANT_FAULT_WORDS is a literal");
+    assert_eq!(DEVICE_RS.matches(decl).count(), 1, "one declaration");
+    assert_eq!(RING, value, "the test's RING is not the device's DEQUANT_FAULT_WORDS");
 }
 
 fn ring_waits(m: &MetalBackend, before: &WaitCounts) -> u64 {
@@ -339,7 +363,7 @@ fn ring_waits(m: &MetalBackend, before: &WaitCounts) -> u64 {
 }
 
 #[test]
-fn sixty_five_pending_dequants_force_a_settle_and_all_complete() {
+fn the_513th_pending_dequant_forces_a_settle_and_all_complete() {
     let m = metal();
     let c = cpu();
     let p = good(AffineSpec::q8());
@@ -353,7 +377,7 @@ fn sixty_five_pending_dequants_force_a_settle_and_all_complete() {
     }
     assert_eq!(ring_waits(&m, &before), 0, "{RING} dequants fit the ring");
     outs.push(dev.run(&m).unwrap());
-    assert_eq!(ring_waits(&m, &before), 1, "the 65th forces one settle");
+    assert_eq!(ring_waits(&m, &before), 1, "the {}th forces one settle", RING + 1);
     m.sync().unwrap();
     for (i, o) in outs.iter().enumerate() {
         expect_same(&format!("dequant {i}"), &bits_of(o), &want);
@@ -370,8 +394,8 @@ fn the_dequant_that_forces_the_settle_can_itself_fault() {
     let before = m.wait_counts();
     let mut outs: Vec<Tensor> = (0..RING).map(|_| ok.run(&m).unwrap()).collect();
     outs.push(bad.run(&m).unwrap());
-    assert_eq!(ring_waits(&m, &before), 1, "the 65th forced the settle");
-    assert_fault(&m, "the 65th of 65", OP);
+    assert_eq!(ring_waits(&m, &before), 1, "the {}th forced the settle", RING + 1);
+    assert_fault(&m, &format!("the {0}th of {0}", RING + 1), OP);
 }
 
 // --- refusals ----------------------------------------------------------------------------------
@@ -654,4 +678,89 @@ fn batch_norm_over_a_dequantised_gamma_skips_its_scan_and_a_faulted_one_is_resca
     let (_, d_rescan) = counted(&m, || bn(&bad));
     assert_eq!(d_rescan, d_twin, "the withdrawn mark makes the next use scan the gamma");
     assert_fault(&m, "the rescanned gamma", "batch_norm_forward");
+}
+
+#[test]
+fn dequant_affine_all_group_sizes_match_cpu_reference_without_host_fallback() {
+    let m = metal();
+    let c = cpu();
+    for bits in [4u32, 8u32] {
+        for &gs in ojas_core::AFFINE_GROUP_SIZES {
+            let spec = AffineSpec::new(bits, gs).unwrap();
+            let parts = quantized_parts(spec, 3, gs * 2, 0x000A_11CE_0000 ^ (bits as u64) ^ (gs as u64));
+            let want = parts.cpu(&c);
+            let dev = parts.up(&m);
+            m.sync().unwrap();
+            let before_waits = m.wait_counts();
+            let out = dev.run(&m).unwrap();
+            let after_waits = m.wait_counts();
+            assert_eq!(
+                after_waits.read, before_waits.read,
+                "dequant_affine_bf16 (bits={bits}, gs={gs}) must not download to host"
+            );
+            m.sync().unwrap();
+            let got = bits_of(&out);
+            expect_same(&format!("dequant_affine bits={bits} gs={gs}"), &got, &want);
+        }
+    }
+
+    // Overflowing group_size=256 (tessl::dequant::dequant_affine_bf16 path) raises NonFinite at sync.
+    let spec256 = AffineSpec::new(8, 256).unwrap();
+    let words = spec256.words_per_group();
+    let bad = host_parts(spec256, 1, 1, &vec![u32::MAX; words], &[0x7F7F], &[0x7F7F]);
+    let dev = bad.up(&m);
+    let _out = dev.run(&m).expect("deferred fault does not fail dispatch");
+    assert_fault(&m, "dequant_affine gs=256 overflow", OP);
+}
+
+#[test]
+fn dequant_fp8_bf16_matches_cpu_reference_and_reports_faults_on_metal() {
+    let m = metal();
+    let c = cpu();
+    let h = host();
+    for &gs in ojas_core::AFFINE_GROUP_SIZES {
+        let spec = ojas_core::Fp8Spec::new(gs).unwrap();
+        let rows = 3usize;
+        let cols = gs * 2;
+        let mut rng = SplitMix64(0xF98_0000 ^ (gs as u64));
+        let w: Vec<u16> = (0..rows * cols).map(|_| f32_to_bf16(rng.normal() * 0.25)).collect();
+        let weight = Tensor::from_bf16_bits(&w, &[rows, cols], &h).unwrap();
+        let q = ojas_core::quantize_fp8_e4m3(&weight, spec, &h).unwrap();
+        let (data_h, scales_h) = q.into_parts();
+        let want = c
+            .dequant_fp8_bf16(&data_h, &scales_h, spec)
+            .unwrap()
+            .bf16_slice()
+            .unwrap()
+            .to_vec();
+
+        let data_d = m.upload(&data_h).unwrap();
+        let scales_d = m.upload(&scales_h).unwrap();
+        m.sync().unwrap();
+        let before_waits = m.wait_counts();
+        let out = m.dequant_fp8_bf16(&data_d, &scales_d, spec).unwrap();
+        let after_waits = m.wait_counts();
+        assert_eq!(
+            after_waits.read, before_waits.read,
+            "dequant_fp8_bf16 (gs={gs}) must not download to host"
+        );
+        m.sync().unwrap();
+        let got = bits_of(&out);
+        expect_same(&format!("dequant_fp8 gs={gs}"), &got, &want);
+    }
+
+    // NaN FP8 code (0x7F) must raise NonFinite naming dequant_fp8_bf16 at sync.
+    let spec64 = ojas_core::Fp8Spec::g64();
+    let mut bad_codes = vec![ojas_core::FP8_E4M3_ONE; 64];
+    bad_codes[17] = 0x7F;
+    let bad_data = m
+        .upload(&Tensor::from_fp8_e4m3_bits(&bad_codes, &[1, 64], &h).unwrap())
+        .unwrap();
+    let ok_scales = m
+        .upload(&Tensor::from_bf16_bits(&[0x3F80], &[1, 1], &h).unwrap())
+        .unwrap();
+    let _out = m
+        .dequant_fp8_bf16(&bad_data, &ok_scales, spec64)
+        .expect("deferred fault does not fail dispatch");
+    assert_fault(&m, "dequant_fp8 NaN code", "dequant_fp8_bf16");
 }

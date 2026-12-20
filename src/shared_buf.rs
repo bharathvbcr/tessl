@@ -131,7 +131,12 @@ pub enum HostAccessError {
     /// buffer: `needed` is its timeline value, `submitted` the last value any
     /// commit has been made for. Flush (`GpuRuntime::commit(false)`) on the
     /// thread that owns the runtime, then retry. Nothing waited.
-    NotSubmitted { needed: u64, submitted: u64 },
+    NotSubmitted {
+        /// Timeline stamp that must complete before host access is safe.
+        needed: u64,
+        /// Highest timeline stamp submitted to the GPU queue so far.
+        submitted: u64,
+    },
     /// A conflicting lease is live (or, for a GPU bind, a conflicting host
     /// lease). The message says which.
     Busy(String),
@@ -839,6 +844,10 @@ impl DeviceBuffer for SharedBuf {
     fn as_any(&self) -> &dyn Any {
         self
     }
+
+    fn as_any_mut(&mut self) -> Option<&mut dyn Any> {
+        Some(self)
+    }
 }
 
 impl MappedBuffer for SharedBuf {
@@ -940,6 +949,18 @@ mod tests {
             map_host_access_error(poisoned, 7, fence),
             FenceError::Poisoned
         ));
+    }
+
+    /// `DeviceBuffer::as_any_mut` opts `SharedBuf` in to the mutable downcast
+    /// (the trait default is `None`), and it recovers the same allocation.
+    #[test]
+    fn as_any_mut_downcasts_to_the_same_shared_buf() {
+        let rt = GpuRuntime::new().unwrap();
+        let mut buf = SharedAlloc::new(&rt, 64).unwrap().into_shared_buf();
+        let ptr = buf.host_ptr();
+        let any = DeviceBuffer::as_any_mut(&mut buf).expect("SharedBuf opts in to as_any_mut");
+        let back = any.downcast_mut::<SharedBuf>().expect("downcasts to SharedBuf");
+        assert_eq!(back.host_ptr(), ptr);
     }
 
     fn bits(i: usize) -> u32 {

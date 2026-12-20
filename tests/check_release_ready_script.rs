@@ -2166,3 +2166,125 @@ fn guard_int_then_term_during_restore_still_restores() {
 fn guard_hup_then_int_during_restore_still_restores() {
     guard_double_signal(libc::SIGHUP, libc::SIGINT, 129);
 }
+
+#[test]
+fn drifted_go_engine_lockfile_fails_the_gate_and_names_it() {
+    let c = unique_crate("golock");
+    let _tmp = CrateTmp::new(&c);
+    let fx = Fixture::new(&c, "tag-golock", &["src/lib.rs"]);
+    let repo = fx.path("repo");
+    // Use the real release_check.rs and real rustc so lockfile checks actually run.
+    let real_rc = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/bin/release_check.rs");
+    std::fs::copy(&real_rc, repo.join("src/bin/release_check.rs")).unwrap();
+    std::fs::remove_file(fx.path("fakebin/rustc")).unwrap();
+    std::fs::write(
+        repo.join("README.md"),
+        "| **Status** | [`0.0.0`](https://example.invalid) |\n",
+    )
+    .unwrap();
+    std::fs::write(
+        repo.join("Cargo.lock"),
+        format!("[[package]]\nname = \"{c}\"\nversion = \"0.0.0\"\n"),
+    )
+    .unwrap();
+    std::fs::create_dir_all(repo.join("go/engine")).unwrap();
+    std::fs::write(
+        repo.join("go/engine/Cargo.lock"),
+        format!("[[package]]\nname = \"{c}\"\nversion = \"0.0.1\"\n"),
+    )
+    .unwrap();
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-qm", "plant drifted go/engine/Cargo.lock"]);
+
+    let tmpdir = Scratch::dir("relready-golock-tmp");
+    let out = run(&fx, &Tmp::Set(tmpdir.path().into()), &[]);
+    assert_eq!(out.code, Some(1), "{}", out.all());
+    assert!(
+        out.stderr.contains("go/engine/Cargo.lock"),
+        "error must name go/engine/Cargo.lock\n{}",
+        out.all()
+    );
+    assert!(!out.stdout.contains("release-ready:"), "{}", out.all());
+
+    // Once go/engine/Cargo.lock matches Cargo.toml, the gate passes.
+    std::fs::write(
+        repo.join("go/engine/Cargo.lock"),
+        format!("[[package]]\nname = \"{c}\"\nversion = \"0.0.0\"\n"),
+    )
+    .unwrap();
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-qm", "sync go/engine/Cargo.lock"]);
+
+    let out = run(&fx, &Tmp::Set(tmpdir.path().into()), &[]);
+    assert_released(&out, &c);
+}
+
+#[test]
+fn sync_release_lockfiles_script_updates_both_lockfiles() {
+    let root = Scratch::dir("relready-synclock");
+    let repo = root.join("repo");
+    std::fs::create_dir_all(repo.join("scripts")).unwrap();
+    std::fs::create_dir_all(repo.join("src/bin")).unwrap();
+    std::fs::create_dir_all(repo.join("go/engine")).unwrap();
+
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    std::fs::copy(
+        manifest_dir.join("scripts/sync_release_lockfiles.sh"),
+        repo.join("scripts/sync_release_lockfiles.sh"),
+    )
+    .unwrap();
+    std::fs::copy(
+        manifest_dir.join("src/bin/release_check.rs"),
+        repo.join("src/bin/release_check.rs"),
+    )
+    .unwrap();
+    std::fs::write(
+        repo.join("Cargo.toml"),
+        "[package]\nname = \"tessl\"\nversion = \"0.3.2\"\n",
+    )
+    .unwrap();
+    let initial_root =
+        "[[package]]\nname = \"tessl\"\nversion = \"0.3.0\"\n\n[[package]]\nname = \"other\"\nversion = \"0.3.0\"\n";
+    let initial_go =
+        "[[package]]\nname = \"tessl\"\nversion = \"0.3.0\"\n\n[[package]]\nname = \"tessl-go-engine\"\nversion = \"0.1.0\"\n";
+    std::fs::write(repo.join("Cargo.lock"), initial_root).unwrap();
+    std::fs::write(repo.join("go/engine/Cargo.lock"), initial_go).unwrap();
+
+    let tmpdir = Scratch::dir("relready-synclock-tmp");
+    let out = Command::new("bash")
+        .arg(repo.join("scripts/sync_release_lockfiles.sh"))
+        .arg("0.3.1-dev")
+        .env("TMPDIR", tmpdir.path())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "sync_release_lockfiles.sh failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let root_after = std::fs::read_to_string(repo.join("Cargo.lock")).unwrap();
+    let go_after = std::fs::read_to_string(repo.join("go/engine/Cargo.lock")).unwrap();
+    assert!(root_after.contains("name = \"tessl\"\nversion = \"0.3.1-dev\"\n"));
+    assert!(root_after.contains("name = \"other\"\nversion = \"0.3.0\"\n"));
+    assert!(go_after.contains("name = \"tessl\"\nversion = \"0.3.1-dev\"\n"));
+    assert!(go_after.contains("name = \"tessl-go-engine\"\nversion = \"0.1.0\"\n"));
+
+    // Omitting VERSION reads it from Cargo.toml (0.3.2).
+    let out = Command::new("bash")
+        .arg(repo.join("scripts/sync_release_lockfiles.sh"))
+        .env("TMPDIR", tmpdir.path())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "sync_release_lockfiles.sh (default version) failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(std::fs::read_to_string(repo.join("Cargo.lock"))
+        .unwrap()
+        .contains("name = \"tessl\"\nversion = \"0.3.2\"\n"));
+    assert!(std::fs::read_to_string(repo.join("go/engine/Cargo.lock"))
+        .unwrap()
+        .contains("name = \"tessl\"\nversion = \"0.3.2\"\n"));
+    assert_eq!(entries(tmpdir.path()), Vec::<String>::new());
+}

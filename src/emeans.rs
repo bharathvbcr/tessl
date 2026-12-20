@@ -95,25 +95,40 @@ enum ResolvedBackend {
 /// Configuration for [`EmeansGpuRunner`].
 #[derive(Debug, Clone)]
 pub struct EmeansGpuConfig {
+    /// Number of clusters (`K`).
     pub k: u32,
+    /// Feature dimension per data point (`D`).
     pub d: u32,
+    /// Maximum number of rows processed per chunk (at most [`MAX_GPU_CHUNK_ROWS`]).
     pub max_chunk_rows: u32,
+    /// Numerical precision lane for assignment and statistics accumulation.
     pub precision: EmeansGpuPrecision,
+    /// Matrix engine backend selection (auto, TensorOps, or simdgroup).
     pub backend: EmeansGpuBackend,
+    /// When true, L2-normalize centroids onto the unit sphere after updates.
     pub spherical: bool,
+    /// Minimum smoothed usage below which a cluster is eligible for revival.
     pub unused_threshold: f32,
+    /// Perturbation scale used when splitting a high-usage centroid during revival.
     pub split_epsilon: f32,
+    /// Initial smoothed usage value assigned to each cluster before training.
     pub init_usage: f32,
+    /// Deterministic RNG seed for `SplitMix64` Gumbel split revival.
     pub seed: u64,
 }
 
 /// One mini-batch (or full-batch) step within [`EmeansGpuRunner::run_resident_epoch`].
 #[derive(Debug, Clone, Copy)]
 pub struct EpochBatchPlan {
+    /// Starting row index within the resident dataset for this batch.
     pub row_offset: u32,
+    /// Number of consecutive rows in this batch.
     pub row_count: u32,
+    /// Exponential moving average decay rate applied to centroid and usage updates.
     pub alpha: f32,
+    /// Monotonic training step index used to seed deterministic revival draws.
     pub step: u64,
+    /// Whether to run dead-cluster detection and split revival after this batch.
     pub check_revive: bool,
 }
 

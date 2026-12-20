@@ -249,7 +249,7 @@ pub fn merge_refuses_sizes_the_windows_cannot_make<R: Rig>(rig: &R) {
 
 const GOLDEN: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../ojas-oracle/fixtures/window_pad/golden.txt"
+    "/tests/fixtures/oracle/window_pad/golden.txt"
 );
 
 fn hex_values(line: &str, key: &str) -> Vec<f32> {

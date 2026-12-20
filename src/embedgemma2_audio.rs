@@ -269,8 +269,11 @@ fn softplus(x: f64) -> f64 {
 /// text config's hidden size for the embedder's output).
 #[derive(Clone, Debug, PartialEq)]
 pub struct AudioConfig {
+    /// Conformer hidden dimension (`hidden_size`).
     pub hidden: u32,
+    /// Number of Conformer encoder layers.
     pub layers: u32,
+    /// Number of multi-head attention heads per layer.
     pub heads: u32,
     /// Depthwise conv taps (`conv_kernel_size`).
     pub conv_kernel: u32,
@@ -280,7 +283,9 @@ pub struct AudioConfig {
     pub out_dims: u32,
     /// The text encoder's hidden size: the soft tokens' width.
     pub embed_dim: u32,
+    /// Residual branch scaling factor (typically `0.5` for Macaron FFN blocks).
     pub residual_weight: f32,
+    /// Soft attention logit cap applied via `cap * tanh(logit / cap)`.
     pub logit_cap: f32,
     /// The logit a masked key takes (`attention_invalid_logits_value`).
     pub invalid_logit: f32,
@@ -288,6 +293,7 @@ pub struct AudioConfig {
     pub chunk: u32,
     /// `attention_context_left`; the mask admits `context_left - 1` frames.
     pub context_left: u32,
+    /// Epsilon added inside RMSNorm and LayerNorm denominators.
     pub eps: f32,
     /// `min(gradient_clipping, f32::MAX)`.
     pub gradient_clip: f32,
@@ -296,6 +302,7 @@ pub struct AudioConfig {
 }
 
 impl AudioConfig {
+    /// Returns the per-head attention dimension (`hidden / heads`).
     pub fn head_dim(&self) -> u32 {
         self.hidden / self.heads
     }
@@ -411,6 +418,7 @@ impl AudioConfig {
         Ok(cfg)
     }
 
+    /// Reads and parses an [`AudioConfig`] from a `config.json` file on disk.
     pub fn from_config_file(path: &std::path::Path) -> Result<Self, String> {
         let text = config_json::read_file(path)?;
         Self::from_config_json(&text).map_err(|e| format!("{}: {e}", path.display()))
@@ -516,8 +524,10 @@ const WHAT: &str = "embedgemma2_audio";
 /// with the reads of its neighbour).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ActStore {
+    /// Store intermediate activations in `f32`.
     #[default]
     F32,
+    /// Store intermediate activations in `bf16`.
     Bf16,
 }
 
@@ -539,11 +549,14 @@ impl ActStore {
 /// infinity (fast math may assume there is none).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Clamp {
+    /// Lower inclusive clamp bound.
     pub lo: f32,
+    /// Upper inclusive clamp bound.
     pub hi: f32,
 }
 
 impl Clamp {
+    /// No-op clamp covering the full finite `f32` range `[-f32::MAX, f32::MAX]`.
     pub const NONE: Clamp = Clamp {
         lo: -f32::MAX,
         hi: f32::MAX,
@@ -587,21 +600,31 @@ fn elems(dims: &[u32], what: &str) -> Result<usize, String> {
 /// One clip's rows in each row space (see the kernel file's header).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ClipRows {
+    /// Starting input mel-frame index for this clip.
     pub frame0: usize,
+    /// Number of input mel frames in this clip.
     pub frames: usize,
+    /// Starting row index after the first subsampling convolution.
     pub mid0: usize,
+    /// Number of rows produced for this clip after the first subsampling convolution.
     pub mid_rows: usize,
+    /// Starting row index in the Conformer tower after full subsampling.
     pub row0: usize,
+    /// Number of Conformer tower rows for this clip.
     pub rows: usize,
 }
 
 /// The clip table the kernels read, and the sizes of the batch it describes.
 pub struct ClipTable {
+    /// GPU buffer holding per-clip row offsets for batched kernels.
     pub buffer: GpuBuffer,
+    /// Host-side per-clip frame and subsampled row ranges.
     pub clips: Vec<ClipRows>,
     /// Totals over the clips: frames, first-conv rows, tower rows.
     pub frames: usize,
+    /// Total rows across all clips after the first subsampling convolution.
     pub mid_rows: usize,
+    /// Total Conformer tower rows across all clips.
     pub rows: usize,
 }
 
@@ -814,12 +837,14 @@ pub fn sub_conv1_ln_relu(
 /// activation, the scale and the add (the residual add after a clipped
 /// linear's output clamp; the output projection's bias).
 pub struct RmsNorm<'a> {
+    /// Epsilon added inside the RMS denominator.
     pub eps: f32,
     /// `None`: the weightless norm of the multimodal embedder.
     pub weight: Option<&'a GpuBuffer>,
     /// Two clamps applied to the input in turn: a clipped linear's output
     /// bounds, then `+-gradient_clipping`.
     pub pre: [Clamp; 2],
+    /// Whether to apply a SiLU activation after normalization.
     pub silu: bool,
     /// The next clipped linear's input bounds.
     pub post: Clamp,
@@ -829,6 +854,7 @@ pub struct RmsNorm<'a> {
     pub resid: Option<&'a GpuBuffer>,
     /// `+ bias[d]`: a buffer of one row. At most one of `resid` and `bias`.
     pub bias: Option<&'a GpuBuffer>,
+    /// Whether to apply RMS normalization (`false` runs only clamp/bias/SiLU).
     pub norm: bool,
 }
 
@@ -1152,8 +1178,11 @@ fn norm_launch(
 
 /// What [`ew`] computes per element: `clamp(post)(act(clamp(pre)(x)))`.
 pub struct Ew {
+    /// Clamp applied before the optional SiLU activation.
     pub pre: Clamp,
+    /// Whether to apply SiLU between `pre` and `post` clamps.
     pub silu: bool,
+    /// Clamp applied after the optional SiLU activation.
     pub post: Clamp,
 }
 
@@ -1203,6 +1232,7 @@ const MAX_HIDDEN: u32 = 4096;
 
 /// What [`lconv`] needs besides its buffers.
 pub struct Lconv<'a> {
+    /// Epsilon added inside the lightweight convolution's RMSNorm denominator.
     pub eps: f32,
     /// The conv norm's weight, `[hidden]`.
     pub norm_weight: &'a GpuBuffer,
@@ -1298,13 +1328,17 @@ pub fn lconv_store(
 /// Shape and constants of one [`attention`] call.
 #[derive(Clone, Copy, Debug)]
 pub struct AttentionSpec {
+    /// Number of attention heads.
     pub heads: u32,
+    /// Per-head attention dimension.
     pub head_dim: u32,
+    /// Chunk size (in frames) for chunked local attention.
     pub chunk: u32,
     /// `attention_context_left - 1`.
     pub past: u32,
     /// `ln(1 + e) / ln 2`.
     pub k_scale: f32,
+    /// Soft attention logit cap applied via `cap * tanh(logit / cap)`.
     pub cap: f32,
     /// `attention_invalid_logits_value`, the logit of a masked slot. It must
     /// be at most `-(cap + 104)`, so that every masked slot's softmax weight
@@ -1315,16 +1349,22 @@ pub struct AttentionSpec {
     /// loads them, and the input clamp of the output projection, applied as
     /// it stores.
     pub q: Clamp,
+    /// Clamp applied to key projections.
     pub k: Clamp,
+    /// Clamp applied to value projections.
     pub v: Clamp,
+    /// Clamp applied to attention output before the output projection.
     pub out: Clamp,
     /// Elements between the rows of `q`, `k` and `v`, and the column each
     /// starts at: `heads * head_dim` and 0 for three buffers of their own,
     /// `3 * heads * head_dim` and `0, h, 2h` (`h = heads * head_dim`) for one
     /// fused q|k|v projection passed three times.
     pub stride: u32,
+    /// Column offset of Q within each row.
     pub q_off: u32,
+    /// Column offset of K within each row.
     pub k_off: u32,
+    /// Column offset of V within each row.
     pub v_off: u32,
 }
 
@@ -1559,34 +1599,47 @@ pub struct EmbedGemma2Audio {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
 pub enum AudioStage {
+    /// First subsampling 2D convolution, LayerNorm, and ReLU.
     SubConv0,
+    /// Second subsampling 2D convolution, LayerNorm, and ReLU.
     SubConv1,
+    /// Linear projection from subsampled conv features into Conformer hidden dim.
     InputProj,
     /// The first feed-forward's pre-norm (the second's is in `LconvResid`).
     FfnNormPre,
+    /// Feed-forward up-projection GEMM.
     FfnUp,
+    /// Feed-forward elementwise activation and clamps.
     FfnAct,
+    /// Feed-forward down-projection GEMM.
     FfnDown,
     /// The feed-forward's post-norm and residual add, and the norm after it:
     /// the attention norm (into q's, k's and v's clamped inputs) after the
     /// first feed-forward, `norm_out` after the second.
     FfnNormPost,
+    /// Fused Q/K/V projection GEMM.
     QkvGemm,
+    /// Chunked multi-head self-attention kernel.
     Attention,
+    /// Attention output projection GEMM.
     AttnOutGemm,
     /// The attention's post-norm and residual add, and the light conv's
     /// pre-norm.
     AttnNormPost,
+    /// Lightweight convolution pointwise start projection (`linear_start`).
     LconvStart,
     /// The GLU, the depthwise conv and the conv norm with its SiLU.
     Lconv,
+    /// Lightweight convolution pointwise end projection (`linear_end`).
     LconvEnd,
     /// `linear_end`'s output clamp and the residual add, and the second
     /// feed-forward's pre-norm.
     LconvResid,
+    /// Final audio encoder output projection GEMM.
     OutProj,
     /// The output bias, and the embedder's weightless norm after it.
     OutBias,
+    /// Multimodal embedder projection into the text model's hidden space.
     EmbedProj,
 }
 
@@ -1622,6 +1675,7 @@ impl AudioStage {
         1u32 << self as u32
     }
 
+    /// Returns a human-readable label for this audio encoder stage.
     pub const fn name(self) -> &'static str {
         match self {
             AudioStage::SubConv0 => "subsample conv0+ln+relu",
@@ -2132,6 +2186,7 @@ impl EmbedGemma2Audio {
         })
     }
 
+    /// Returns the loaded audio encoder configuration.
     pub fn config(&self) -> &AudioConfig {
         &self.cfg
     }

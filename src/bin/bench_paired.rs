@@ -66,10 +66,10 @@ mod common;
 
 #[path = "common/evidence.rs"]
 mod evidence;
-#[path = "common/json.rs"]
-mod json;
 #[path = "common/proc.rs"]
 mod proc;
+
+use common::json;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};

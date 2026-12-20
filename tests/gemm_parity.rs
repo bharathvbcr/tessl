@@ -13,14 +13,11 @@
 //! corresponds to a way an earlier harness returned a clean-looking report over
 //! a dump it had not actually verified.
 
-#[path = "../src/bin/common/json.rs"]
-mod json;
-#[path = "../src/bin/common/parity.rs"]
-mod parity;
-#[path = "../src/bin/common/pyjson.rs"]
-mod pyjson;
+#[path = "../src/bin/common/mod.rs"]
+mod common;
 
-use parity::{adjudicate, CellRow, LaneRow, Precision, Scored};
+use common::parity::{self, adjudicate, CellRow, LaneRow, Precision, Scored};
+use common::{json, pyjson};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;

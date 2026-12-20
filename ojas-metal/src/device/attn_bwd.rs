@@ -16,6 +16,8 @@ const FLAG_BIAS: u32 = 2;
 const FLAG_LENS: u32 = 4;
 const FLAG_DEAD_ROWS: u32 = 8;
 const FLAG_BF16_ACCUM: u32 = 16;
+const FLAG_ALLOW_NEG_INF_BIAS: u32 = 32;
+const FLAG_MASK: u32 = 64;
 
 /// Query rows of one tile (`ATT_BQ`), and key rows (`ATT_BK`).
 const TILE_Q: usize = ATTN_ROWS;
@@ -38,6 +40,7 @@ impl Worker {
         [q, k, v, o, lse, gy]: [Arg; 6],
         bias: Option<Arg>,
         lens: Option<Arg>,
+        mask: Option<Arg>,
         geom: AttnBwdGeom,
     ) -> Res<Reply> {
         let g = geom.attn;
@@ -69,10 +72,15 @@ impl Worker {
         attn_plane_fits(op, g.q_len, g.d)?;
         attn_plane_fits(op, g.kv_len, g.d)?;
 
-        let (qv, kv, vv) = (self.view(q)?, self.view(k)?, self.view(v)?);
-        let (ov, lv, gv) = (self.view(o)?, self.view(lse)?, self.view(gy)?);
+        let (qv, kv, vv) = (
+            self.attn_in_view(q, g.bf16_native)?,
+            self.attn_in_view(k, g.bf16_native)?,
+            self.attn_in_view(v, g.bf16_native)?,
+        );
+        let (ov, lv, gv) = (self.view(o)?, self.view(lse)?, self.attn_in_view(gy, g.bf16_native)?);
         let bv = bias.map(|a| self.view(a)).transpose()?;
         let nv = lens.map(|a| self.view(a)).transpose()?;
+        let mv = mask.map(|a| self.byte_view(a)).transpose()?;
         let (q_len, kv_len, d) = (g.q_len as usize, g.kv_len as usize, g.d as usize);
         let planes = g.bh as usize;
         let batches = planes / g.heads as usize;
@@ -80,6 +88,7 @@ impl Worker {
         let kv_n = (planes / g.rep as usize) * kv_len * d;
         let rows_n = planes * q_len;
         let bias_n = g.bias.map(|[b, h, t]| b as usize * h as usize * t as usize * kv_len);
+        let mask_n = g.mask.map(|[b, h, t]| b as usize * h as usize * t as usize * kv_len);
         let fits = qv.n == q_n
             && ov.n == q_n
             && gv.n == q_n
@@ -87,7 +96,8 @@ impl Worker {
             && vv.n == kv_n
             && lv.n == rows_n
             && bv.as_ref().map(|b| b.n) == bias_n
-            && nv.as_ref().map(|l| l.n) == g.has_lens.then_some(batches);
+            && nv.as_ref().map(|l| l.n) == g.has_lens.then_some(batches)
+            && mv.as_ref().map(|m| m.n) == mask_n;
         if !fits {
             return Err(metal_err(format!(
                 "{op}: buffers do not hold {planes} query planes of [{q_len}, {d}], {} kv planes \
@@ -106,21 +116,27 @@ impl Worker {
         };
         let st = self.status(op)?;
         for (a, x) in [(q, &qv), (k, &kv), (v, &vv)] {
-            self.check_operand(&st, a, x, ST_IN)?;
+            self.check_attn_operand(&st, a, x, g.bf16_native, ST_IN)?;
         }
         if q_n == 0 {
-            for (a, x) in [(o, &ov), (lse, &lv), (gy, &gv)] {
-                self.check_operand(&st, a, x, ST_IN)?;
-            }
+            self.check_operand(&st, o, &ov, ST_IN)?;
+            self.check_operand(&st, lse, &lv, ST_IN)?;
+            self.check_attn_operand(&st, gy, &gv, g.bf16_native, ST_IN)?;
         }
         if let (Some(a), Some(x)) = (bias, bv.as_ref()) {
-            self.check_operand(&st, a, x, ST_IN)?;
+            if geom.allow_neg_inf_bias {
+                self.check_bias_neg_inf(&st, x, ST_IN)?;
+            } else {
+                self.check_operand(&st, a, x, ST_IN)?;
+            }
         }
 
         let rows = u32_of(rows_n)?;
         let d_flag = g.d | if self.bf16_accum() { 0x8000_0000 } else { 0 };
-        self.ktg(
+        let bwd_fc = [(4, u32::from(g.bf16_native))];
+        self.ktg_fc(
             "ojas_attn_bwd_dr",
+            &bwd_fc,
             (rows as usize).div_ceil(ATTN_THREADS / 32),
             1,
             ATTN_THREADS,
@@ -139,11 +155,22 @@ impl Worker {
             | (if g.bias.is_some() { FLAG_BIAS } else { 0 })
             | (if g.has_lens { FLAG_LENS } else { 0 })
             | (if geom.dead_rows { FLAG_DEAD_ROWS } else { 0 })
-            | (if self.bf16_accum() { FLAG_BF16_ACCUM } else { 0 });
+            | (if self.bf16_accum() { FLAG_BF16_ACCUM } else { 0 })
+            | (if geom.allow_neg_inf_bias {
+                FLAG_ALLOW_NEG_INF_BIAS
+            } else {
+                0
+            })
+            | (if g.mask.is_some() { FLAG_MASK } else { 0 });
         let [bias_b, bias_h, bias_q] = g.bias.unwrap_or([1, 1, 1]);
+        let [mask_b, mask_h, mask_q] = g.mask.unwrap_or([1, 1, 1]);
         // A buffer the kernel does not read this call is still bound:
         // Metal's validation wants every declared argument set.
-        let (bias_buf, lens_buf) = (bv.as_ref().unwrap_or(&qv), nv.as_ref().unwrap_or(&qv));
+        let (bias_buf, lens_buf, mask_buf) = (
+            bv.as_ref().unwrap_or(&qv),
+            nv.as_ref().unwrap_or(&qv),
+            mv.as_ref().unwrap_or(&qv),
+        );
         let common = |b: &mut Binder<'_>| {
             bind(b, &qv, 0);
             bind(b, &kv, 1);
@@ -156,7 +183,7 @@ impl Worker {
         };
         // The mask and the geometry, from buffer index `at` on: Tq, Tk, D, H,
         // rep, flags, W, R, and the bias extents and the scale.
-        let mask = |b: &mut Binder<'_>, at: usize| {
+        let params = |b: &mut Binder<'_>, at: usize| {
             set_u32(b, g.q_len, at);
             set_u32(b, g.kv_len, at + 1);
             set_u32(b, g.d, at + 2);
@@ -170,19 +197,28 @@ impl Worker {
             set_u32(b, bias_q, at + 10);
             set_f32(b, geom.scale, at + 11);
         };
-        self.ktg(
+        let mask4d = |b: &mut Binder<'_>, at: usize| {
+            bind(b, mask_buf, at);
+            set_u32(b, mask_b, at + 1);
+            set_u32(b, mask_h, at + 2);
+            set_u32(b, mask_q, at + 3);
+        };
+        self.ktg_fc(
             &format!("ojas_attn_gen_bwd_dq_d{width}"),
+            &bwd_fc,
             q_len.div_ceil(TILE_Q),
             planes,
             ATTN_THREADS,
             |b| {
                 common(b);
                 bind(b, &dq, 8);
-                mask(b, 9);
+                params(b, 9);
+                mask4d(b, 21);
             },
         )?;
-        self.ktg(
+        self.ktg_fc(
             &format!("ojas_attn_gen_bwd_dkv_d{width}"),
+            &bwd_fc,
             kv_len.div_ceil(TILE_K),
             planes / g.rep as usize,
             ATTN_THREADS,
@@ -190,7 +226,8 @@ impl Worker {
                 common(b);
                 bind(b, &dk, 8);
                 bind(b, &dv, 9);
-                mask(b, 10);
+                params(b, 10);
+                mask4d(b, 22);
             },
         )?;
         if let (Some(dbias), Some([bb, bh, bq])) = (dbias.as_ref(), g.bias) {
@@ -203,16 +240,18 @@ impl Worker {
             } else {
                 bias_planes * q_len.div_ceil(TILE_Q)
             };
-            self.ktg(
+            self.ktg_fc(
                 &format!("ojas_attn_gen_bwd_dbias_d{width}"),
+                &bwd_fc,
                 kv_len.div_ceil(TILE_K),
                 y,
                 ATTN_THREADS,
                 |b| {
                     common(b);
                     bind(b, dbias, 8);
-                    mask(b, 9);
+                    params(b, 9);
                     set_u32(b, batch_count, 21);
+                    mask4d(b, 22);
                 },
             )?;
         }

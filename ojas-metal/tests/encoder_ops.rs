@@ -119,6 +119,43 @@ fn linear_bias_matches_cpu() {
     }
 }
 
+/// The fused `linear_bias_forward` gives the bits of `linear_forward` then
+/// `broadcast_add_forward`. Which kernel adds the bias is not asserted here:
+/// the fused path does dispatch `ojas_bias_rows` (`linear_bias_fused.rs`,
+/// `device.rs`'s fused linear-bias encode).
+#[test]
+fn linear_bias_exact_f32_matches_composed_ops_bit_for_bit() {
+    let m = metal();
+    for (i, (shape, out)) in [
+        (vec![4, 9], 6),
+        (vec![2, 3, 17], 5),
+        (vec![17, 33], 19),
+        (vec![64, 128], 96),
+        (vec![19, 64], 576),
+        (vec![5, 17], 577),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let input = *shape.last().unwrap();
+        let seed = 250 + 10 * i as u64;
+        let x = up(&m, &rand(&shape, seed, 1.0));
+        let w = up(&m, &rand(&[out, input], seed + 1, 1.0));
+        let b = up(&m, &rand(&[out], seed + 2, 1.0));
+        let fused = ok("fused", m.linear_bias_forward(&x, &w, &b));
+        let lin = ok("linear", m.linear_forward(&x, &w));
+        let composed = ok("broadcast_add", m.broadcast_add_forward(&lin, &b));
+        ok("sync", m.sync());
+        assert_eq!(fused.shape(), composed.shape(), "{shape:?} -> {out}");
+        let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        assert_eq!(
+            bits(&down(&fused)),
+            bits(&down(&composed)),
+            "{shape:?} -> {out}: fused linear_bias differed from linear + broadcast_add"
+        );
+    }
+}
+
 #[test]
 fn broadcast_add_and_mul_match_cpu_bit_for_bit() {
     let (m, c) = (metal(), cpu());

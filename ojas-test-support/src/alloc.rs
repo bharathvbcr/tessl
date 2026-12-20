@@ -33,6 +33,7 @@ pub struct PeakAlloc {
 }
 
 impl PeakAlloc {
+    /// Create a new allocator counter initialized to zero live and peak bytes.
     pub const fn new() -> Self {
         Self {
             live: AtomicUsize::new(0),

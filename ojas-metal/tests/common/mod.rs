@@ -231,3 +231,180 @@ pub fn assert_ce_matches_cpu(
         kept_rows,
     );
 }
+
+// ---- the attention forward route model ----------------------------------
+//
+// Written from the dispatcher's constants as ojas `05a0bf6f` (tessl `acef3d2`)
+// left them, not from `attention_saving_kernel`, so a test that holds the
+// planner and the dispatch counts to it is not a tautology. Every TensorOps
+// call within the head-dim limit, non-empty, outside bf16 accumulation runs
+// the unified forward `ojas_attn_fwd_d{width}`, single pass ("flash") or
+// split-K (the same pipeline, then `ojas_attn_splitk_combine`), whether
+// causal, windowed, biased or with key lengths. Under bf16 accumulation the
+// bidirectional class the pre-`05a0bf6f` flash route covered runs the bf16
+// entry `ojas_attn_fwd_bf16` (tessl `fe2fca9`); everything else falls back to
+// the scalar `ojas_attn_gen_fwd`.
+
+/// Query rows of one unified-forward threadgroup (`ATT_BQ`).
+pub const ATTN_ROWS_PER_GROUP: usize = 32;
+/// Fewest threadgroups before the single pass skips split-K (`FLASH_MIN_GROUPS`).
+pub const ATTN_FLASH_MIN_GROUPS: usize = 56;
+/// Keys per key tile (`XATTN_TILE`).
+pub const ATTN_KEY_TILE: usize = 64;
+/// Threadgroups split-K aims to launch (`XATTN_TARGET_GROUPS`).
+pub const ATTN_TARGET_GROUPS: usize = 384;
+/// Most key ranges per row (`XATTN_MAX_SPLITS`).
+pub const ATTN_MAX_SPLITS: usize = 64;
+/// Head-dim limit of the general forward and of the saving forward.
+pub const ATTN_FORWARD_LIMIT: usize = 512;
+pub const ATTN_SAVING_LIMIT: usize = 256;
+
+/// The kernel family one attention forward call runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AttnRoute {
+    /// `ojas_attn_gen_fwd`.
+    Scalar,
+    /// `ojas_attn_fwd_d{width}` split over key ranges, then the combine.
+    SplitK,
+    /// `ojas_attn_fwd_d{width}`, one pass.
+    Flash,
+    /// `ojas_attn_fwd_bf16` with `cross` (bf16 accumulation only).
+    Bf16Cross,
+}
+
+impl AttnRoute {
+    /// The name `attention_saving_kernel` reports for the route.
+    pub fn planned(self) -> &'static str {
+        match self {
+            AttnRoute::Scalar => "scalar",
+            AttnRoute::SplitK => "splitk",
+            AttnRoute::Flash | AttnRoute::Bf16Cross => "flash",
+        }
+    }
+}
+
+/// The shape of one attention forward call, as the route model reads it.
+#[derive(Clone, Copy, Debug)]
+pub struct AttnCall {
+    /// Batch times query heads.
+    pub bh: usize,
+    pub tq: usize,
+    pub tk: usize,
+    pub d: usize,
+    pub causal: bool,
+    pub window: bool,
+    pub lens: bool,
+    pub bias: bool,
+    /// `attention_forward_saving` (limit 256) rather than `attention_forward`.
+    pub saving: bool,
+}
+
+/// `(splits, per_split)` of split-K for an unforced call, as `splitk_plan`
+/// computes it, or `None` when the single pass runs.
+pub fn attn_splitk_plan(c: &AttnCall) -> Option<(usize, usize)> {
+    if c.tq == 0 || c.tk == 0 || c.tq * (c.d + 2) > i32::MAX as usize {
+        return None;
+    }
+    let groups = (c.tq.div_ceil(ATTN_ROWS_PER_GROUP) * c.bh).max(1);
+    if groups >= ATTN_FLASH_MIN_GROUPS || c.tk <= ATTN_KEY_TILE {
+        return None;
+    }
+    let wanted = ATTN_TARGET_GROUPS.div_ceil(groups).max(1);
+    let splits = wanted.clamp(1, ATTN_MAX_SPLITS).min(c.tk.div_ceil(ATTN_KEY_TILE));
+    let per_split = c.tk.div_ceil(splits).div_ceil(ATTN_KEY_TILE) * ATTN_KEY_TILE;
+    let actual = c.tk.div_ceil(per_split);
+    (actual > 1).then_some((actual, per_split))
+}
+
+/// The route the dispatcher takes for `c` on `m` (its TensorOps support and
+/// bf16-accumulation mode).
+pub fn attn_route(m: &MetalBackend, c: &AttnCall) -> AttnRoute {
+    let limit = if c.saving {
+        ATTN_SAVING_LIMIT
+    } else {
+        ATTN_FORWARD_LIMIT
+    };
+    let plane = |t: usize| t * c.d <= i32::MAX as usize;
+    let covered = c.d <= limit && c.tq > 0 && c.tk > 0 && plane(c.tq) && plane(c.tk);
+    if !m.has_tensorops() || !covered {
+        return AttnRoute::Scalar;
+    }
+    if m.bf16_accumulation() {
+        let groups = c.tq.div_ceil(ATTN_ROWS_PER_GROUP) * c.bh;
+        let floor = if c.bias {
+            ATTN_FLASH_MIN_GROUPS
+        } else {
+            ATTN_TARGET_GROUPS
+        };
+        let cross = matches!(c.d, 32 | 64 | 128 | 256) && !c.causal && !c.window && !c.lens && groups >= floor;
+        return if cross { AttnRoute::Bf16Cross } else { AttnRoute::Scalar };
+    }
+    if attn_splitk_plan(c).is_some() {
+        AttnRoute::SplitK
+    } else {
+        AttnRoute::Flash
+    }
+}
+
+/// The unified forward's pipeline for head dim `d`.
+pub fn attn_fwd_kernel(d: usize) -> String {
+    let width = match d {
+        0..=16 => 16,
+        17..=32 => 32,
+        33..=64 => 64,
+        65..=128 => 128,
+        129..=256 => 256,
+        _ => 512,
+    };
+    format!("ojas_attn_fwd_d{width}")
+}
+
+/// Dispatches of the four attention forward kernels at head dim `d`:
+/// `(unified forward, split-K combine, scalar, bf16 entry)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AttnKernels {
+    pub fwd: u64,
+    pub combine: u64,
+    pub scalar: u64,
+    pub bf16: u64,
+}
+
+impl AttnKernels {
+    /// The counts so far (read after `sync`).
+    pub fn read(m: &MetalBackend, d: usize) -> Self {
+        AttnKernels {
+            fwd: m.kernel_dispatches(&attn_fwd_kernel(d)),
+            combine: m.kernel_dispatches("ojas_attn_splitk_combine"),
+            scalar: m.kernel_dispatches("ojas_attn_gen_fwd"),
+            bf16: m.kernel_dispatches("ojas_attn_fwd_bf16"),
+        }
+    }
+    pub fn since(self, before: Self) -> Self {
+        AttnKernels {
+            fwd: self.fwd - before.fwd,
+            combine: self.combine - before.combine,
+            scalar: self.scalar - before.scalar,
+            bf16: self.bf16 - before.bf16,
+        }
+    }
+    /// What one call on `route` dispatches.
+    pub fn of(route: AttnRoute) -> Self {
+        let (fwd, combine, scalar, bf16) = match route {
+            AttnRoute::Scalar => (0, 0, 1, 0),
+            AttnRoute::SplitK => (1, 1, 0, 0),
+            AttnRoute::Flash => (1, 0, 0, 0),
+            AttnRoute::Bf16Cross => (0, 0, 0, 1),
+        };
+        AttnKernels {
+            fwd,
+            combine,
+            scalar,
+            bf16,
+        }
+    }
+    /// Total dispatches of one call on `route` (the combine is its own).
+    pub fn dispatches(route: AttnRoute) -> u64 {
+        let k = Self::of(route);
+        k.fwd + k.combine + k.scalar + k.bf16
+    }
+}

@@ -4,8 +4,11 @@
 //! lengths and the causal / window masks, at head dims the kernel pads and
 //! at its limit; plus its error contract.
 //!
-//! The kernel is scalar f32 (`ojas_attn_gen_fwd`), so unlike the tiled causal
-//! kernels it needs no matrix units. The backward is
+//! On a TensorOps device every call runs the unified forward
+//! (`ojas_attn_fwd_d{width}`, split-K where it is short; ojas `05a0bf6f`),
+//! and the scalar f32 kernel (`ojas_attn_gen_fwd`) runs without TensorOps or
+//! under bf16 accumulation; each call's kernels are held to the shared route
+//! model in `common` (`attn_route`). The backward is
 //! `attention_backward_general.rs`.
 
 #![cfg(target_os = "macos")]
@@ -115,66 +118,51 @@ fn check(m: &MetalBackend, c: &Case, seed: u64) {
         &tag,
         cpu.attention_forward_saving(&host.q, &host.k, &host.v, host.opts(c)),
     );
+    let call = AttnCall {
+        bh: c.b * c.h,
+        tq: c.tq,
+        tk: c.tk,
+        d: c.d,
+        causal: c.causal,
+        window: c.window.is_some(),
+        lens: c.lens.is_some(),
+        bias: c.bias.is_some(),
+        saving: true,
+    };
+    let saving_route = attn_route(m, &call);
+    let plain_route = attn_route(m, &AttnCall { saving: false, ..call });
     ok("sync", m.sync());
-    let before = m.dispatches();
+    let before = (m.dispatches(), AttnKernels::read(m, c.d));
     let (got, got_lse) = ok(&tag, m.attention_forward_saving(&dev.q, &dev.k, &dev.v, dev.opts(c)));
     ok("sync", m.sync());
-    let saving_dispatches = m.dispatches() - before;
+    let saving_dispatches = m.dispatches() - before.0;
+    assert_eq!(
+        AttnKernels::read(m, c.d).since(before.1),
+        AttnKernels::of(saving_route),
+        "{tag}: the saving form's kernels ({saving_route:?})"
+    );
     same_tensor(&format!("{tag} output"), &got, &want, tol(c.tk), 1e-4);
     same_tensor(&format!("{tag} lse"), &got_lse, &want_lse, tol(c.tk), 1e-4);
     // Fresh uploads, so no scan of the first call's operands is skipped.
     let dev = host.up(m);
-    let before = m.dispatches();
+    let before = (m.dispatches(), AttnKernels::read(m, c.d));
     let plain = ok(&tag, m.attention_forward(&dev.q, &dev.k, &dev.v, dev.opts(c)));
     ok("sync", m.sync());
-    let plain_dispatches = m.dispatches() - before;
-    // The inference form is the saving form's output, bit for bit on the
-    // general kernel. Unmasked attention at head dim 32, 64 or 256 with
-    // `Tq <= Tk <= 2.25 Tq` on a TensorOps device is the exception:
-    // `attention_forward` runs tessl's tiled `encoder_attn` (paired PyTorch
-    // MPS SDPA benchmarks are pending), whose sums are in another order, so
-    // the two forms agree to the forward tolerance (they measured 1.5e-7
-    // apart) and no closer.
-    if routes_to_encoder_attn(m, c) {
-        assert!(
-            plain_dispatches > saving_dispatches,
-            "{tag}: routed {plain_dispatches} dispatches vs the general kernel's {saving_dispatches}"
-        );
-        same_tensor(&format!("{tag} routed"), &plain, &want, tol(c.tk), 1e-4);
-        same_tensor(
-            &format!("{tag} routed vs saving"),
-            &plain,
-            &down_host(&got),
-            tol(c.tk),
-            1e-4,
-        );
-    } else {
-        assert_eq!(
-            plain_dispatches, saving_dispatches,
-            "{tag}: a form that does not route dispatches as the saving form does"
-        );
-        assert_eq!(down(&plain), down(&got), "{tag}: forward forms differ");
-    }
-}
-
-/// A device tensor's values as a host tensor, for [`same_tensor`].
-fn down_host(t: &Tensor) -> Tensor {
-    ok("to host", t.to_host(&ojas_core::Budget::new(8 * GIB)))
-}
-
-/// Whether `attention_forward` takes tessl's `encoder_attn` for this case:
-/// attention with no bias and no causal mask at head dim 32, 64, 256 or 512,
-/// any head grouping, `Tq <= Tk <= 2.25 Tq`, on a device with TensorOps; key
-/// lengths route at `Tq == Tk` only.
-fn routes_to_encoder_attn(m: &MetalBackend, c: &Case) -> bool {
-    m.has_tensorops()
-        && !c.causal
-        && c.window.is_none()
-        && c.bias.is_none()
-        && (c.lens.is_none() || c.tq == c.tk)
-        && c.tq <= c.tk
-        && 4 * c.tk <= 9 * c.tq
-        && [32, 64, 256, 512].contains(&c.d)
+    let plain_dispatches = m.dispatches() - before.0;
+    assert_eq!(
+        AttnKernels::read(m, c.d).since(before.1),
+        AttnKernels::of(plain_route),
+        "{tag}: the inference form's kernels ({plain_route:?})"
+    );
+    // Since ojas `05a0bf6f` no call routes to tessl's `encoder_attn`: the
+    // inference form runs the saving form's route and is its output, bit for
+    // bit, on the same dispatches.
+    assert_eq!(plain_route, saving_route, "{tag}: both forms take one route");
+    assert_eq!(
+        plain_dispatches, saving_dispatches,
+        "{tag}: the inference form dispatches as the saving form does"
+    );
+    assert_eq!(down(&plain), down(&got), "{tag}: forward forms differ");
 }
 
 #[test]

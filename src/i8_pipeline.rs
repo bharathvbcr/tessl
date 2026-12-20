@@ -37,15 +37,20 @@ pub const ATTENTION_HEAD_DIMS: [u32; 5] = [32, 64, 128, 256, 512];
 /// `f16_output_overflows_to_infinity_for_finite_inputs` pins this.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum I8Out {
+    /// f32 store, 4 bytes per element.
     F32,
+    /// IEEE half store, 2 bytes per element; overflows to infinity past 65504.
     F16,
+    /// bf16 store (round to nearest even), 2 bytes per element, f32 exponent range.
     Bf16,
 }
 
 /// Activation scale. `Rows` is one finite f32 per row of A.
 #[derive(Clone, Copy)]
 pub enum I8AScale<'a> {
+    /// One finite scale for every row of A.
     Scalar(f32),
+    /// `[M]` f32 scales, one per row of A.
     Rows(&'a GpuBuffer),
 }
 
@@ -53,12 +58,16 @@ pub enum I8AScale<'a> {
 /// ask for both.
 #[derive(Clone, Copy)]
 pub enum I8BScale<'a> {
+    /// No weight scale: the int32 product is scaled by the activation scale alone.
     None,
+    /// `[N]` f32 scales, one per output column (int8 weights only, not a W4A8 mode).
     PerColumn(&'a GpuBuffer),
     /// `scales` is `[K / group, N]`, group in {64, 128, 256}. Groups flush in
     /// ascending order: `acc += (float)sum_g * scales[g, n]`, then `*= a_scale`.
     PerGroup {
+        /// `[K / group, N]` f32 scales.
         scales: &'a GpuBuffer,
+        /// Rows of K per scale: 64, 128 or 256, dividing K.
         group: u32,
     },
 }
@@ -66,22 +75,35 @@ pub enum I8BScale<'a> {
 /// `RowMajorKN` is B `[K, N]`. `TransposedNK` is B `[N, K]` (safetensors / MLX).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum I8BLayout {
+    /// B stored `[K, N]`, row-major.
     RowMajorKN,
+    /// B stored `[N, K]`, row-major (the safetensors / MLX layout).
     TransposedNK,
 }
 
 /// One int8×int8→int32 GEMM with a fused dequant epilogue.
 pub struct I8Gemm<'a> {
+    /// `[M, K]` int8 activations.
     pub a: &'a GpuBuffer,
+    /// int8 weights, `[K, N]` or `[N, K]` as `b_layout` says.
     pub b: &'a GpuBuffer,
+    /// `[M, N]` output, stored as `out` says.
     pub c: &'a GpuBuffer,
+    /// Rows of A and C.
     pub m: u32,
+    /// Columns of B and C.
     pub n: u32,
+    /// Reduction length; at most `MAX_K_EXACT` without grouped scales.
     pub k: u32,
+    /// Activation scale applied to the int32 product.
     pub a_scale: I8AScale<'a>,
+    /// Weight scale applied to the int32 product.
     pub b_scale: I8BScale<'a>,
+    /// Optional `[N]` finite f32 bias added to each row after scaling.
     pub bias: Option<&'a GpuBuffer>,
+    /// Storage order of B.
     pub b_layout: I8BLayout,
+    /// Store type of C.
     pub out: I8Out,
 }
 
@@ -97,16 +119,27 @@ pub enum W4Arm {
 
 /// int8 activations times packed int4 weights `[N, K]`.
 pub struct W4Gemm<'a> {
+    /// `[M, K]` int8 activations.
     pub a: &'a GpuBuffer,
+    /// `[N, K / 2]` bytes: two int4 weights per byte, low nibble first.
     pub packed: &'a GpuBuffer,
+    /// `[M, N]` output, stored as `out` says.
     pub c: &'a GpuBuffer,
+    /// Rows of A and C.
     pub m: u32,
+    /// Columns of C (rows of the packed weights).
     pub n: u32,
+    /// Reduction length; even, and a multiple of 32 for `W4Arm::Int4b`.
     pub k: u32,
+    /// Activation scale applied to the int32 product.
     pub a_scale: I8AScale<'a>,
+    /// Weight scale: `None` or `PerGroup` (per-column is not a W4A8 mode).
     pub b_scale: I8BScale<'a>,
+    /// Optional `[N]` finite f32 bias added to each row after scaling.
     pub bias: Option<&'a GpuBuffer>,
+    /// Store type of C.
     pub out: I8Out,
+    /// Which int4 weight decode runs.
     pub arm: W4Arm,
 }
 

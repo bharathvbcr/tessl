@@ -33,8 +33,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use common::{
-    check_against, check_lane_output, env_usize, fill, median, ratio_stats, run_paired, self_spread, Arm,
-    SELF_SPREAD_LIMIT,
+    check_against, check_lane_output, env_mxnxk_shapes, env_usize, fill, median, ratio_stats, run_paired, self_spread,
+    Arm, SELF_SPREAD_LIMIT,
 };
 use tessl::bert;
 use tessl::gemm::{cast_f32_to_bf16, gemm, gemm_epilogue, Activation, Epilogue, GemmBackend};
@@ -102,44 +102,6 @@ struct Plan {
     precisions: Vec<Precision>,
 }
 
-fn parse_shapes(raw: &str) -> Result<Vec<(usize, usize, usize, String)>, String> {
-    let mut out = Vec::new();
-    for spec in raw.split(',').filter(|s| !s.trim().is_empty()) {
-        let spec = spec.trim();
-        let parts: Vec<&str> = spec.split('x').collect();
-        if parts.len() != 3 {
-            return Err(format!("BENCH_SHAPES entry must be MxNxK, got {spec:?}"));
-        }
-        let mut dims = [0usize; 3];
-        for (slot, text) in dims.iter_mut().zip(parts.iter()) {
-            *slot = text
-                .trim()
-                .parse()
-                .map_err(|_| format!("BENCH_SHAPES entry {spec:?}: {text:?} is not an integer"))?;
-            if *slot == 0 {
-                return Err(format!("BENCH_SHAPES entry {spec:?} has a zero dimension"));
-            }
-        }
-        let (m, n, k) = (dims[0], dims[1], dims[2]);
-        out.push((m, n, k, format!("{m}x{n}x{k}")));
-    }
-    if out.is_empty() {
-        return Err("BENCH_SHAPES is set but parsed to no shapes".to_string());
-    }
-    Ok(out)
-}
-
-fn shapes_from_env() -> Result<Vec<(usize, usize, usize, String)>, String> {
-    match std::env::var("BENCH_SHAPES") {
-        Ok(v) => parse_shapes(&v),
-        Err(std::env::VarError::NotPresent) => Ok(SHAPES
-            .iter()
-            .map(|&(m, n, k)| (m, n, k, format!("{m}x{n}x{k}")))
-            .collect()),
-        Err(e) => Err(format!("BENCH_SHAPES: {e}")),
-    }
-}
-
 fn parse_precisions(raw: &str) -> Result<Vec<Precision>, String> {
     let mut out = Vec::new();
     for token in raw.split(',').filter(|s| !s.trim().is_empty()) {
@@ -187,7 +149,13 @@ impl Plan {
         let iters = env_usize("BENCH_ITERS", default_iters, 1)?;
         let rounds = env_usize("BENCH_ROUNDS", 6, 2)?;
         let reps = env_usize("BENCH_REPS", 10, 1)?;
-        let shapes = shapes_from_env()?;
+        let shapes = match env_mxnxk_shapes()? {
+            Some(v) => v,
+            None => SHAPES
+                .iter()
+                .map(|&(m, n, k)| (m, n, k, format!("{m}x{n}x{k}")))
+                .collect(),
+        };
         let precisions = precisions_from_env()?;
         Ok(Plan {
             rows_mode,
@@ -532,14 +500,14 @@ mod tests {
 
     #[test]
     fn parse_shapes_validates_format_and_zero_dims() {
-        let shapes = parse_shapes("512x512x512, 1024x2048x256").unwrap();
+        let shapes = common::parse_mxnxk_shapes("512x512x512, 1024x2048x256").unwrap();
         assert_eq!(shapes.len(), 2);
         assert_eq!(shapes[0], (512, 512, 512, "512x512x512".to_string()));
         assert_eq!(shapes[1], (1024, 2048, 256, "1024x2048x256".to_string()));
-        assert!(parse_shapes("").is_err());
-        assert!(parse_shapes("512x512").is_err());
-        assert!(parse_shapes("0x512x512").is_err());
-        assert!(parse_shapes("512xabx512").is_err());
+        assert!(common::parse_mxnxk_shapes("").is_err());
+        assert!(common::parse_mxnxk_shapes("512x512").is_err());
+        assert!(common::parse_mxnxk_shapes("0x512x512").is_err());
+        assert!(common::parse_mxnxk_shapes("512xabx512").is_err());
     }
 
     #[test]

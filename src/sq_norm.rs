@@ -46,12 +46,19 @@ pub const SQ_OUT_WORDS: usize = 6;
 /// element `off`, of `buf` starting `byte_off` bytes in, f32 or bf16.
 #[derive(Clone, Copy)]
 pub struct SqWindow<'a> {
+    /// Backing GPU buffer containing the tensor elements.
     pub buf: &'a GpuBuffer,
+    /// Byte offset from the start of `buf` to the beginning of the matrix.
     pub byte_off: usize,
+    /// Element data type (`F32`, `BF16`, or `F16`) stored in `buf`.
     pub dtype: DType,
+    /// Number of rows included in the squared-norm reduction.
     pub rows: usize,
+    /// Number of elements per row to include in the window.
     pub width: usize,
+    /// Row stride (leading dimension) in elements.
     pub ld: usize,
+    /// Starting column offset in elements within each row.
     pub off: usize,
 }
 

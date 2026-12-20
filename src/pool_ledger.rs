@@ -35,7 +35,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use ojas_core::{Budget, BudgetTrimHandler, OjasError, Reservation};
+use ojas_core::{AllocError, Budget, BudgetTrimHandler, OjasError, Reservation};
 
 /// Which pool balance a charge is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -53,8 +53,11 @@ pub enum LedgerClass {
 /// caller deciding "over budget" never matches message fragments of its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LedgerRefused {
+    /// Allocation size in bytes that exceeded the ledger cap.
     pub requested: u64,
+    /// Configured maximum byte budget enforced by the ledger.
     pub cap: u64,
+    /// Bytes currently live in the ledger prior to the refused request.
     pub live: u64,
 }
 
@@ -248,11 +251,12 @@ impl OjasBudgetLedger {
 
     /// A refused charge as the [`OjasError`] a caller sees.
     pub fn refusal_error(refused: LedgerRefused) -> OjasError {
-        OjasError::CapacityExceeded {
+        AllocError::OverBudget {
             requested: refused.requested,
             cap: refused.cap,
             live: refused.live,
         }
+        .into()
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Held> {
@@ -270,7 +274,9 @@ impl OjasBudgetLedger {
     /// hit (an overflowing counter): numbers that cannot be exceeded.
     fn refused(&self, class: LedgerClass, bytes: u64, error: OjasError) -> LedgerRefused {
         match error {
-            OjasError::CapacityExceeded { requested, cap, live } => LedgerRefused { requested, cap, live },
+            OjasError::CapacityExceeded {
+                requested, cap, live, ..
+            } => LedgerRefused { requested, cap, live },
             _ => LedgerRefused {
                 requested: bytes,
                 cap: self.budget(class).cap_bytes(),
@@ -440,7 +446,9 @@ mod tests {
 
     fn numbers(error: Option<OjasError>) -> Option<(u64, u64, u64)> {
         match error {
-            Some(OjasError::CapacityExceeded { requested, cap, live }) => Some((requested, cap, live)),
+            Some(OjasError::CapacityExceeded {
+                requested, cap, live, ..
+            }) => Some((requested, cap, live)),
             _ => None,
         }
     }

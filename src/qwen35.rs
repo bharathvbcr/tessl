@@ -109,6 +109,7 @@ fn score_tg_bytes(n_answers: u32) -> usize {
 /// element `r * ld + off` of `buf`.
 #[derive(Clone, Copy, Debug)]
 pub struct Cols<'a> {
+    /// Backing GPU buffer holding the row-major matrix.
     pub buf: &'a GpuBuffer,
     /// Row stride, in elements.
     pub ld: u32,
@@ -232,6 +233,7 @@ pub struct GdnProjLayout {
 }
 
 impl GdnProjLayout {
+    /// Validates head counts and `v_dim`, constructing a packed GDN projection layout.
     pub fn new(k_heads: u32, v_heads: u32, v_dim: u32) -> Result<Self, String> {
         let l = Self {
             k_heads,
@@ -247,12 +249,15 @@ impl GdnProjLayout {
         }
         Ok(l)
     }
+    /// Returns the number of key/query heads (`k_heads`).
     pub fn k_heads(&self) -> u32 {
         self.k_heads
     }
+    /// Returns the number of value heads (`v_heads`).
     pub fn v_heads(&self) -> u32 {
         self.v_heads
     }
+    /// Returns the per-head value dimension (`v_dim`).
     pub fn v_dim(&self) -> u32 {
         self.v_dim
     }
@@ -266,9 +271,11 @@ impl GdnProjLayout {
             v_dim: self.v_dim,
         }
     }
+    /// Returns the total key/query projection width (`k_heads * GDN_KEY_DIM`).
     pub fn key_dim(&self) -> u32 {
         self.k_heads * GDN_KEY_DIM
     }
+    /// Returns the total value projection width (`v_heads * v_dim`).
     pub fn value_dim(&self) -> u32 {
         self.v_heads * self.v_dim
     }
@@ -276,12 +283,15 @@ impl GdnProjLayout {
     pub fn conv_dim(&self) -> u32 {
         2 * self.key_dim() + self.value_dim()
     }
+    /// Returns the column offset of the output gate `z` slice within a packed projection row.
     pub fn z_off(&self) -> u32 {
         self.conv_dim()
     }
+    /// Returns the column offset of the `beta` gate logits within a packed projection row.
     pub fn b_off(&self) -> u32 {
         self.z_off() + self.value_dim()
     }
+    /// Returns the column offset of the `a` decay gate logits within a packed projection row.
     pub fn a_off(&self) -> u32 {
         self.b_off() + self.v_heads
     }
@@ -339,6 +349,7 @@ pub struct AttnProjLayout {
 }
 
 impl AttnProjLayout {
+    /// Validates head counts and `head_dim`, constructing a packed Q/K/V projection layout.
     pub fn new(q_heads: u32, kv_heads: u32, head_dim: u32) -> Result<Self, String> {
         if q_heads == 0 || kv_heads == 0 || head_dim == 0 {
             return Err("AttnProjLayout: head counts and head_dim must be non-zero".into());
@@ -353,27 +364,35 @@ impl AttnProjLayout {
             head_dim,
         })
     }
+    /// Returns the number of query attention heads.
     pub fn q_heads(&self) -> u32 {
         self.q_heads
     }
+    /// Returns the number of key/value attention heads.
     pub fn kv_heads(&self) -> u32 {
         self.kv_heads
     }
+    /// Returns the per-head dimension.
     pub fn head_dim(&self) -> u32 {
         self.head_dim
     }
+    /// Returns the column offset of the packed Q+gate slice (`0`).
     pub fn q_off(&self) -> u32 {
         0
     }
+    /// Returns the column offset of the K slice within a packed projection row.
     pub fn k_off(&self) -> u32 {
         2 * self.q_heads * self.head_dim
     }
+    /// Returns the column offset of the V slice within a packed projection row.
     pub fn v_off(&self) -> u32 {
         self.k_off() + self.kv_heads * self.head_dim
     }
+    /// Returns the total column width of a packed `[Q+gate, K, V]` row.
     pub fn width(&self) -> u32 {
         self.v_off() + self.kv_heads * self.head_dim
     }
+    /// Returns the widths `[q_gate_width, k_width, v_width]` of the three packed slices.
     pub fn part_widths(&self) -> [usize; 3] {
         [
             (2 * self.q_heads * self.head_dim) as usize,
@@ -791,7 +810,9 @@ pub fn gdn_gates(
 /// Shape of one GDN call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GdnDims {
+    /// Batch size (`B`).
     pub batch: u32,
+    /// Sequence length (`T`).
     pub seq: u32,
     /// `linear_num_key_heads`. Key head dim is fixed at [`GDN_KEY_DIM`].
     pub k_heads: u32,
@@ -840,10 +861,15 @@ impl GdnDims {
 /// `v_off + h*v_dim ..`.
 #[derive(Clone, Copy, Debug)]
 pub struct GdnQkv<'a> {
+    /// Backing GPU buffer holding packed Q, K, and V slices per token row.
     pub buf: &'a GpuBuffer,
+    /// Row stride in elements between consecutive token rows.
     pub ld: u32,
+    /// Column offset of Q within each row.
     pub q_off: u32,
+    /// Column offset of K within each row.
     pub k_off: u32,
+    /// Column offset of V within each row.
     pub v_off: u32,
 }
 
@@ -851,16 +877,22 @@ pub struct GdnQkv<'a> {
 /// head, as the fused projection holds them.
 #[derive(Clone, Copy, Debug)]
 pub struct GdnGateLogits<'a> {
+    /// Backing GPU buffer holding packed gate logits per token row.
     pub buf: &'a GpuBuffer,
+    /// Row stride in elements between consecutive token rows.
     pub ld: u32,
+    /// Column offset of the `a` decay logits within each row.
     pub a_off: u32,
+    /// Column offset of the `b` update logits within each row.
     pub b_off: u32,
 }
 
 /// Per-head parameters, `[v_heads]` f32 each.
 #[derive(Clone, Copy, Debug)]
 pub struct GdnParams<'a> {
+    /// Per-head log-decay parameter buffer `A_log` of length `v_heads`.
     pub a_log: &'a GpuBuffer,
+    /// Per-head time-step bias buffer `dt_bias` of length `v_heads`.
     pub dt_bias: &'a GpuBuffer,
 }
 
@@ -1748,7 +1780,9 @@ fn gdn_recurrent_simd_impl(
 /// An output window with its element type ([`DType::F32`] or [`DType::BF16`]).
 #[derive(Clone, Copy, Debug)]
 pub struct OutCols<'a> {
+    /// Destination column-window descriptor.
     pub cols: Cols<'a>,
+    /// Element data type of the destination buffer.
     pub dtype: DType,
 }
 
@@ -1841,10 +1875,15 @@ pub fn gated_rms_norm(
 /// Shape of one full-attention call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AttnShape {
+    /// Batch size (`B`).
     pub batch: u32,
+    /// Sequence length (`T`).
     pub seq: u32,
+    /// Number of query attention heads.
     pub q_heads: u32,
+    /// Number of key/value attention heads (GQA).
     pub kv_heads: u32,
+    /// Per-head dimension (`D`).
     pub head_dim: u32,
     /// Leading dims that rotate: `head_dim * partial_rotary_factor` (64 of 256
     /// for Qwen3.5). Even, and at most `head_dim`.
@@ -1862,7 +1901,9 @@ pub struct AttnShape {
 pub struct AttnTargets<'a> {
     /// `[batch, seq, q_heads, head_dim]`.
     pub q_out: &'a GpuBuffer,
+    /// Key cache buffer updated in place at the current sequence positions.
     pub k_cache: &'a GpuBuffer,
+    /// Value cache buffer updated in place at the current sequence positions.
     pub v_cache: &'a GpuBuffer,
 }
 
@@ -2806,13 +2847,18 @@ pub fn gate_up_silu(
 /// `qwen35_attn_tiled_h256_q{BQ}_k{BK}_sg{NSG}`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AttnTile {
+    /// 32 query rows × 32 key columns with 4 simdgroups per threadgroup.
     Q32K32Sg4,
+    /// 32 query rows × 64 key columns with 4 simdgroups per threadgroup.
     Q32K64Sg4,
+    /// 64 query rows × 32 key columns with 8 simdgroups per threadgroup.
     Q64K32Sg8,
+    /// 64 query rows × 64 key columns with 8 simdgroups per threadgroup.
     Q64K64Sg8,
 }
 
 impl AttnTile {
+    /// All supported attention tile configurations.
     pub const ALL: [AttnTile; 4] = [
         AttnTile::Q32K32Sg4,
         AttnTile::Q32K64Sg4,
@@ -3020,8 +3066,11 @@ const PREFIX_ATTN_SIMDGROUPS: usize = 32;
 /// with no batch dimension, holding positions `0 .. len`.
 #[derive(Clone, Copy, Debug)]
 pub struct SharedPrefix<'a> {
+    /// Shared prefix key cache buffer.
     pub k: &'a GpuBuffer,
+    /// Shared prefix value cache buffer.
     pub v: &'a GpuBuffer,
+    /// Number of prefix tokens stored in `k` and `v`.
     pub len: u32,
 }
 
@@ -3455,7 +3504,9 @@ fn validate_prefix_attn(
 pub struct LmHead<'a> {
     /// `[vocab, hidden]` row-major, [`DType::F32`] or [`DType::BF16`].
     pub weight: &'a GpuBuffer,
+    /// Element data type of the LM head weight matrix.
     pub dtype: DType,
+    /// Output vocabulary size (number of logit rows).
     pub vocab: u32,
 }
 

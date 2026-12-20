@@ -14,8 +14,56 @@ jobs:
     name: Maintain release PR
     runs-on: ubuntu-latest
     steps:
-      - uses: googleapis/release-please-action@5c625bfb5d1ff62eadeeb3772007f7f66fdcf071 # v4
+      - id: release
+        uses: googleapis/release-please-action@5c625bfb5d1ff62eadeeb3772007f7f66fdcf071 # v4
         with:
           token: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
+
+      - name: Resolve release PR branch
+        id: pr-branch
+        if: ${{ steps.release.outputs.pr != '' }}
+        env:
+          PR_JSON: ${{ steps.release.outputs.pr }}
+        run: |
+          set -euo pipefail
+          branch="$(printf '%s' "$PR_JSON" | jq -r '.headBranchName // empty')"
+          if [[ -z "$branch" ]]; then
+            echo "error: release-please PR output missing headBranchName" >&2
+            exit 1
+          fi
+          echo "ref=$branch" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout release PR branch
+        if: ${{ steps.pr-branch.outputs.ref != '' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.pr-branch.outputs.ref }}
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
+          persist-credentials: false
+
+      - name: Sync workspace lockfiles on release PR
+        if: ${{ steps.pr-branch.outputs.ref != '' }}
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
+          PR_BRANCH: ${{ steps.pr-branch.outputs.ref }}
+        run: |
+          set -euo pipefail
+          VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          if [[ -z "$VERSION" ]]; then
+            echo "error: could not parse version from Cargo.toml" >&2
+            exit 1
+          fi
+          ./scripts/sync_release_lockfiles.sh "$VERSION"
+          if git diff --quiet -- Cargo.lock go/engine/Cargo.lock; then
+            echo "lockfiles already match ${VERSION}"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Cargo.lock go/engine/Cargo.lock
+          git commit -m "chore(release): sync lockfiles for ${VERSION}"
+          # The checkout keeps no credentials (persist-credentials: false), so
+          # the push authenticates explicitly with this workflow's token.
+          git push "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" "HEAD:${PR_BRANCH}"

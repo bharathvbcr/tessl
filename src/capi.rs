@@ -1,11 +1,26 @@
-//! A C ABI over the parts of tessl a Python training loop calls, so torch can
-//! use tessl through `ctypes` without a C++ extension.
+//! A C ABI over the parts of tessl a Python caller invokes through `ctypes`
+//! without a C++ extension.
 //!
 //! The crate builds a `cdylib` (`libtessl.dylib`) exporting the `tessl_*`
-//! functions below; `python/tessl_torch` loads it. Everything crosses the
-//! boundary as plain C: an opaque runtime handle, `#[repr(C)]` tensor
-//! descriptors naming an `id<MTLBuffer>` plus a byte offset, and an `i32`
-//! status with the message written into a caller buffer.
+//! functions below; `python/tessl_torch` loads it and requires
+//! [`TESSL_ABI_VERSION`] (`14`) to match. Everything crosses the boundary as
+//! plain C: an opaque runtime handle, `#[repr(C)]` tensor descriptors naming an
+//! `id<MTLBuffer>` plus a byte offset, and an `i32` status with the message
+//! written into a caller buffer.
+//!
+//! # ABI 14 surface
+//!
+//! | Area | Entry points |
+//! |---|---|
+//! | Version & scalars | [`tessl_abi_version`], [`tessl_clip_coef`], [`tessl_mtl_buffer_length`] |
+//! | Runtime lifecycle | [`tessl_runtime_new`], [`tessl_runtime_free`], [`tessl_synchronize`], [`tessl_runtime_set_async_encode`], [`tessl_runtime_poisoned`] |
+//! | Cross-entropy | [`tessl_cross_entropy_rows`] |
+//! | Qwen3.5 checkpoint & parameter I/O | [`tessl_qwen35_load`], [`tessl_qwen35_free`], [`tessl_qwen35_param_count`], [`tessl_qwen35_param_info`], [`tessl_qwen35_copy`], [`tessl_qwen35_read_parameter_host`], [`tessl_qwen35_write_parameter_host`], [`tessl_qwen35_describe`] |
+//!
+//! Whole-model Qwen3.5 training steps, gradient banks, and host AdamW retired
+//! in [`TESSL_ABI_VERSION`] 14 to `ojas` (`TapeStepProvider` in `ojas-model`
+//! over `ojas-metal`). EmbeddingGemma 2 C ABI entry points live in
+//! [`crate::capi_embedgemma2`].
 //!
 //! # The contract a caller upholds
 //!
@@ -75,8 +90,11 @@ use crate::runtime::GpuRuntime;
 use crate::safetensors::CheckpointView;
 use crate::tensor::{DType, Tensor};
 
+/// C ABI status code indicating the call succeeded.
 pub const TESSL_OK: i32 = 0;
+/// C ABI status code indicating a runtime or validation error (detail written to `err`).
 pub const TESSL_ERR: i32 = 1;
+/// C ABI status code indicating a Rust panic was caught at the FFI boundary.
 pub const TESSL_PANIC: i32 = 2;
 
 /// Bumped on any change to a `#[repr(C)]` layout or an entry point's
@@ -95,12 +113,15 @@ pub const TESSL_MAX_DIMS: usize = 6;
 
 /// `dtype` codes in a [`TesslTensorRef`].
 pub const TESSL_F32: u32 = 0;
+/// C ABI dtype code for `bfloat16` (`DType::BF16`).
 pub const TESSL_BF16: u32 = 1;
+/// C ABI dtype code for IEEE `binary16` (`DType::F16`).
 pub const TESSL_F16: u32 = 2;
 
 /// GEMM operand codes ([`GemmOperands`]): exact f32, or operands rounded to
 /// bf16 with f32 accumulation. Any other value is refused.
 pub const TESSL_OPERANDS_EXACT_F32: u32 = 0;
+/// C ABI GEMM operand code for operands rounded to `bf16` with `f32` accumulation.
 pub const TESSL_OPERANDS_BF16: u32 = 1;
 
 /// [`tessl_qwen35_load`] precision codes ([`Precision`]): the
@@ -129,9 +150,11 @@ pub(crate) fn parse_operands(code: u32, what: &str) -> Result<GemmOperands, Stri
 pub struct TesslTensorRef {
     /// `id<MTLBuffer>`.
     pub buffer: *mut c_void,
+    /// Byte offset from the start of `buffer` to the first element of this tensor view.
     pub byte_offset: u64,
     /// [`TESSL_F32`], [`TESSL_BF16`] or [`TESSL_F16`].
     pub dtype: u32,
+    /// Number of valid dimensions in `shape` (`1..=TESSL_MAX_DIMS`).
     pub ndim: u32,
     /// The first `ndim` entries are used.
     pub shape: [u64; TESSL_MAX_DIMS],
@@ -150,7 +173,9 @@ pub struct TesslCeArgs {
     pub weight: TesslTensorRef,
     /// `n` row indices into `hidden` and `n` target ids.
     pub rows: *const u32,
+    /// Pointer to `n` target vocabulary class indices (`u32`).
     pub targets: *const u32,
+    /// Number of supervised rows (`rows` and `targets` length).
     pub n: u64,
     /// 0 = mean, 1 = sum.
     pub reduction: u32,
@@ -162,8 +187,11 @@ pub struct TesslCeArgs {
     /// Non-zero: also write `dh` (`[n, H]` f32) and `dw` (`[V, H]` f32),
     /// scaled by `scale`.
     pub want_grads: u32,
+    /// Upstream scalar loss multiplier applied to gradients `dh` and `dw`.
     pub scale: f32,
+    /// Output gradient tensor view for hidden states (`dH`).
     pub dh: TesslTensorRef,
+    /// Output gradient tensor view for LM-head weights (`dW`).
     pub dw: TesslTensorRef,
 }
 
@@ -780,6 +808,7 @@ pub const TESSL_NAME_LEN: usize = 128;
 
 /// [`tessl_qwen35_copy`] directions.
 pub const TESSL_READ_PARAMS: u32 = 0;
+/// Parameter transfer direction code for copying host weights into device parameters.
 pub const TESSL_WRITE_PARAMS: u32 = 2;
 // Directions 1 (read gradients) and 3 to 8 (AdamW state) were retired with
 // ABI 14 and are refused.
@@ -791,6 +820,7 @@ pub const TESSL_WRITE_PARAMS: u32 = 2;
 pub struct TesslParamInfo {
     /// transformers' name below the text tower, NUL-terminated.
     pub name: [c_char; TESSL_NAME_LEN],
+    /// Number of valid dimensions in `shape`.
     pub ndim: u32,
     /// Non-zero: the tensors a copy takes hold the `[in, out]` transpose of
     /// the 2-D `shape`.

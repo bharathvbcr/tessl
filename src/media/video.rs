@@ -248,10 +248,15 @@ pub enum Conversion {
     /// [`yuv::to_rgb24`] with this layout, matrix, range and flavor (and, for
     /// 10-bit 4:2:0, chroma filter).
     Swscale {
+        /// Bit depth and chroma subsampling layout of the decoded YCbCr frame.
         layout: Layout,
+        /// YCbCr-to-RGB color matrix used for conversion.
         matrix: Matrix,
+        /// Limited (video) or full quantization range of the YCbCr samples.
         range: Range,
+        /// Coefficient flavor controlling rounding and precision.
         flavor: Flavor,
+        /// Chroma upsampling filter applied before matrix conversion.
         filter: ChromaFilter,
     },
     /// AVFoundation's BGRA conversion.
@@ -261,6 +266,7 @@ pub enum Conversion {
 /// Options for opening and decoding a video.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VideoOptions {
+    /// Whether to apply the container's display-matrix rotation to decoded frames.
     pub rotation: Rotation,
     /// How decoded YCbCr becomes RGB.
     pub color: ColorPath,
@@ -296,7 +302,9 @@ impl Default for VideoOptions {
 /// description carries. `None` where the stream does not say.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StreamTags {
+    /// ISO/IEC 23091-4 / H.273 matrix coefficients code reported by the stream, if present.
     pub matrix_code: Option<u8>,
+    /// Whether the stream signals full-range (0..255) YCbCr samples, if present.
     pub full_range: Option<bool>,
 }
 
@@ -328,6 +336,7 @@ pub struct VideoInfo {
     pub layout: Result<Layout, String>,
     /// The size of the stored frames, before rotation.
     pub stored_width: usize,
+    /// Coded frame height in pixels before display rotation is applied.
     pub stored_height: usize,
 }
 
@@ -336,6 +345,7 @@ pub struct VideoInfo {
 pub struct DecodedVideo {
     /// Width of every frame (after rotation, if applied).
     pub width: usize,
+    /// Display height of each decoded frame in pixels.
     pub height: usize,
     /// The reference's average frame rate ([`VideoInfo::fps`]).
     pub fps: f64,
@@ -355,7 +365,9 @@ pub struct DecodedVideo {
 /// as FFmpeg's `yuv420p10le` holds them) for deeper ones.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Samples {
+    /// 8-bit unsigned sample plane.
     U8(Vec<u8>),
+    /// 16-bit unsigned sample plane (e.g. 10-bit or 12-bit video stored in `u16`).
     U16(Vec<u16>),
 }
 
@@ -380,13 +392,17 @@ impl Samples {
 /// Not rotated.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NativeFrame {
+    /// Frame width in luma samples.
     pub width: usize,
+    /// Frame height in luma samples.
     pub height: usize,
     /// Bit depth and chroma subsampling.
     pub layout: Layout,
     /// Whether the buffer is a full-range format (`420f`, `xf20`, ...).
     pub full_range: bool,
+    /// Luma (`Y`) plane samples.
     pub y: Samples,
+    /// Interleaved chroma (`CbCr` / `UV`) plane samples.
     pub uv: Samples,
 }
 

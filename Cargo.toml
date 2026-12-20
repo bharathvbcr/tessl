@@ -12,6 +12,19 @@ exclude = [
     "go/engine",
 ]
 
+[workspace.dependencies]
+ojas-core = { version = "0.1.0", git = "https://github.com/bharathvbcr/ojas.git", rev = "c37f43f636cc87b70b00e5f6361ac0bb799196f4" }
+ojas-io = { version = "0.1.0", git = "https://github.com/bharathvbcr/ojas.git", rev = "c37f43f636cc87b70b00e5f6361ac0bb799196f4" }
+ojas-device = { version = "0.1.0", git = "https://github.com/bharathvbcr/ojas.git", rev = "c37f43f636cc87b70b00e5f6361ac0bb799196f4" }
+ojas-cpu = { version = "0.1.0", git = "https://github.com/bharathvbcr/ojas.git", rev = "c37f43f636cc87b70b00e5f6361ac0bb799196f4" }
+ojas-autograd = { version = "0.1.0", git = "https://github.com/bharathvbcr/ojas.git", rev = "c37f43f636cc87b70b00e5f6361ac0bb799196f4" }
+ojas-data = { version = "0.1.0", git = "https://github.com/bharathvbcr/ojas.git", rev = "c37f43f636cc87b70b00e5f6361ac0bb799196f4" }
+ojas-train = { version = "0.1.0", git = "https://github.com/bharathvbcr/ojas.git", rev = "c37f43f636cc87b70b00e5f6361ac0bb799196f4" }
+ojas-model = { version = "0.1.0", git = "https://github.com/bharathvbcr/ojas.git", rev = "c37f43f636cc87b70b00e5f6361ac0bb799196f4" }
+ojas-oracle = { version = "0.1.0", git = "https://github.com/bharathvbcr/ojas.git", rev = "c37f43f636cc87b70b00e5f6361ac0bb799196f4" }
+ojas-cluster = { version = "0.1.0", git = "https://github.com/bharathvbcr/ojas.git", rev = "c37f43f636cc87b70b00e5f6361ac0bb799196f4" }
+ojas-qwen35 = { version = "0.1.0", git = "https://github.com/bharathvbcr/ojas.git", rev = "c37f43f636cc87b70b00e5f6361ac0bb799196f4" }
+
 [package]
 name = "tessl"
 version = "0.3.0"
@@ -64,6 +77,18 @@ exclude = [
     "ojas-qwen35-metal/**",
     # Repo-local Cargo config (the dependency cooldown); not part of the package.
     ".cargo/**",
+    # Test fixtures, benchmarks, docs, bindings, tooling, specs, and CI metadata
+    # are not needed by downstream crates.io consumers and keep the .crate well
+    # below crates.io's 10 MiB archive limit.
+    "tests/fixtures/**",
+    "bench/**",
+    "docs/**",
+    "python/**",
+    "scripts/**",
+    "tools/**",
+    "specs/**",
+    ".github/**",
+    ".claude/**",
 ]
 
 # tessl is Apple-silicon only: `objc2-metal` is an unconditional dependency and
@@ -143,8 +168,8 @@ dispatch2 = "0.3"
 # Already the block crate objc2-metal uses for MTL4CommitFeedbackHandler.
 block2 = "0.6"
 libc = "0.2"
-ojas-core = "0.1.0"
-ojas-io = "0.1.0"
+ojas-core = { workspace = true }
+ojas-io = { workspace = true }
 
 [dev-dependencies]
 # Card ft-29323ca4. One std-only home. reduction_bound delegates to it.
@@ -158,6 +183,10 @@ codegen-units = 1
 [[bin]]
 name = "bench_gemm_sweep"
 path = "src/bin/bench_gemm_sweep.rs"
+
+[[bin]]
+name = "bench_epilogue_cost"
+path = "src/bin/bench_epilogue_cost.rs"
 
 [[bin]]
 name = "bench_gemm_i8"

@@ -4,8 +4,11 @@
 //! ```text
 //! release_check readme            README.md    VERSION
 //! release_check changelog         CHANGELOG.md VERSION
+//! release_check changelog-version CHANGELOG.md
+//! release_check unreleased        CHANGELOG.md
 //! release_check lock              Cargo.lock   CRATE VERSION
-//! release_check changelog-section CHANGELOG.md VERSION
+//! release_check sync-lock         Cargo.lock   CRATE VERSION
+//! release_check changelog-section [--dry-run] CHANGELOG.md VERSION
 //! ```
 //!
 //! The first three fail (exit 1, `error: ...` on stderr) when the version the
@@ -162,6 +165,79 @@ fn changelog_section(text: &str, version: &str) -> Option<String> {
     })
 }
 
+/// The body of the `## [Unreleased]` section up to the next `## [` heading line
+/// (including one immediately on the following line) or EOF.
+fn unreleased_section(text: &str) -> Option<&str> {
+    let at = line_starts(text).find(|&i| text[i..].starts_with("## [Unreleased]"))?;
+    let after = at + "## [Unreleased]".len();
+    let Some(nl) = text[after..].find('\n') else {
+        return Some("");
+    };
+    let body = &text[after + nl + 1..];
+    let end = line_starts(body)
+        .find(|&i| body[i..].starts_with("## ["))
+        .unwrap_or(body.len());
+    Some(&body[..end])
+}
+
+/// Dry-run changelog extraction: returns the exact `## [version]` section when
+/// present, or — for `-dev` versions only — falls back to the newest released
+/// section prefixed with a clear preview banner.
+fn changelog_section_dry_run(text: &str, version: &str) -> Result<String, String> {
+    if let Some(body) = changelog_section(text, version) {
+        return Ok(body);
+    }
+    if !version.ends_with("-dev") {
+        return Err(format!("CHANGELOG section for {version} not found"));
+    }
+    let fallback = changelog_version(text)
+        .filter(|found| version_matches(found, version, false))
+        .ok_or_else(|| {
+            format!("CHANGELOG section for {version} not found (no fallback release section in CHANGELOG.md)")
+        })?;
+    let body =
+        changelog_section(text, &fallback).ok_or_else(|| format!("CHANGELOG section for {fallback} not found"))?;
+    Ok(format!(
+        "> **Dry-run preview**: No changelog section exists for `{version}` yet; showing notes from `{fallback}`.\n\n{body}"
+    ))
+}
+
+/// Replace the `version = "..."` value of the first `[[package]]` named `krate`
+/// in `path`, preserving the file's original line endings.
+fn sync_lock_in_place(path: &str, krate: &str, version: &str) -> Result<(), String> {
+    if version.is_empty() || version.contains(['"', '\n', '\r']) {
+        return Err(format!("error: invalid version '{version}'"));
+    }
+    let raw = std::fs::read(path).map_err(|e| format!("error: cannot read {path}: {e}"))?;
+    let text = String::from_utf8(raw).map_err(|e| format!("error: {path} is not UTF-8: {e}"))?;
+    let name_line = format!("name = \"{krate}\"");
+    let span = line_starts(&text).find_map(|at| {
+        let after_name = text[at..].strip_prefix(name_line.as_str())?;
+        let after_nl = after_name
+            .strip_prefix("\r\n")
+            .or_else(|| after_name.strip_prefix('\n'))?;
+        let after_ver = after_nl.strip_prefix("version = \"")?;
+        let end_rel = after_ver.find('"')?;
+        let existing = &after_ver[..end_rel];
+        if existing.contains(['\n', '\r']) {
+            return None;
+        }
+        let ver_start = text.len() - after_ver.len();
+        Some((ver_start, ver_start + end_rel))
+    });
+    let Some((start, end)) = span else {
+        return Err(format!("error: {path} has no package entry for {krate}"));
+    };
+    if &text[start..end] == version {
+        return Ok(());
+    }
+    let mut updated = String::with_capacity(text.len() - (end - start) + version.len());
+    updated.push_str(&text[..start]);
+    updated.push_str(version);
+    updated.push_str(&text[end..]);
+    std::fs::write(path, updated).map_err(|e| format!("error: cannot write {path}: {e}"))
+}
+
 fn read(path: &str) -> Result<String, String> {
     let raw = std::fs::read(path).map_err(|e| format!("error: cannot read {path}: {e}"))?;
     let text = String::from_utf8(raw).map_err(|e| format!("error: {path} is not UTF-8: {e}"))?;
@@ -233,14 +309,43 @@ fn run(args: &[String]) -> Result<Option<String>, String> {
             }
             Ok(None)
         }
+        (Some("sync-lock"), 4) => {
+            sync_lock_in_place(&args[1], &args[2], &args[3])?;
+            Ok(None)
+        }
         (Some("changelog-section"), 3) => match changelog_section(&read(&args[1])?, &args[2]) {
             Some(body) => Ok(Some(body)),
             None => Err(format!("CHANGELOG section for {} not found", args[2])),
         },
+        (Some("unreleased"), 2) => {
+            let text = read(&args[1])?;
+            if let Some(body) = unreleased_section(&text) {
+                let bullets: Vec<&str> = body
+                    .lines()
+                    .map(str::trim_start)
+                    .filter(|l| l.starts_with("- ") || l.starts_with("* ") || l.starts_with("+ "))
+                    .collect();
+                if !bullets.is_empty() {
+                    return Err(format!(
+                        "error: CHANGELOG.md still has {} item(s) under ## [Unreleased]; \
+                         move them into the release section before tagging",
+                        bullets.len()
+                    ));
+                }
+            }
+            Ok(None)
+        }
+        (Some("changelog-section"), 4) if args[1] == "--dry-run" => {
+            if release_mode {
+                return Err("error: --dry-run cannot be combined with --release".to_string());
+            }
+            changelog_section_dry_run(&read(&args[2])?, &args[3]).map(Some)
+        }
         _ => Err(
             "usage: release_check [--release] readme README VERSION | changelog CHANGELOG VERSION | \
-                  changelog-version CHANGELOG | lock CARGO_LOCK CRATE VERSION | \
-                  changelog-section CHANGELOG VERSION"
+                  changelog-version CHANGELOG | unreleased CHANGELOG | lock CARGO_LOCK CRATE VERSION | \
+                  sync-lock CARGO_LOCK CRATE VERSION | \
+                  changelog-section [--dry-run] CHANGELOG VERSION"
                 .to_string(),
         ),
     }

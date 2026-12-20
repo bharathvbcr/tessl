@@ -1,6 +1,7 @@
 //! Dedicated `"ojas-cluster-metal"` worker bridge over `tessl::emeans` and `OjasBudgetLedger`.
 
 #[cfg(all(target_os = "macos", feature = "metal"))]
+#[allow(dead_code)]
 mod imp {
     use std::cell::Cell;
     use std::collections::HashMap;
@@ -17,11 +18,34 @@ mod imp {
     use tessl::pool_ledger::OjasBudgetLedger;
     use tessl::GpuRuntime;
 
-    use crate::cpu::{charge_elems, charged_vec, resolve_init_centroids, should_check_revive, MatrixData, MatrixView};
-    use crate::{
+    use ojas_cluster::cpu::{resolve_init_centroids, should_check_revive, MatrixData, MatrixView};
+    use ojas_cluster::provider::{ClusterEngineBackend, ClusterEngineProvider, ClusterSessionBackend};
+    use ojas_cluster::ClusterDevice;
+    use ojas_cluster::{
         epoch_permutation, prescaled_unit_normalize_f32, resolve_recipe, sample_subset_sorted, scheduled_alpha,
         EmeansConfig, EmeansFit, EpochStat, MetalPrecision, ResolvedRecipe, UNASSIGNED_LABEL,
     };
+
+    fn charge_elems<T>(len: usize, budget: &Budget, what: &str) -> Result<Reservation, OjasError> {
+        let bytes = len
+            .checked_mul(std::mem::size_of::<T>())
+            .ok_or_else(|| out_of_range(format!("{what}: byte size overflows usize")))?;
+        budget.try_reserve(bytes as u64)
+    }
+
+    fn charged_vec<T: Clone>(
+        len: usize,
+        fill: T,
+        budget: &Budget,
+        what: &str,
+    ) -> Result<(Vec<T>, Reservation), OjasError> {
+        let charge = charge_elems::<T>(len, budget, what)?;
+        let mut v = Vec::new();
+        v.try_reserve_exact(len)
+            .map_err(|e| out_of_range(format!("{what}: cannot allocate {len} elements: {e}")))?;
+        v.resize(len, fill);
+        Ok((v, charge))
+    }
 
     /// Upper bound (`64 MiB`) on cached free-list buffers parked inside the Metal pool.
     const MAX_POOL_CACHE_BYTES: u64 = 64 << 20;
@@ -1331,92 +1355,98 @@ mod imp {
         }
     }
 
+    // The provider traits require these of every handle (ojas `provider.rs`);
+    // asserted here so a field that loses one fails at this line, not at a
+    // distant `Box<dyn ...>` coercion.
+    const _: () = {
+        const fn backend_bounds<T: Send + Sync + std::panic::UnwindSafe + std::panic::RefUnwindSafe>() {}
+        backend_bounds::<MetalEngineHandle>();
+        backend_bounds::<MetalSessionHandle>();
+        backend_bounds::<MetalClusterProvider>();
+    };
+
+    impl ClusterEngineBackend for MetalEngineHandle {
+        fn trim_pool(&self) -> usize {
+            MetalEngineHandle::trim_pool(self)
+        }
+
+        fn fit(
+            &self,
+            x: &Tensor,
+            init_centroids: Option<&Tensor>,
+            cfg: &EmeansConfig,
+            budget: &Budget,
+        ) -> Result<EmeansFit, OjasError> {
+            MetalEngineHandle::fit(self, x, init_centroids, cfg, budget)
+        }
+
+        fn assign(
+            &self,
+            x: &Tensor,
+            centroids: &Tensor,
+            spherical: bool,
+            chunk_size: usize,
+            budget: &Budget,
+        ) -> Result<(Vec<u32>, f64), OjasError> {
+            MetalEngineHandle::assign(self, x, centroids, spherical, chunk_size, budget)
+        }
+
+        fn begin_session(
+            &self,
+            recipe: &ResolvedRecipe,
+            init_centroids_f32: &[f32],
+        ) -> Result<Box<dyn ClusterSessionBackend>, OjasError> {
+            Ok(Box::new(MetalSessionHandle::begin(self, recipe, init_centroids_f32)?))
+        }
+    }
+
+    impl ClusterSessionBackend for MetalSessionHandle {
+        fn accumulate(
+            &mut self,
+            chunk: &Tensor,
+            chunk_view: MatrixView<'_>,
+            capture_labels: bool,
+            budget: &Budget,
+        ) -> Result<Option<Vec<u32>>, OjasError> {
+            MetalSessionHandle::accumulate(self, chunk, chunk_view, capture_labels, budget)
+        }
+
+        fn update(&mut self, alpha: f32, step: u64, check_revive: bool) -> Result<usize, OjasError> {
+            MetalSessionHandle::update(self, alpha, step, check_revive)
+        }
+
+        fn end_epoch(&mut self, next_final_epoch: Option<bool>) -> Result<(f64, Vec<u64>), OjasError> {
+            MetalSessionHandle::end_epoch(self, next_final_epoch)
+        }
+
+        fn current_centroids(&self, k: usize, d: usize, spherical: bool) -> Result<Vec<f32>, OjasError> {
+            MetalSessionHandle::current_centroids(self, k, d, spherical)
+        }
+
+        fn finalize(self: Box<Self>) -> Result<(Vec<f32>, Vec<f32>), OjasError> {
+            MetalSessionHandle::finalize(*self)
+        }
+    }
+
+    /// Opens [`MetalEngineHandle`]s for `ClusterDevice::Metal`: what
+    /// [`crate::register`] registers for `ClusterProviderKind::Metal`.
+    #[derive(Debug, Default)]
+    pub(crate) struct MetalClusterProvider;
+
+    impl ClusterEngineProvider for MetalClusterProvider {
+        fn open(&self, device: &ClusterDevice, budget: &Budget) -> Result<Box<dyn ClusterEngineBackend>, OjasError> {
+            match device {
+                ClusterDevice::Metal { precision } => Ok(Box::new(MetalEngineHandle::new(*precision, budget)?)),
+                other => Err(OjasError::Unsupported {
+                    op: "emeans",
+                    detail: format!("the Metal cluster provider cannot open {other:?}"),
+                }),
+            }
+        }
+    }
+
     #[cfg(test)]
     mod trim_tests;
 }
 
-#[cfg(not(all(target_os = "macos", feature = "metal")))]
-mod imp {
-    use ojas_core::{Budget, OjasError, Tensor};
-
-    use crate::cpu::MatrixView;
-    use crate::{EmeansConfig, EmeansFit, MetalPrecision, ResolvedRecipe};
-
-    #[derive(Debug, Clone)]
-    pub(crate) enum MetalEngineHandle {}
-
-    impl MetalEngineHandle {
-        pub(crate) fn new(_precision: MetalPrecision, _budget: &Budget) -> Result<Self, OjasError> {
-            Err(OjasError::Unsupported {
-                op: "emeans",
-                detail: "ClusterDevice::Metal requires macOS with the `metal` Cargo feature enabled".to_string(),
-            })
-        }
-
-        pub(crate) fn trim_pool(&self) -> usize {
-            match *self {}
-        }
-
-        pub(crate) fn fit(
-            &self,
-            _x: &Tensor,
-            _init_centroids: Option<&Tensor>,
-            _cfg: &EmeansConfig,
-            _budget: &Budget,
-        ) -> Result<EmeansFit, OjasError> {
-            match *self {}
-        }
-
-        pub(crate) fn assign(
-            &self,
-            _x: &Tensor,
-            _centroids: &Tensor,
-            _spherical: bool,
-            _chunk_size: usize,
-            _budget: &Budget,
-        ) -> Result<(Vec<u32>, f64), OjasError> {
-            match *self {}
-        }
-    }
-
-    #[derive(Debug)]
-    pub(crate) enum MetalSessionHandle {}
-
-    impl MetalSessionHandle {
-        pub(crate) fn begin(
-            engine: &MetalEngineHandle,
-            _recipe: &ResolvedRecipe,
-            _init_centroids_f32: &[f32],
-        ) -> Result<Self, OjasError> {
-            match *engine {}
-        }
-
-        pub(crate) fn accumulate(
-            &mut self,
-            _chunk: &Tensor,
-            _chunk_view: MatrixView<'_>,
-            _capture_labels: bool,
-            _budget: &Budget,
-        ) -> Result<Option<Vec<u32>>, OjasError> {
-            match *self {}
-        }
-
-        pub(crate) fn update(&mut self, _alpha: f32, _step: u64, _check_revive: bool) -> Result<usize, OjasError> {
-            match *self {}
-        }
-
-        pub(crate) fn end_epoch(&mut self, _next_final_epoch: Option<bool>) -> Result<(f64, Vec<u64>), OjasError> {
-            match *self {}
-        }
-
-        pub(crate) fn current_centroids(&self, _k: usize, _d: usize, _spherical: bool) -> Result<Vec<f32>, OjasError> {
-            match *self {}
-        }
-
-        pub(crate) fn finalize(self) -> Result<(Vec<f32>, Vec<f32>), OjasError> {
-            match self {}
-        }
-    }
-}
-
-pub(crate) use imp::{MetalEngineHandle, MetalSessionHandle};
+pub(crate) use imp::MetalClusterProvider;

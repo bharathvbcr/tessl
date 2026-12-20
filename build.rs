@@ -289,6 +289,8 @@ fn disable_fp_contract(src: &Path) -> bool {
         "i8_w8a8.metal",
         "w4a8_tensorops.metal",
         "gqa_decode.metal",
+        "exact_ops.metal",
+        "kv_cache.metal",
         // Numerics::Exact linear products: acc + (a * b), two roundings.
         "matmul_fixed_order.metal",
         // Deterministic CSR 256-slice gather + EMA update without FMA contraction drift.

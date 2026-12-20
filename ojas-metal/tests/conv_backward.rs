@@ -394,7 +394,7 @@ fn a_configuration_the_kernels_do_not_cover_is_unsupported_and_named() {
         ),
     ];
     for (what, w, p) in conv_cases {
-        let out = ojas_core::conv2d_forward_dims(&x, w, None, p).expect("the validator accepts it");
+        let out = ojas_core::spatial::conv2d_forward_dims(&x, w, None, p).expect("the validator accepts it");
         let gy = up(&m, &rand(&out.out_shape(), 503, 1.0));
         assert_unsupported(
             what,
@@ -431,7 +431,8 @@ fn a_configuration_the_kernels_do_not_cover_is_unsupported_and_named() {
         ),
     ];
     for (what, p) in t_cases {
-        let out = ojas_core::conv_transpose2d_forward_dims(&x, &wt, None, p).expect("the validator accepts it");
+        let out =
+            ojas_core::spatial::conv_transpose2d_forward_dims(&x, &wt, None, p).expect("the validator accepts it");
         let gy = up(&m, &rand(&out.out_shape(), 505, 1.0));
         assert_unsupported(
             what,

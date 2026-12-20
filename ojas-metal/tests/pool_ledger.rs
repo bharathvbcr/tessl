@@ -1,5 +1,5 @@
 //! tessl's buffer pool charging an `ojas_core::Budget` through
-//! `tessl::OjasBudgetLedger`: what is charged is the bucket tessl allocates, and a
+//! `OjasBudgetLedger`: what is charged is the bucket tessl allocates, and a
 //! charge is refused exactly when the buckets would pass the cap.
 //!
 //! Needs a Metal device. Nothing here goes through `MetalBackend`: the ledger
@@ -23,7 +23,9 @@ fn bucket(n: usize, kind: BufferKind) -> u64 {
 /// `OjasError` has no `PartialEq`, so the numbers are compared, not the error.
 fn refusal(error: &str) -> Option<(u64, u64, u64)> {
     match OjasBudgetLedger::capacity_error(error) {
-        Some(OjasError::CapacityExceeded { requested, cap, live }) => Some((requested, cap, live)),
+        Some(OjasError::CapacityExceeded {
+            requested, cap, live, ..
+        }) => Some((requested, cap, live)),
         _ => None,
     }
 }

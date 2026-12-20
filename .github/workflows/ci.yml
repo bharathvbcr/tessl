@@ -152,6 +152,18 @@ jobs:
         run: cargo test --manifest-path ojas-test-support/Cargo.toml
       - name: Check non-macOS stubs (ojas-metal, ojas-cluster-metal)
         run: cargo check --no-default-features -p ojas-metal -p ojas-cluster-metal
+      - name: Verify OJAS_PIN and one-way DAG compatibility
+        run: |
+          pin=$(tr -d '[:space:]' < OJAS_PIN)
+          if ! [[ "$pin" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "ERROR: OJAS_PIN must be a 40-char hex SHA, got: $pin" >&2
+            exit 1
+          fi
+          if grep -Eq 'extensions/tessl|ojas-metal' ../ojas/Cargo.toml; then
+            echo "ERROR: sibling ojas/Cargo.toml must not reference extensions/tessl or ojas-metal (strict one-way DAG)" >&2
+            exit 1
+          fi
+          echo "OJAS_PIN=$pin verified against decoupled sibling ojas"
 
   # ---------------------------------------------------------------------------
   # Dedicated macOS job for the three ojas workspace adapter crates in parallel

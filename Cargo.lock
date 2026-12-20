@@ -98,7 +98,14 @@ version = "0.1.0"
 dependencies = [
  "ojas-core",
  "ojas-cpu",
- "ojas-kernels",
+]
+
+[[package]]
+name = "ojas-calibrate"
+version = "0.1.0"
+dependencies = [
+ "ojas-core",
+ "ojas-io",
 ]
 
 [[package]]
@@ -107,7 +114,6 @@ version = "0.1.0"
 dependencies = [
  "ojas-core",
  "ojas-simd",
- "tessl",
 ]
 
 [[package]]
@@ -138,7 +144,6 @@ version = "0.1.0"
 dependencies = [
  "ojas-core",
  "ojas-io",
- "ojas-kernels",
 ]
 
 [[package]]
@@ -154,18 +159,12 @@ name = "ojas-io"
 version = "0.1.0"
 dependencies = [
  "ojas-core",
-]
-
-[[package]]
-name = "ojas-kernels"
-version = "0.1.0"
-dependencies = [
- "ojas-core",
+ "ojas-simd",
 ]
 
 [[package]]
 name = "ojas-metal"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
  "ojas-autograd",
  "ojas-core",
@@ -186,11 +185,9 @@ version = "0.1.0"
 dependencies = [
  "ojas-autograd",
  "ojas-core",
- "ojas-cpu",
  "ojas-data",
  "ojas-device",
  "ojas-io",
- "ojas-kernels",
  "ojas-train",
 ]
 
@@ -209,7 +206,6 @@ dependencies = [
  "ojas-core",
  "ojas-io",
  "ojas-model",
- "tessl",
 ]
 
 [[package]]
@@ -240,13 +236,17 @@ version = "0.1.0"
 name = "ojas-train"
 version = "0.1.0"
 dependencies = [
+ "ojas-autograd",
+ "ojas-calibrate",
  "ojas-core",
+ "ojas-data",
+ "ojas-device",
  "ojas-io",
 ]
 
 [[package]]
 name = "tessl"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "block2",
  "dispatch2",
@@ -258,3 +258,7 @@ dependencies = [
  "ojas-core",
  "ojas-io",
 ]
+
+[[patch.unused]]
+name = "ojas-kernels"
+version = "0.1.0"

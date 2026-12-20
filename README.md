@@ -1,3 +1,10 @@
+> [!CAUTION]
+> **This standalone repository (`bharathvbcr/tessl`) is frozen and archived.**
+>
+> `tessl` has been consolidated into the [`bharathvbcr/ojas`](https://github.com/bharathvbcr/ojas) monorepo under [`extensions/tessl`](https://github.com/bharathvbcr/ojas/tree/main/extensions/tessl) (with `ojas-metal` in [`ojas-metal/`](https://github.com/bharathvbcr/ojas/tree/main/ojas-metal), bumped to `0.4.0+` to supersede the frozen standalone `0.3.0` release).
+>
+> All Metal 4 kernel changes, Rust bindings, issues, and pull requests must go to **`bharathvbcr/ojas`**. Do not open new PRs or pin new downstream checkouts against this repository.
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/png/logo-dark@900.png">

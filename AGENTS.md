@@ -1,17 +1,23 @@
 # AGENTS.md
 
-Guidance for coding agents (and people) changing `tessl`.
+> **FROZEN / ARCHIVED REPOSITORY:** Standalone `bharathvbcr/tessl` is frozen and superseded by the [`bharathvbcr/ojas`](https://github.com/bharathvbcr/ojas) monorepo (`extensions/tessl` and `ojas-metal`, version `0.4.0+`).
+>
+> **Do not make code changes here.** Direct all Metal 4 kernel edits, Rust bindings, `ojas-metal` adapter changes, issues, and pull requests to `bharathvbcr/ojas/extensions/tessl` and `bharathvbcr/ojas/ojas-metal`, following `ojas/AGENTS.md`.
+
+## Historical Context (Superseded)
+
+This standalone repository previously hosted `tessl` (`0.3.0`) and a duplicate `ojas-metal` (`0.1.0`) under an external one-way DAG (`gusset <- ojas <- tessl`). That layout is retired: `tessl` (`extensions/tessl`), `gusset` (`ffi/gusset`), and `ojas-metal` now live inside the single `bharathvbcr/ojas` Cargo workspace with `cfg(target_os = "macos")` gating so Linux builds compile stubs without Xcode.
+
+---
+
+Guidance for coding agents (and people) changing `tessl` (historical reference only):
 
 ## Role & Architecture
 
-`tessl` is the **dedicated Apple Silicon / Metal 4 acceleration extension of [ojas](https://github.com/bharathvbcr/ojas)** and the high-throughput **Mac inference engine**.
+`tessl` is the **dedicated Apple Silicon / Metal 4 acceleration extension of [ojas](https://github.com/bharathvbcr/ojas)** and the high-throughput **Mac inference engine**, now maintained inside [`bharathvbcr/ojas/extensions/tessl`](https://github.com/bharathvbcr/ojas/tree/main/extensions/tessl).
 
-1. **Metal Extension of ojas:** Provides the Metal 4 runtime, unified memory allocator (`SharedBuf`), canonical compute kernels (`DEP_TESSL_KERNELS`), and the Metal extension crates (`ojas-metal`, `ojas-cluster-metal`, `ojas-qwen35-metal`) that drive `ojas` training, clustering, and Qwen3.5 ops on Apple Silicon.
+1. **Metal Extension of ojas:** Provides the Metal 4 runtime, unified memory allocator (`SharedBuf`), canonical compute kernels (`DEP_TESSL_KERNELS`), and the compute substrate for `ojas/ojas-metal`, `ojas/ojas-cluster`, and `ojas/ojas-qwen35`.
 2. **Mac Inference Engine:** Hand-tuned Qwen3.5 prefill and decode, decode ICB and ping-pong replay, KV caches, MLX Q4/Q8 quantization, EmbeddingGemma 2 multimodal towers, BERT, and fused kernels.
-
-Dependency direction is a strict one-way DAG (`gusset <- ojas <- tessl`):
-- `tessl` depends on versioned `ojas-*` crates from crates.io (`ojas-core`, `ojas-io`, and the crates consumed by `ojas-metal`, `ojas-cluster-metal`, and `ojas-qwen35-metal`). `ojas` never depends on `tessl`.
-- For local co-development against an unreleased sibling `../ojas` checkout, copy `.cargo/config.local.toml.example` to `.cargo/config.local.toml` (gitignored) and pass `--config .cargo/config.local.toml`.
 
 gusset (github.com/bharathvbcr/gusset) is not a path dependency of tessl. The Go
 binding's engine crate takes it as a git dependency pinned to a release tag

@@ -2022,21 +2022,6 @@ pub(crate) enum Cmd {
         cols: u32,
     },
     /// Safe-math fixed-order `Numerics::Exact` non-GEMM ops (`tessl::exact_ops`).
-    ExactRmsNormFwd {
-        x: Arg,
-        w: Arg,
-        rows: u32,
-        dim: u32,
-        eps: f32,
-    },
-    ExactRmsNormBwd {
-        x: Arg,
-        w: Arg,
-        gy: Arg,
-        rows: u32,
-        dim: u32,
-        eps: f32,
-    },
     ExactSoftmaxFwd {
         x: Arg,
         rows: u32,

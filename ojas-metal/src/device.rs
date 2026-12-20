@@ -2786,15 +2786,6 @@ impl Worker {
             Cmd::ClnBwd { x, w, b, gy, geom, eps } => self.cln_bwd([x, w, b, gy], geom, eps),
             Cmd::GeluErfBwd { x, gy } => self.gelu_erf_bwd(x, gy),
             Cmd::SoftmaxBwd { y, gy, rows, dim } => self.softmax_bwd(y, gy, rows, dim),
-            Cmd::ExactRmsNormFwd { x, w, rows, dim, eps } => self.exact_rms_norm_fwd(x, w, rows, dim, eps),
-            Cmd::ExactRmsNormBwd {
-                x,
-                w,
-                gy,
-                rows,
-                dim,
-                eps,
-            } => self.exact_rms_norm_bwd(x, w, gy, rows, dim, eps),
             Cmd::ExactSoftmaxFwd { x, rows, dim } => self.exact_softmax_fwd(x, rows, dim),
             Cmd::ExactSoftmaxBwd { y, gy, rows, dim } => self.exact_softmax_bwd(y, gy, rows, dim),
             Cmd::ExactCausalSdpaFwd {
@@ -7108,40 +7099,6 @@ impl Worker {
     }
 
     // --- Safe-math, fixed-order Numerics::Exact dispatches (`tessl::exact_ops`) ---
-
-    fn exact_rms_norm_fwd(&mut self, x: Arg, w: Arg, rows: u32, dim: u32, eps: f32) -> Res<Reply> {
-        const OP: &str = "rms_norm_forward";
-        let (xv, wv) = (self.view(x)?, self.view(w)?);
-        let y = self.fresh(xv.n)?;
-        let st = self.status(OP)?;
-        tessl::exact_ops::rms_norm_fwd_f32(
-            &self.rt, &xv.buf, xv.off, &wv.buf, wv.off, &y.buf, y.off, rows, dim, eps, &st.buf, st.off,
-        )
-        .map_err(metal_err)?;
-        self.waits.note_kernel("exact_rms_norm_fwd_f32");
-        Ok(self.keep(vec![y]))
-    }
-
-    fn exact_rms_norm_bwd(&mut self, x: Arg, w: Arg, gy: Arg, rows: u32, dim: u32, eps: f32) -> Res<Reply> {
-        const OP: &str = "rms_norm_backward";
-        let (xv, wv, gv) = (self.view(x)?, self.view(w)?, self.view(gy)?);
-        let gx = self.fresh(xv.n)?;
-        let gw = self.fresh(wv.n)?;
-        let rstd = self.fresh(rows as usize)?;
-        let st = self.status(OP)?;
-        tessl::exact_ops::rms_norm_bwd_dx_f32(
-            &self.rt, &xv.buf, xv.off, &wv.buf, wv.off, &gv.buf, gv.off, &gx.buf, gx.off, &rstd.buf, rows, dim, eps,
-            &st.buf, st.off,
-        )
-        .map_err(metal_err)?;
-        tessl::exact_ops::rms_norm_bwd_dw_f32(
-            &self.rt, &xv.buf, xv.off, &rstd.buf, &gv.buf, gv.off, &gw.buf, gw.off, rows, dim, &st.buf, st.off,
-        )
-        .map_err(metal_err)?;
-        self.waits.note_kernel("exact_rms_norm_bwd_dx_f32");
-        self.waits.note_kernel("exact_rms_norm_bwd_dw_f32");
-        Ok(self.keep(vec![gx, gw]))
-    }
 
     fn exact_softmax_fwd(&mut self, x: Arg, rows: u32, dim: u32) -> Res<Reply> {
         const OP: &str = "softmax_forward";

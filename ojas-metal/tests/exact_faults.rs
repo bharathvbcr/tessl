@@ -1,8 +1,10 @@
 //! Cross-backend regression tests for `MetalBackend::with_numerics(Numerics::Exact)`
 //! against `CpuBackend::with_numerics(Numerics::Exact)`:
-//! 1. All 18 non-GEMM exact ops report `OjasError::NonFinite` on non-finite inputs
+//! 1. The non-GEMM exact ops report `OjasError::NonFinite` on non-finite inputs
 //!    (including `±Inf` on saturating ops like `sigmoid_forward`/`sigmoid_backward`
-//!    and `relu_forward`/`relu_backward`) and non-finite outputs.
+//!    and `relu_forward`/`relu_backward`) and non-finite outputs; `rms_norm_forward`
+//!    and `rms_norm_backward`, which Metal refuses under Exact (1 ulp off CPU Exact,
+//!    `core_exact_parity.rs`), report `OjasError::Unsupported` instead.
 //! 2. `adamw_step` on Metal `Numerics::Exact` propagates `bad_flag` asynchronously
 //!    through the status slab, returns `OjasError::NonFinite`, and leaves parameters
 //!    and moments unmodified.
@@ -34,7 +36,7 @@ fn expect_non_finite<T: std::fmt::Debug>(
 }
 
 #[test]
-fn metal_exact_all_18_non_gemm_ops_report_non_finite_matching_cpu() {
+fn metal_exact_non_gemm_ops_report_non_finite_matching_cpu_or_refuse() {
     let base = metal();
     let m = base.with_numerics(Numerics::Exact);
     let c = cpu();
@@ -54,26 +56,39 @@ fn metal_exact_all_18_non_gemm_ops_report_non_finite_matching_cpu() {
         let w8_ok_h = rand(&[8], 12, 1.0);
         let w8_ok_m = up(&m, &w8_ok_h);
 
-        // 1. rms_norm_forward
+        // 1 & 2. rms_norm_forward and rms_norm_backward: the CPU reports the
+        // fault; Metal refuses both under Exact before reading an operand,
+        // since its exact kernels are 1 ulp off CPU Exact
+        // (core_exact_parity.rs).
         assert!(matches!(
             c.rms_norm_forward(&x2_bad_h, &w8_ok_h, 1e-5),
             Err(OjasError::NonFinite { .. })
         ));
-        expect_non_finite(
-            &format!("rms_norm_forward({tag})"),
-            m.rms_norm_forward(&x2_bad_m, &w8_ok_m, 1e-5),
-            || m.sync(),
+        let r = m.rms_norm_forward(&x2_bad_m, &w8_ok_m, 1e-5);
+        assert!(
+            matches!(
+                r,
+                Err(OjasError::Unsupported {
+                    op: "rms_norm_forward",
+                    ..
+                })
+            ),
+            "rms_norm_forward({tag}): {r:?}"
         );
-
-        // 2. rms_norm_backward
         assert!(matches!(
             c.rms_norm_backward(&x2_bad_h, &w8_ok_h, &x2_ok_h, 1e-5),
             Err(OjasError::NonFinite { .. })
         ));
-        expect_non_finite(
-            &format!("rms_norm_backward({tag})"),
-            m.rms_norm_backward(&x2_bad_m, &w8_ok_m, &x2_ok_m, 1e-5),
-            || m.sync(),
+        let r = m.rms_norm_backward(&x2_bad_m, &w8_ok_m, &x2_ok_m, 1e-5);
+        assert!(
+            matches!(
+                r,
+                Err(OjasError::Unsupported {
+                    op: "rms_norm_backward",
+                    ..
+                })
+            ),
+            "rms_norm_backward({tag}): {r:?}"
         );
 
         // 3. softmax_forward

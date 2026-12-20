@@ -6,6 +6,22 @@ All notable changes to `tessl` are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **`ojas-metal` strict `Numerics::Exact` refuses `rms_norm_forward` and
+  `rms_norm_backward`** (`ojas-metal/src/backend.rs`,
+  `ojas-metal/tests/core_exact_parity.rs`). Their `exact_rms_norm_*` kernels
+  differ from CPU Exact by 1 ulp on normal inputs, so both ops now return
+  `OjasError::Unsupported` under Exact and are out of `METAL_EXACT_OPS`. The
+  other `CORE_EXACT_OPS` entries Metal runs (softmax, causal SDPA,
+  cross-entropy, silu, sigmoid, relu, mul, residual add, scale, AdamW and the
+  linear GEMMs) match CPU Exact bit for bit and are documented as covered.
+- **`ojas-metal` benchmark numerics caveat names the generated ops**
+  (`MetalBackend::benchmark_numerics_metadata`). Apple GPU flush-to-zero
+  also covers the kernelgen `ojas_gen_*` elementwise, backward and loss
+  kernels, under `Numerics::Fast` as well as `Numerics::Exact`. The caveat is
+  now the same text in both modes.
+
 ## [0.3.0] — 2026-12-13
 
 Breaking Rust API, C-ABI, and toolchain release: `TESSL_ABI_VERSION` moves from

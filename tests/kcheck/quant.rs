@@ -6,8 +6,8 @@ use crate::common::{
     buf, buf_bf16, buf_u32, close_rel, dense_gemv, gelu_pytorch_tanh, pack_nibbles, random_f32, round_trip_bf16, silu,
 };
 use tessl::dequant::{
-    dequant_affine_bf16, linear_q_backward_input_affine_at_offset, linear_q_forward_affine_at_offset, AffineBits,
-    DequantAffineBank, LinearQInputDType, LINEAR_Q_AFFINE_GROUP_SIZE,
+    dequant_affine_bf16, dequant_fp8_bf16, linear_q_backward_input_affine_at_offset, linear_q_forward_affine_at_offset,
+    AffineBits, DequantAffineBank, DequantFp8Bank, LinearQInputDType, LINEAR_Q_AFFINE_GROUP_SIZE,
 };
 use tessl::nn::{
     self, GateUpDispatch, I8AScale, I8BLayout, I8BScale, I8Gemm, I8Out, Q4Bank, Q4MlxBank, Q4MlxLayout,
@@ -1259,6 +1259,77 @@ fn linear_q(rt: &Arc<GpuRuntime>, ledger: &mut Ledger) {
     }
 }
 
+fn dequant_fp8(rt: &Arc<GpuRuntime>, ledger: &mut Ledger) {
+    let (rows, cols, group) = (4usize, 128usize, 64usize);
+    let name = "dequant_fp8_bf16";
+    // Valid finite FP8 E4M3FN codes (avoid 0x7F/0xFF NaN).
+    let data: Vec<u8> = (0..rows * cols)
+        .map(|i| {
+            let b = ((i * 29 + 7) & 0x7F) as u8;
+            if b == 0x7F {
+                0x38 // 1.0
+            } else if i % 3 == 0 {
+                b | 0x80
+            } else {
+                b
+            }
+        })
+        .collect();
+    let groups = rows * (cols / group);
+    let scales: Vec<u16> = (0..groups)
+        .map(|i| f32_to_bf16_bits(0.125 * (1.0 + (i % 5) as f32)))
+        .collect();
+    let fp8_to_f32 = |bits: u8| -> f32 {
+        let sign = ((bits & 0x80) as u32) << 24;
+        let exp = ((bits >> 3) & 0x0F) as u32;
+        let man = (bits & 0x07) as u32;
+        if exp == 0 {
+            if man == 0 {
+                return f32::from_bits(sign);
+            }
+            let mag = (man as f32) * f32::from_bits(0x3B00_0000);
+            return f32::from_bits(sign | mag.to_bits());
+        }
+        if exp == 15 && man == 7 {
+            return f32::from_bits(sign | 0x7FC0_0000);
+        }
+        f32::from_bits(sign | ((exp + 120) << 23) | (man << 20))
+    };
+    let want: Vec<u16> = (0..rows * cols)
+        .map(|i| {
+            let g = (i / cols) * (cols / group) + (i % cols) / group;
+            let s = bf16_bits_to_f32(scales[g]);
+            f32_to_bf16_bits_gpu(fp8_to_f32(data[i]) * s)
+        })
+        .collect();
+    let db = rt.alloc_buffer(data.len()).unwrap();
+    db.write_bytes(&data);
+    let sb = rt.alloc_buffer(groups * 2).unwrap();
+    sb.write_bf16_bits(&scales);
+    let out = rt.alloc_buffer(rows * cols * 2).unwrap();
+    out.write_bf16_bits(&vec![0xDEAD; rows * cols]);
+    let fault = rt.alloc_buffer(4).unwrap();
+    fault.write_u32(&[0]);
+    let bank = DequantFp8Bank {
+        data: &db,
+        data_byte_offset: 0,
+        scales: &sb,
+        scales_byte_offset: 0,
+    };
+    ledger.credit(rt, name, &[name], || {
+        dequant_fp8_bf16(rt, bank, &out, &fault, shape(rows, cols, group)).unwrap_or_else(|e| panic!("{name}: {e}"));
+        rt.synchronize().unwrap();
+        let got = out.contents_u16()[..rows * cols].to_vec();
+        if let Some(i) = got.iter().zip(&want).position(|(g, w)| g != w) {
+            panic!(
+                "{name}: element {i} is {:#06x}, the host formula gives {:#06x}",
+                got[i], want[i]
+            );
+        }
+        assert_eq!(fault.read_u32()[0], 0, "{name}: fault word raised on finite output");
+    });
+}
+
 pub fn run(rt: &Arc<GpuRuntime>, ledger: &mut Ledger) {
     assert!(rt.has_tensorops(), "quant sweep needs TensorOps");
     classic(rt, ledger);
@@ -1274,4 +1345,5 @@ pub fn run(rt: &Arc<GpuRuntime>, ledger: &mut Ledger) {
     w4(rt, ledger);
     dequant_affine(rt, ledger);
     linear_q(rt, ledger);
+    dequant_fp8(rt, ledger);
 }

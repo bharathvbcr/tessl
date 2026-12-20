@@ -82,13 +82,16 @@ AudioToolbox, ImageIO, AVFoundation, CoreMedia, CoreVideo, VideoToolbox,
 Foundation, libobjc). `tests/go_link_frameworks.rs` fails when a framework a
 `#[link(kind = "framework")]` under `src/` names is missing from that line.
 
-**Dependency, and its pin.** The binding adds one dependency, gusset, at commit
-`984209b542885b10b43e3d9aaf2073fd871e9eb9` (the pushed `origin/main`, the same
-commit Jarvis pins): a git `rev` in `go/engine/Cargo.toml` and the pseudo-version
-`v0.0.3-0.20261010191510-984209b54288` in `go/go.mod`, with no `replace`. Gusset's
-`init()` checks that the Go module and the archive agree on the ABI, so a
-mismatched pair panics at start instead of misbehaving. Bumping the pin is a
-commit that changes what this repository builds against; move both together.
+<!-- BEGIN GENERATED: gusset-pin-go-readme -->
+**Dependency, and its pin.** The binding adds one dependency, `gusset`, pinned
+to release tag `v0.0.3`: `tag = "v0.0.3"` in `go/engine/Cargo.toml` and
+`github.com/bharathvbcr/gusset v0.0.3` in `go/go.mod`, with no `replace`.
+<!-- END GENERATED: gusset-pin-go-readme -->
+Gusset's `init()` checks that the Go module and the archive agree on the ABI, so
+a mismatched pair panics at start instead of misbehaving. Bumping the pin is a
+commit that changes what this repository builds against; move both together and
+run `python3 scripts/sync_docs.py` (checked by `./scripts/check_gusset_parity.sh`
+and CI).
 
 ### One thread per model
 

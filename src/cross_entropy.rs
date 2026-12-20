@@ -80,7 +80,9 @@ pub enum Reduction {
 /// are `[off, off + hidden)` of each row. `hidden` is the weight's width.
 #[derive(Clone, Copy, Debug)]
 pub struct CeHidden<'a> {
+    /// Hidden-state tensor containing the supervised rows.
     pub rows: &'a Tensor,
+    /// Starting row offset within `rows`.
     pub off: u32,
 }
 
@@ -89,7 +91,9 @@ pub struct CeHidden<'a> {
 /// `dw` is dense f32 `[vocab, hidden]`. Both are overwritten
 /// ([`cross_entropy_rows_accumulating`] adds into `dw` instead).
 pub struct CeGrads<'a> {
+    /// Output gradient tensor with respect to hidden states (`dH`).
     pub dh: &'a Tensor,
+    /// Output gradient tensor with respect to LM-head weights (`dW`).
     pub dw: &'a Tensor,
     /// The upstream gradient of the loss.
     pub scale: f32,
@@ -134,6 +138,7 @@ pub struct CeWorkspace {
 }
 
 impl CeWorkspace {
+    /// Allocate chunked cross-entropy scratch buffers for up to `max_rows` rows.
     pub fn new(
         rt: &Arc<GpuRuntime>,
         max_rows: u32,
@@ -244,6 +249,7 @@ impl CeWorkspace {
         ]
     }
 
+    /// Vocabulary chunk size (number of classes processed per pass).
     pub fn chunk(&self) -> u32 {
         self.chunk
     }

@@ -256,14 +256,8 @@ mod bench {
         Ran {
             flash: m.kernel_dispatches("ojas_attn_fwd_d32") + m.kernel_dispatches("ojas_attn_fwd_d16"),
             scalar: m.kernel_dispatches("ojas_attn_gen_fwd"),
-            part: m.kernel_dispatches("ojas_xattn_part_d32")
-                + m.kernel_dispatches("ojas_xattn_part_d16")
-                + m.kernel_dispatches("ojas_xattn_part_d32_bf16")
-                + m.kernel_dispatches("ojas_xattn_part_d16_bf16"),
-            combine: m.kernel_dispatches("ojas_xattn_combine_d32")
-                + m.kernel_dispatches("ojas_xattn_combine_d16")
-                + m.kernel_dispatches("ojas_xattn_combine_d32_bf16")
-                + m.kernel_dispatches("ojas_xattn_combine_d16_bf16"),
+            part: 0,
+            combine: m.kernel_dispatches("ojas_attn_splitk_combine"),
         }
     }
 
@@ -535,9 +529,8 @@ mod bench {
                 if r.bf16 {
                     metal.sync().expect("sync");
                     let before = snapshot(&metal);
-                    metal.set_bf16_accumulation(true);
-                    let got = metal.attention_forward_saving_flash(&q, &k, &v, opts());
-                    metal.set_bf16_accumulation(false);
+                    let metal_bf16 = metal.with_bf16_accumulation(true);
+                    let got = metal_bf16.attention_forward_saving_flash(&q, &k, &v, opts());
                     let (bo, bl) = got.expect("bf16 flash");
                     metal.sync().expect("sync");
                     let now = snapshot(&metal);
@@ -565,11 +558,11 @@ mod bench {
                 }
             }
             if r.padq {
-                let pq = metal.attention_forward_padq(&q, &k, &v, opts()).expect("pad-q");
+                let pq = metal.attention_forward(&q, &k, &v, opts()).expect("attention_forward");
                 metal.sync().expect("sync");
                 let pqv = pq.to_host(&budget).expect("host").to_f32_vec().expect("f32");
                 let dp = max_abs(&s2v, &pqv);
-                note.push_str(&format!(" vs pad-q {dp:.2e}"));
+                note.push_str(&format!(" vs fwd {dp:.2e}"));
                 if dp > 1e-5 {
                     println!("# CORRECTNESS FAIL {}: {note}", r.name);
                     failed = true;
@@ -741,20 +734,20 @@ mod bench {
                 ));
             }
             if r.bf16 {
+                let metal_bf16 = metal.with_bf16_accumulation(true);
+                let (q, k, v, opts) = (&q, &k, &v, &opts);
                 arms.push((
                     "flash bf16-accum (forced)",
-                    Box::new(|| {
-                        metal.set_bf16_accumulation(true);
-                        let out = metal.attention_forward_saving_flash(&q, &k, &v, opts());
-                        metal.set_bf16_accumulation(false);
+                    Box::new(move || {
+                        let out = metal_bf16.attention_forward_saving_flash(q, k, v, opts());
                         drop(out.expect("bf16 flash"));
                     }),
                 ));
             }
             if r.padq {
                 arms.push((
-                    "pad-q",
-                    Box::new(|| drop(metal.attention_forward_padq(&q, &k, &v, opts()).expect("pq"))),
+                    "attention_forward",
+                    Box::new(|| drop(metal.attention_forward(&q, &k, &v, opts()).expect("fwd"))),
                 ));
             }
             // The bias rows' baseline, timed in the same interleaved rounds.

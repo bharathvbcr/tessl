@@ -6,8 +6,8 @@ use std::any::Any;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use ojas_core::{
-    bf16_to_f32, f32_to_bf16, BackendCore, BackendId, BackendModule, Budget, Conv2dParams, DType, DeviceBuffer,
-    MuonNs5Config, Numerics, OjasError, Tensor,
+    bf16_to_f32, f32_to_bf16, BackendCore, BackendId, BackendModule, BackendOptim, Budget, Conv2dParams, DType,
+    DeviceBuffer, MuonNs5Config, Numerics, OjasError, Tensor,
 };
 use ojas_metal::MetalBackend;
 
@@ -181,8 +181,8 @@ fn ordering_bf16_and_numerics_lanes_refuse_before_any_side_effect() {
     ] {
         let m = MetalBackend::new(Budget::new(1 << 30))
             .expect("Metal")
-            .with_numerics(numerics);
-        m.set_bf16_accumulation(accum);
+            .with_numerics(numerics)
+            .with_bf16_accumulation(accum);
         for (kind, x, w) in [
             ("bf16/bf16", bf16_up(&m, &[65537, 1]), bf16_up(&m, &[32768, 1])),
             ("bf16/f32", bf16_up(&m, &[65537, 1]), f32_up(&m, &[32768, 1])),

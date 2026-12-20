@@ -168,13 +168,21 @@ extern "C" {
 /// hint, `AudioFile.h`). [`AudioContainer::Auto`] lets AudioToolbox sniff.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AudioContainer {
+    /// Detect the container format automatically from header magic bytes.
     Auto,
+    /// RIFF WAVE (`.wav`) container.
     Wave,
+    /// Audio Interchange File Format (`.aiff` / `.aif`).
     Aiff,
+    /// Apple Core Audio Format (`.caf`).
     Caf,
+    /// MPEG-1/2 Audio Layer III (`.mp3`).
     Mp3,
+    /// ISO Base Media / MPEG-4 Audio (`.m4a` / `.mp4`).
     M4a,
+    /// Free Lossless Audio Codec (`.flac`).
     Flac,
+    /// Raw AAC stream with ADTS frame headers (`.aac`).
     AacAdts,
 }
 
@@ -254,7 +262,9 @@ impl Default for AudioOptions {
 /// A decoded clip: mono `f32` samples at [`AudioOptions::sample_rate`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct DecodedAudio {
+    /// Decoded mono `f32` PCM samples normalized to `[-1.0, 1.0]` at `sample_rate` Hz.
     pub samples: Vec<f32>,
+    /// Output sampling rate in Hz of `samples`.
     pub sample_rate: u32,
     /// The file's own sampling rate.
     pub source_rate: f64,

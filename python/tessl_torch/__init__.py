@@ -210,9 +210,7 @@ def clip_coef(total_norm: float, max_norm: float) -> float:
     """``torch.nn.utils.clip_grad_norm_``'s coefficient for a global norm,
     in its f32 arithmetic, bit for bit: ``max_norm * (1 / (total_norm + 1e-6))``
     (torch's ``max_norm / tensor`` multiplies the reciprocal), at most 1. The
-    arithmetic is ``tessl_clip_coef``'s, in Rust. Pass it as
-    ``Qwen35.adamw_step(grad_scale=...)`` and scale any gradients outside
-    tessl by it too."""
+    arithmetic is ``tessl_clip_coef``'s, in Rust."""
     return float(_load().tessl_clip_coef(float(total_norm), float(max_norm)))
 
 
@@ -726,40 +724,37 @@ _PRECISION_CODE = {"f32": 0, "bf16": 1}
 
 
 class Qwen35(_Owned):
-    """A Qwen3.5 text model trained by tessl's ``train_step``, with torch
-    running the optimizer.
+    """A Qwen3.5 text model handle for checkpoint loading and parameter I/O.
 
-        model = tessl_torch.Qwen35(safetensors_path, config_json_path)
-        params = model.parameters()            # an f32 copy, on MPS
-        opt = torch.optim.AdamW(params.values(), lr=1e-5)
-        grads = None
-        loss = model.train_step(ids, operands="bf16")  # tessl: loss and every gradient
-        grads = model.grads(into=grads)        # reused after the first step
-        for name, g in grads.items():
-            params[name].grad = g
-        opt.step()
-        model.load_parameters(params)          # write the update back
+    .. note::
+        **ABI 14 retirement (owner decision D5):** the whole-model training
+        methods (``train_step``, ``train_forward``, ``train_backward``,
+        ``train_discard``, ``hidden``, ``grads``, ``grad_sq_norm``, and the
+        ``adamw_*`` optimizer methods) were removed in ABI 14. Metal training
+        now runs through ``ojas`` (``Tape`` over ``ojas-metal``).
 
-    Parameters and gradients are keyed by transformers' names below the text
-    tower (``layers.3.mlp.gate_proj.weight``) and have transformers' shapes
-    and values (the zero-centred norms as ``w``, as tessl stores them).
-    Linear weights come back as transposed views of ``[in, out]``
-    tensors, which is how tessl lays them out; ``load_parameters`` accepts
-    any layout. With ``precision="f32"`` (the default) the model runs
-    entirely in f32, the tied embedding included, so ``load_parameters`` is
-    exact. ``operands="bf16"`` rounds only the GEMMs' operands; the default
-    ``"f32"`` is exact, and it is the lane every stated parity bound is for.
+    Example::
 
-    ``precision="bf16"`` stores the matrices, their gradients and each
-    layer's saved input in bf16, with f32 arithmetic: half the memory, and
-    the 4B's training fits a 48 GiB Mac with ``adamw_init`` keeping 8-bit
-    moments. Its steps take ``operands="bf16"``, ``load_parameters`` rounds
-    the matrices to nearest, and ``parameters()`` and ``grads()`` return the
-    stored values widened to f32.
+        with tessl_torch.Qwen35(safetensors_path, config_json_path) as model:
+            print(model.describe())
+            w = model.read_parameter("norm.weight")          # single parameter on CPU
+            model.write_parameter("norm.weight", w)          # host write back
+            params = model.parameters(device="mps")          # full f32 copy on MPS
+            model.load_parameters(params)                    # copy back to tessl
+
+    Parameters are keyed by transformers' names below the text tower
+    (``layers.3.mlp.gate_proj.weight``) and have transformers' shapes and
+    values (the zero-centred norms as ``w``, as tessl stores them). Linear
+    weights come back as transposed views of ``[in, out]`` tensors, which is
+    how tessl lays them out; ``load_parameters`` accepts any layout. With
+    ``precision="f32"`` (the default) the model stores weights in f32, so
+    ``load_parameters`` is exact. With ``precision="bf16"`` the matrices are
+    stored in bf16, ``load_parameters`` rounds them to nearest, and
+    ``parameters()`` returns the stored values widened to f32.
 
     The handle belongs to the thread that made it, like every tessl call.
-    Each call synchronizes torch's MPS stream first and returns after tessl's
-    queue is idle.
+    GPU-copy calls synchronize torch's MPS stream first and return after
+    tessl's queue is idle.
     """
 
     _free_name = "tessl_qwen35_free"
@@ -864,13 +859,7 @@ class Qwen35(_Owned):
     def load_parameters(self, params) -> None:
         """Set every parameter from ``params`` (name -> tensor of the
         parameter's shape, any dtype, device and layout). All of them are
-        required, and all are checked before any is written.
-
-        Under an AdamW state that keeps auxiliary state (``update="f32-master"``
-        or ``"bf16-kahan"``) the written weights are not what the next
-        ``adamw_step`` starts from: it rebuilds each bf16 matrix from the
-        master (or compensation), so a write that must stick needs that state
-        restored with it (``load_adamw_state`` with its ``"aux"``)."""
+        required, and all are checked before any is written."""
         self._copy(_WRITE_PARAMS, self._staged("load_parameters", params))
 
     def _entry(self, what: str, name: str):
@@ -902,17 +891,7 @@ class Qwen35(_Owned):
     def write_parameter(self, name: str, value: torch.Tensor) -> None:
         """Set one parameter from ``value`` (the parameter's shape; any dtype,
         device and layout). Only that parameter is written, on the host, as
-        ``load_parameters`` would write it. Refused while a step is pending.
-
-        Also refused, before anything moves, for a bf16 matrix whose AdamW
-        state keeps auxiliary state (``update="f32-master"`` or
-        ``"bf16-kahan"``): the next ``adamw_step`` rebuilds the weight from the
-        master (or the Kahan compensation) and would silently overwrite this
-        write. There is no per-parameter write of that state: restore the
-        parameters and the state together (``load_parameters`` then
-        ``load_adamw_state``, which carries ``"aux"``), or write before
-        ``adamw_init``. f32 parameters, the other update rules and a model with
-        no AdamW state take the write as asked."""
+        ``load_parameters`` would write it."""
         i, shape, tr = self._entry("write_parameter", name)
         if tuple(value.shape) != shape:
             raise TesslError(f"write_parameter: {name} must be {shape}, got {tuple(value.shape)}")
@@ -928,9 +907,8 @@ class Qwen35(_Owned):
         )
 
     def describe(self) -> str:
-        """One line naming the model's shapes and stored precision, then the
-        AdamW state's update rule, moment storage and step count once
-        ``adamw_init`` made it: what a run's log or checkpoint records."""
+        """One line naming the model's shapes and stored precision: what a
+        run's log or checkpoint records."""
         err = ctypes.create_string_buffer(_ERR_LEN)
         needed = ctypes.c_uint64()
         out = ctypes.create_string_buffer(1024)

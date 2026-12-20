@@ -1,15 +1,17 @@
 //! Regression tests for per-handle `Numerics::Exact` isolation on Metal:
 //! 1. Sibling handles enabling `with_bf16_accumulation(true)` or
-//!    `set_conv2d_tensorops(Conv2dTensorOps::F16)` do not alter the output bits
+//!    `with_conv2d_tensorops(Conv2dTensorOps::F16)` do not alter the output bits
 //!    of a `Numerics::Exact` handle.
 //! 2. `conv2d_forward` on a `Numerics::Exact` handle always dispatches the
-//!    fixed-order im2col GEMM route even when `Conv2dTensorOps::F16` or
-//!    `Conv2dTensorOps::F32` is active on the link.
+//!    fixed-order im2col GEMM route even when `with_conv2d_tensorops(F16|F32)`
+//!    is requested on the handle or on a sibling handle.
 //! 3. `attention_forward` on a `Numerics::Exact` handle fails closed with
-//!    `OjasError::CapacityExceeded` instead of falling back from
-//!    `encoder_attn_forward` or split-K tiled attention to the scalar kernel.
+//!    `OjasError::Unsupported` rather than silently running a fast kernel; on a
+//!    `Numerics::Fast` handle it refuses with `OjasError::CapacityExceeded`
+//!    instead of falling back from split-K tiled attention to the scalar
+//!    kernel.
 
-#![cfg(all(target_os = "macos", feature = "metal"))]
+#![cfg(target_os = "macos")]
 
 mod common;
 
@@ -50,20 +52,15 @@ fn exact_handle_is_isolated_from_sibling_bf16_and_conv2d_tensorops() {
         handle_a.conv2d_forward(&x_conv, &w_conv, Some(&b_conv), conv_params(1)),
     )));
 
-    // Mutate sibling handle B: per-handle bf16 accumulation + link-wide TensorOps conv2d.
-    let handle_b_bf16 = handle_b.with_bf16_accumulation(true);
-    handle_b_bf16.set_conv2d_tensorops(Conv2dTensorOps::F16);
+    // Derive sibling handles with bf16 accumulation and TensorOps conv2d enabled.
+    let handle_b_bf16 = handle_b
+        .with_bf16_accumulation(true)
+        .with_conv2d_tensorops(Conv2dTensorOps::F16);
     assert!(handle_b_bf16.bf16_accumulation());
+    assert_eq!(handle_b_bf16.conv2d_tensorops(), Conv2dTensorOps::F16);
     assert!(!handle_a.bf16_accumulation());
+    assert_eq!(handle_a.conv2d_tensorops(), Conv2dTensorOps::Off);
     assert!(!handle_b.bf16_accumulation());
-    assert!(
-        handle_a.capabilities().exact_ops.contains(&"conv2d_forward"),
-        "Exact handle capabilities must still report conv2d_forward as exact when sibling enables TensorOps"
-    );
-
-    // Even if a sibling flips the link-level bf16 flag, Exact stays false.
-    handle_b.set_bf16_accumulation(true);
-    assert!(!handle_a.bf16_accumulation());
 
     let lin_after = bits(&down(&ok(
         "exact linear after",
@@ -82,9 +79,6 @@ fn exact_handle_is_isolated_from_sibling_bf16_and_conv2d_tensorops() {
         conv_after, conv_before,
         "Exact handle conv2d_forward bits drifted after sibling handle changes"
     );
-
-    handle_b.set_bf16_accumulation(false);
-    handle_b.set_conv2d_tensorops(Conv2dTensorOps::Off);
 }
 
 #[test]
@@ -97,30 +91,33 @@ fn exact_conv2d_takes_fixed_order_im2col_even_when_tensorops_is_active() {
     let w = up(&exact, &rand(&[16, 32, 3, 3], 202, 0.05));
     let b = up(&exact, &rand(&[16], 203, 0.5));
 
-    m.set_conv2d_tensorops(Conv2dTensorOps::Off);
     let baseline = bits(&down(&ok(
         "exact conv Off",
-        exact.conv2d_forward(&x, &w, Some(&b), conv_params(1)),
+        exact
+            .with_conv2d_tensorops(Conv2dTensorOps::Off)
+            .conv2d_forward(&x, &w, Some(&b), conv_params(1)),
     )));
 
     for mode in [Conv2dTensorOps::F16, Conv2dTensorOps::F32] {
-        m.set_conv2d_tensorops(mode);
-        ok("sync before", exact.sync());
-        let im2col_before = exact.kernel_dispatches(IM2COL);
-        let fixed_before = exact.kernel_dispatches(FIXED_ORDER_NT);
+        let _sibling = m.with_conv2d_tensorops(mode);
+        let exact_req = exact.with_conv2d_tensorops(mode);
+        assert_eq!(exact_req.conv2d_tensorops(), Conv2dTensorOps::Off);
+        ok("sync before", exact_req.sync());
+        let im2col_before = exact_req.kernel_dispatches(IM2COL);
+        let fixed_before = exact_req.kernel_dispatches(FIXED_ORDER_NT);
 
         let y = ok(
             "exact conv under tensorops",
-            exact.conv2d_forward(&x, &w, Some(&b), conv_params(1)),
+            exact_req.conv2d_forward(&x, &w, Some(&b), conv_params(1)),
         );
-        ok("sync after", exact.sync());
+        ok("sync after", exact_req.sync());
 
         assert!(
-            exact.kernel_dispatches(IM2COL) > im2col_before,
+            exact_req.kernel_dispatches(IM2COL) > im2col_before,
             "{mode:?}: Exact conv2d_forward did not take the im2col route"
         );
         assert!(
-            exact.kernel_dispatches(FIXED_ORDER_NT) > fixed_before,
+            exact_req.kernel_dispatches(FIXED_ORDER_NT) > fixed_before,
             "{mode:?}: Exact conv2d_forward did not dispatch fixed-order GEMM"
         );
         assert_eq!(
@@ -129,8 +126,6 @@ fn exact_conv2d_takes_fixed_order_im2col_even_when_tensorops_is_active() {
             "{mode:?}: Exact conv2d_forward bits differed from Off"
         );
     }
-
-    m.set_conv2d_tensorops(Conv2dTensorOps::Off);
 }
 
 #[test]
@@ -138,57 +133,40 @@ fn exact_attention_forward_refuses_instead_of_falling_back_under_budget_pressure
     let m = metal();
     let f32s = |n: usize| (n * 4) as u64;
 
-    // Case 1: encoder_attn_forward route (non-causal self-attention, D=64, Tq==Tk).
-    // Budget fits output + lse (general kernel) but not encoder_attn's 4 permuted planes.
-    {
-        let (b, h, t, d) = (1usize, 4usize, 64usize, 64usize);
-        let q = up(&m, &rand(&[b, h, t, d], 301, 1.0));
-        let k = up(&m, &rand(&[b, h, t, d], 302, 1.0));
-        let v = up(&m, &rand(&[b, h, t, d], 303, 1.0));
-        let out_elems = b * h * t * d;
-        let lse_elems = b * h * t;
-        let tight = Budget::new(f32s(out_elems + lse_elems));
-
-        let fast_tight = m.with_budget(tight.clone());
-        let exact_tight = m.with_budget(tight).with_numerics(Numerics::Exact);
-
-        assert!(
-            fast_tight
-                .attention_forward(&q, &k, &v, AttentionOpts::default())
-                .is_ok(),
-            "Fast attention_forward should fall back under tight encoder_attn budget"
-        );
-        let err = exact_tight.attention_forward(&q, &k, &v, AttentionOpts::default());
-        assert!(
-            matches!(err, Err(OjasError::CapacityExceeded { .. })),
-            "Exact attention_forward must return CapacityExceeded instead of falling back from encoder_attn: {err:?}"
-        );
-    }
-
-    // Case 2: split-K tiled route (non-causal, D=16, Tk=256 so xattn_splits > 0).
+    // Unified TensorOps split-K route (non-causal, D=16, Tk=256 so splits > 0).
     // Budget fits output + lse (scalar kernel) but not the split-K partials buffer.
-    {
-        let (b, h, tq, tk, d) = (1usize, 2usize, 8usize, 256usize, 16usize);
-        let q = up(&m, &rand(&[b, h, tq, d], 311, 1.0));
-        let k = up(&m, &rand(&[b, h, tk, d], 312, 1.0));
-        let v = up(&m, &rand(&[b, h, tk, d], 313, 1.0));
-        let out_elems = b * h * tq * d;
-        let lse_elems = b * h * tq;
-        let tight = Budget::new(f32s(out_elems + lse_elems));
+    // Neither Fast nor Exact silently falls back to the scalar kernel.
+    let (b, h, tq, tk, d) = (1usize, 2usize, 8usize, 256usize, 16usize);
+    let q = up(&m, &rand(&[b, h, tq, d], 311, 1.0));
+    let k = up(&m, &rand(&[b, h, tk, d], 312, 1.0));
+    let v = up(&m, &rand(&[b, h, tk, d], 313, 1.0));
+    let out_elems = b * h * tq * d;
+    let lse_elems = b * h * tq;
+    let tight = Budget::new(f32s(out_elems + lse_elems));
 
-        let fast_tight = m.with_budget(tight.clone());
-        let exact_tight = m.with_budget(tight).with_numerics(Numerics::Exact);
+    let fast_tight = m.with_budget(tight.clone());
+    let partial_tight = m.with_budget(tight.clone()).with_fixed_order_gemm();
+    let strict_tight = m.with_budget(tight).with_numerics(Numerics::Exact);
 
-        assert!(
-            fast_tight
-                .attention_forward(&q, &k, &v, AttentionOpts::default())
-                .is_ok(),
-            "Fast attention_forward should fall back to scalar kernel under tight split-K budget"
-        );
-        let err = exact_tight.attention_forward(&q, &k, &v, AttentionOpts::default());
-        assert!(
-            matches!(err, Err(OjasError::CapacityExceeded { .. })),
-            "Exact attention_forward must return CapacityExceeded instead of falling back from split-K: {err:?}"
-        );
-    }
+    let fast_err = fast_tight.attention_forward(&q, &k, &v, AttentionOpts::default());
+    assert!(
+        matches!(fast_err, Err(OjasError::CapacityExceeded { .. })),
+        "Fast attention_forward must return CapacityExceeded instead of falling back from split-K: {fast_err:?}"
+    );
+    let strict_err = strict_tight.attention_forward(&q, &k, &v, AttentionOpts::default());
+    assert!(
+        matches!(
+            strict_err,
+            Err(OjasError::Unsupported {
+                op: "attention_forward",
+                ..
+            })
+        ),
+        "Strict Exact attention_forward must return Unsupported: {strict_err:?}"
+    );
+    let err = partial_tight.attention_forward(&q, &k, &v, AttentionOpts::default());
+    assert!(
+        matches!(err, Err(OjasError::CapacityExceeded { .. })),
+        "FixedOrderGemm attention_forward must return CapacityExceeded instead of falling back from split-K: {err:?}"
+    );
 }

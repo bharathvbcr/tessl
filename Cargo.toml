@@ -13,17 +13,17 @@ exclude = [
 ]
 
 [workspace.dependencies]
-ojas-core = { version = "0.1.0", git = "https://github.com/bharathvbcr/ojas.git", rev = "6d6a89c125913ba986bdbf658184f62212b4c6d0" }
-ojas-io = { version = "0.1.0", git = "https://github.com/bharathvbcr/ojas.git", rev = "6d6a89c125913ba986bdbf658184f62212b4c6d0" }
-ojas-device = { version = "0.1.0", git = "https://github.com/bharathvbcr/ojas.git", rev = "6d6a89c125913ba986bdbf658184f62212b4c6d0" }
-ojas-cpu = { version = "0.1.0", git = "https://github.com/bharathvbcr/ojas.git", rev = "6d6a89c125913ba986bdbf658184f62212b4c6d0" }
-ojas-autograd = { version = "0.1.0", git = "https://github.com/bharathvbcr/ojas.git", rev = "6d6a89c125913ba986bdbf658184f62212b4c6d0" }
-ojas-data = { version = "0.1.0", git = "https://github.com/bharathvbcr/ojas.git", rev = "6d6a89c125913ba986bdbf658184f62212b4c6d0" }
-ojas-train = { version = "0.1.0", git = "https://github.com/bharathvbcr/ojas.git", rev = "6d6a89c125913ba986bdbf658184f62212b4c6d0" }
-ojas-model = { version = "0.1.0", git = "https://github.com/bharathvbcr/ojas.git", rev = "6d6a89c125913ba986bdbf658184f62212b4c6d0" }
-ojas-oracle = { version = "0.1.0", git = "https://github.com/bharathvbcr/ojas.git", rev = "6d6a89c125913ba986bdbf658184f62212b4c6d0" }
-ojas-cluster = { version = "0.1.0", git = "https://github.com/bharathvbcr/ojas.git", rev = "6d6a89c125913ba986bdbf658184f62212b4c6d0" }
-ojas-qwen35 = { version = "0.1.0", git = "https://github.com/bharathvbcr/ojas.git", rev = "6d6a89c125913ba986bdbf658184f62212b4c6d0" }
+ojas-core = { version = "0.1.0", git = "https://github.com/bharathvbcr/ojas.git", rev = "c1d2114e7c30c6db879eb152adf8b064d542b61a" }
+ojas-io = { version = "0.1.0", git = "https://github.com/bharathvbcr/ojas.git", rev = "c1d2114e7c30c6db879eb152adf8b064d542b61a" }
+ojas-device = { version = "0.1.0", git = "https://github.com/bharathvbcr/ojas.git", rev = "c1d2114e7c30c6db879eb152adf8b064d542b61a" }
+ojas-cpu = { version = "0.1.0", git = "https://github.com/bharathvbcr/ojas.git", rev = "c1d2114e7c30c6db879eb152adf8b064d542b61a" }
+ojas-autograd = { version = "0.1.0", git = "https://github.com/bharathvbcr/ojas.git", rev = "c1d2114e7c30c6db879eb152adf8b064d542b61a" }
+ojas-data = { version = "0.1.0", git = "https://github.com/bharathvbcr/ojas.git", rev = "c1d2114e7c30c6db879eb152adf8b064d542b61a" }
+ojas-train = { version = "0.1.0", git = "https://github.com/bharathvbcr/ojas.git", rev = "c1d2114e7c30c6db879eb152adf8b064d542b61a" }
+ojas-model = { version = "0.1.0", git = "https://github.com/bharathvbcr/ojas.git", rev = "c1d2114e7c30c6db879eb152adf8b064d542b61a" }
+ojas-oracle = { version = "0.1.0", git = "https://github.com/bharathvbcr/ojas.git", rev = "c1d2114e7c30c6db879eb152adf8b064d542b61a" }
+ojas-cluster = { version = "0.1.0", git = "https://github.com/bharathvbcr/ojas.git", rev = "c1d2114e7c30c6db879eb152adf8b064d542b61a" }
+ojas-qwen35 = { version = "0.1.0", git = "https://github.com/bharathvbcr/ojas.git", rev = "c1d2114e7c30c6db879eb152adf8b064d542b61a" }
 
 [package]
 name = "tessl"

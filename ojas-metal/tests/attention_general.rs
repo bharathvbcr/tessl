@@ -13,7 +13,7 @@
 mod common;
 
 use common::*;
-use ojas_core::backend_contract::METAL_MAX_GENERAL_HEAD_DIM;
+use ojas_core::backend_contract::{METAL_MAX_GENERAL_HEAD_DIM, METAL_MAX_HEAD_DIM};
 use ojas_core::{AttentionOpts, BackendCore, BackendModule, OjasError, Tensor};
 use ojas_metal::MetalBackend;
 
@@ -300,21 +300,55 @@ fn a_sharp_softmax_rescales_instead_of_overflowing() {
     same_tensor("sharp", &got, &want, tol(100), 1e-4);
 }
 
+/// Since ojas `05a0bf6f` the general forward, `attention_forward`, runs on the
+/// unified TensorOps forward to `METAL_MAX_HEAD_DIM` (512): 257 and 512 run,
+/// 513 is refused naming 512. What has no 512 kernel keeps the general limit
+/// (256): `attention_forward_saving` and bf16 accumulation refuse 257 naming
+/// 256. CPU parity past 256 is `attention_width512.rs`'s
+/// `general_forward_257_to_512_matches_cpu`.
 #[test]
 fn head_dims_follow_the_core_limit() {
     let m = metal();
-    // General attention stops at the general limit; only the causal forward
-    // runs to `METAL_MAX_HEAD_DIM` (`attention_width512.rs`).
-    let limit = METAL_MAX_GENERAL_HEAD_DIM as usize;
-    for d in [limit, limit + 1] {
+    let general = METAL_MAX_GENERAL_HEAD_DIM;
+    let wide = METAL_MAX_HEAD_DIM;
+    let operands = |m: &MetalBackend, d: usize| {
         let (q, k) = (rand(&[1, 1, 3, d], 1, 1.0), rand(&[1, 1, 4, d], 2, 1.0));
-        let r = m.attention_forward(&up(&m, &q), &up(&m, &k), &up(&m, &k), AttentionOpts::default());
-        if d > limit {
-            assert!(matches!(r, Err(OjasError::UnsupportedHeadDim { .. })), "d{d}: {r:?}");
-        } else {
-            ok(&format!("d{d}"), r);
-        }
+        (up(m, &q), up(m, &k))
+    };
+    let refused = |what: &str, r: Result<Tensor, OjasError>, d: u32, limit: u32| match r {
+        Err(OjasError::UnsupportedHeadDim { head_dim, limit: l }) if head_dim == d && l == limit => {}
+        other => panic!("{what} d{d}: expected UnsupportedHeadDim naming {limit}, got {other:?}"),
+    };
+    for d in [general, general + 1, wide] {
+        let (q, k) = operands(&m, d as usize);
+        ok(
+            &format!("forward d{d}"),
+            m.attention_forward(&q, &k, &k, AttentionOpts::default()),
+        );
     }
+    let (q, k) = operands(&m, wide as usize + 1);
+    refused(
+        "forward",
+        m.attention_forward(&q, &k, &k, AttentionOpts::default()),
+        wide + 1,
+        wide,
+    );
+    let (q, k) = operands(&m, general as usize + 1);
+    refused(
+        "saving forward",
+        m.attention_forward_saving(&q, &k, &k, AttentionOpts::default())
+            .map(|(y, _)| y),
+        general + 1,
+        general,
+    );
+    let bf16 = m.with_bf16_accumulation(true);
+    let (q, k) = operands(&bf16, general as usize + 1);
+    refused(
+        "bf16 forward",
+        bf16.attention_forward(&q, &k, &k, AttentionOpts::default()),
+        general + 1,
+        general,
+    );
 }
 
 #[test]

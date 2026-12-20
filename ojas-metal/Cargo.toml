@@ -5,29 +5,36 @@ edition = "2021"
 license = "MIT OR Apache-2.0"
 rust-version = "1.100"
 repository = "https://github.com/bharathvbcr/tessl"
+homepage = "https://ojas.vbcr.dev"
+readme = "README.md"
 description = "Device-resident Metal 4 backend for ojas on tessl. GPU code is macOS-only."
+keywords = ["metal", "gpu", "apple-silicon", "ml", "ojas"]
+categories = ["science", "hardware-support"]
 
 [features]
 default = ["metal"]
 # GPU code. Without it, or on a target other than macOS, the crate builds a
 # stub whose `MetalBackend::new` returns `OjasError::Unsupported`.
 metal = ["dep:tessl"]
+# Pluggable MPSGraph vendor operator bridge for OpRegistry (general matmul,
+# reductions, Conv3d, RNN/LSTM/GRU, Dropout, MSE/BCE/KLDiv, F16/FP8).
+mpsgraph = []
 
 [dependencies]
-ojas-core = "0.1.0"
-ojas-device = "0.1.0"
+ojas-core = { workspace = true }
+ojas-device = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 tessl = { version = "0.3.0", path = "..", optional = true } # x-release-please-version
 
 [dev-dependencies]
-ojas-autograd = "0.1.0"
-ojas-cpu = "0.1.0"
-ojas-data = "0.1.0"
-ojas-io = "0.1.0"
-ojas-model = "0.1.0"
-ojas-oracle = "0.1.0"
-ojas-train = "0.1.0"
+ojas-autograd = { workspace = true }
+ojas-cpu = { workspace = true }
+ojas-data = { workspace = true }
+ojas-io = { workspace = true }
+ojas-model = { workspace = true }
+ojas-oracle = { workspace = true }
+ojas-train = { workspace = true }
 ojas-test-support = { path = "../ojas-test-support" }
 
 [[example]]

@@ -56,9 +56,13 @@ const PREP_THREADS: usize = 2 * THREADS;
 /// Problem shape. `heads` is the value-head count (after any repeat).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GdnTrainDims {
+    /// Batch size (`B`).
     pub batch: u32,
+    /// Sequence length (`T`).
     pub seq: u32,
+    /// Number of value heads (`H_v`).
     pub heads: u32,
+    /// Per-head key/value dimension (`D`).
     pub v_dim: u32,
 }
 
@@ -380,6 +384,7 @@ impl GdnTrainWorkspace {
             .fold(0, u64::saturating_add)
     }
 
+    /// Returns the `[batch, seq, heads, v_dim]` dimensions this workspace was allocated for.
     pub fn dims(&self) -> GdnTrainDims {
         self.dims
     }
@@ -436,6 +441,7 @@ fn pipeline_threads(
 /// may be wider than the window and `tensor` a view into a larger buffer.
 #[derive(Clone, Copy)]
 pub struct GdnWindow<'a> {
+    /// Backing tensor holding strided per-token rows.
     pub tensor: &'a Tensor,
     /// Elements between consecutive tokens' rows.
     pub ld: u32,
@@ -505,10 +511,15 @@ impl<'a> GdnWindow<'a> {
 /// `[B, T, H, Dv]`.
 #[derive(Clone, Copy)]
 pub struct GdnTrainInputs<'a> {
+    /// Query tensor of shape `[batch, seq, heads, v_dim]`.
     pub q: &'a Tensor,
+    /// Key tensor of shape `[batch, seq, heads, v_dim]`.
     pub k: &'a Tensor,
+    /// Value tensor of shape `[batch, seq, heads, v_dim]`.
     pub v: &'a Tensor,
+    /// Log-decay gate tensor of shape `[batch, seq, heads]`.
     pub g: &'a Tensor,
+    /// Update step-size (beta) gate tensor of shape `[batch, seq, heads]`.
     pub beta: &'a Tensor,
     /// The initial state; zeros when `None`.
     pub s0: Option<&'a Tensor>,
@@ -555,11 +566,17 @@ impl<'a> GdnTrainInputs<'a> {
 /// `dims.heads` must be a multiple of `key_heads`.
 #[derive(Clone, Copy)]
 pub struct GdnTrainWindowedInputs<'a> {
+    /// Strided query window over a packed projection buffer.
     pub q: GdnWindow<'a>,
+    /// Strided key window over a packed projection buffer.
     pub k: GdnWindow<'a>,
+    /// Strided value window over a packed projection buffer.
     pub v: GdnWindow<'a>,
+    /// Number of key/query heads (must divide value `heads` for GQA).
     pub key_heads: u32,
+    /// Log-decay gate tensor of shape `[batch, seq, heads]`.
     pub g: &'a Tensor,
+    /// Update step-size (beta) gate tensor of shape `[batch, seq, heads]`.
     pub beta: &'a Tensor,
     /// The initial state; zeros when `None`.
     pub s0: Option<&'a Tensor>,
@@ -814,10 +831,15 @@ fn forward_chunked(
 /// Gradients of every input, written in full. Dense: `dq`, `dk`
 /// `[B, T, H, 128]`, `dv` `[B, T, H, Dv]`.
 pub struct GdnTrainGrads<'a> {
+    /// Output gradient with respect to queries `q`.
     pub dq: &'a Tensor,
+    /// Output gradient with respect to keys `k`.
     pub dk: &'a Tensor,
+    /// Output gradient with respect to values `v`.
     pub dv: &'a Tensor,
+    /// Output gradient with respect to log-decay gates `g`.
     pub dg: &'a Tensor,
+    /// Output gradient with respect to step-size gates `beta`.
     pub dbeta: &'a Tensor,
     /// Required exactly when the forward had an initial state.
     pub ds0: Option<&'a Tensor>,
@@ -841,10 +863,15 @@ impl<'a> GdnTrainGrads<'a> {
 /// `dq` and `dk` hold the forward's `key_heads` heads, summed over each key
 /// head's value heads. The three may be disjoint windows of one matrix.
 pub struct GdnTrainWindowedGrads<'a> {
+    /// Strided output gradient window with respect to queries `q`.
     pub dq: GdnWindow<'a>,
+    /// Strided output gradient window with respect to keys `k`.
     pub dk: GdnWindow<'a>,
+    /// Strided output gradient window with respect to values `v`.
     pub dv: GdnWindow<'a>,
+    /// Output gradient tensor with respect to log-decay gates `g`.
     pub dg: &'a Tensor,
+    /// Output gradient tensor with respect to step-size gates `beta`.
     pub dbeta: &'a Tensor,
     /// Required exactly when the forward had an initial state.
     pub ds0: Option<&'a Tensor>,

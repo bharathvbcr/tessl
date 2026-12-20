@@ -89,6 +89,7 @@ impl IcbCopySmoke {
         Self::new_with_bridge(rt, n, IcbBindBridge::InheritArgTable)
     }
 
+    /// Allocate and initialize an ICB copy smoke harness for `n` `f32` elements using `bridge`.
     pub fn new_with_bridge(rt: &GpuRuntime, n: usize, bridge: IcbBindBridge) -> Result<Self, String> {
         if n == 0 {
             return Err("icb smoke: n must be > 0".into());
@@ -155,18 +156,22 @@ impl IcbCopySmoke {
         })
     }
 
+    /// Number of `f32` elements copied by this smoke harness.
     pub fn n(&self) -> usize {
         self.n
     }
 
+    /// Buffer-binding bridge mode used to encode the indirect command buffer.
     pub fn bridge(&self) -> IcbBindBridge {
         self.bridge
     }
 
+    /// `true` once the indirect command buffer has been encoded.
     pub fn encoded(&self) -> bool {
         self.encoded
     }
 
+    /// Number of times this indirect command buffer has been executed.
     pub fn execute_count(&self) -> u64 {
         self.execute_count
     }
@@ -177,6 +182,7 @@ impl IcbCopySmoke {
         self.last_execute_was_nop
     }
 
+    /// Format a one-line diagnostic summary of this smoke harness's state and execution count.
     pub fn status_line(&self) -> String {
         format!(
             "icb_copy_smoke n={} bridge={:?} encoded={} optimized={} executes={} cmds=1",

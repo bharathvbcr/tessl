@@ -434,6 +434,12 @@ fn the_kernel_counts_the_docs_quote_are_the_builds() {
     assert!(lib_flat.contains(&nn_claim), "src/lib.rs should say `{nn_claim}`");
     let drift = readme_kernel_count_drift("README.md", &readme, sources, entries);
     assert!(drift.is_empty(), "{}", drift.join("\n"));
+    let arch = std::fs::read_to_string(crate_root().join("docs/architecture.md")).expect("arch");
+    let arch_claim = format!("current figures ({sources} sources, {entries} entry points)");
+    assert!(
+        arch.contains(&arch_claim),
+        "docs/architecture.md should say `{arch_claim}`"
+    );
     assert!(
         readme.contains(&readme_nn_claim),
         "README.md should say `{readme_nn_claim}`"

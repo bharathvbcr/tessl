@@ -1,13 +1,11 @@
 name: CI
 
-# tessl builds against the sibling ojas checkout through two mandatory path
-# dependencies (Cargo.toml: `ojas-core`, `ojas-io` at `../ojas/...`), so cargo
-# cannot resolve this manifest at all without ojas on disk — before a test, a
-# lint or a build script runs. ojas is public: github.com/bharathvbcr/ojas.
-#
-# The checkout layout below reproduces the relative path, and is the mirror
-# image of ojas's own (ojas/.github/workflows/test.yml, which checks tessl out
-# beside itself):
+# tessl depends one-way on ojas (`gusset <- ojas <- tessl`) via pinned git
+# dependencies in Cargo.toml `[workspace.dependencies]`, so standalone builds
+# resolve `cargo metadata --locked --format-version 1` with no sibling ojas
+# checkout. For co-development and CI against a sibling ojas branch (`OJAS_REF`),
+# jobs overlay `[patch."https://github.com/bharathvbcr/ojas.git"]` from
+# `.cargo/config.local.toml.example` onto `../.cargo/config.toml`:
 #   $GITHUB_WORKSPACE/code/research/tessl   <- this repository
 #   $GITHUB_WORKSPACE/code/research/ojas
 # gusset is deliberately absent: tessl's own graph does not reach it (verified
@@ -16,11 +14,9 @@ name: CI
 # formats local path dependencies too — is no longer used here. See the `fmt`
 # job.
 #
-# OJAS_REF picks the sibling commit, the way ojas's TESSL_REF picks tessl's.
-# Standalone tessl is frozen/archived after consolidation into ojas/extensions/tessl;
-# ojas@main now declares its own `tessl` package with `links = "tessl"`, which
-# collides with this workspace. Default to the last pre-consolidation ojas commit
-# compatible with standalone tessl (909cbf3fea0ddf123e463f52ac891cd95c40d558).
+# OJAS_REF picks the sibling commit, the way ojas's TESSL_REF picks tessl's. It
+# defaults to main, so a run only reproduces a local tree whose ojas changes
+# have been pushed.
 #
 # Every job that runs cargo therefore needs both checkouts and
 # `defaults.run.working-directory`. `kernel-emulator` is the exception and says
@@ -40,15 +36,15 @@ on:
   workflow_dispatch:
     inputs:
       ojas_ref:
-        description: ojas ref
-        default: 909cbf3fea0ddf123e463f52ac891cd95c40d558
+        description: Optional ojas ref override (leave empty to use the pinned rev in Cargo.toml)
+        default: ''
 
 permissions:
   contents: read
 
 env:
   CARGO_TERM_COLOR: always
-  OJAS_REF: ${{ inputs.ojas_ref || '909cbf3fea0ddf123e463f52ac891cd95c40d558' }}
+  OJAS_REF: ${{ inputs.ojas_ref }}
 
 # A push to main or nightly schedule always finishes; superseded PR runs cancel.
 concurrency:
@@ -73,12 +69,14 @@ jobs:
           path: code/research/tessl
           persist-credentials: false
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: ${{ inputs.ojas_ref != '' }}
         with:
           repository: bharathvbcr/ojas
-          ref: ${{ env.OJAS_REF }}
+          ref: ${{ inputs.ojas_ref }}
           path: code/research/ojas
           persist-credentials: false
       - name: Configure sibling ojas patch overrides
+        if: ${{ inputs.ojas_ref != '' }}
         run: |
           mkdir -p ../.cargo
           sed 's|"\.\./ojas/|"ojas/|g' .cargo/config.local.toml.example > ../.cargo/config.toml
@@ -113,6 +111,41 @@ jobs:
       - name: Go and Cargo gusset versions match
         run: ./scripts/check_gusset_parity.sh
 
+      - name: Generated docs are up to date
+        run: python3 scripts/sync_docs.py --check
+      - name: README dependency docs match Cargo.toml
+        run: |
+          if grep -Eq '^[[:space:]]*ojas-core[[:space:]]*=[[:space:]]*"' Cargo.toml \
+            && grep -Eq '^[[:space:]]*ojas-io[[:space:]]*=[[:space:]]*"' Cargo.toml; then
+            if grep -Fq '../ojas/ojas-core' README.md; then
+              echo "ERROR: README.md cites ../ojas/ojas-core path dependency, but Cargo.toml declares versioned ojas-core/ojas-io dependencies" >&2
+              exit 1
+            fi
+          fi
+
+  # ---------------------------------------------------------------------------
+  # Device-free benchmark provenance gate: runs on hosted Linux without a GPU,
+  # PyTorch, or MLX. Blocks any PR that publishes unverified, imported,
+  # retired, or noisy (> 1.25x spread) performance claims in README.md.
+  # ---------------------------------------------------------------------------
+  bench-provenance:
+    name: bench provenance (README + paired scripts)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: code/research/tessl
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          path: code/research/tessl
+          persist-credentials: false
+      - name: Verify README.md benchmark provenance
+        run: python3 scripts/check_bench_provenance.py
+      - name: Provenance checker and paired script contract tests
+        run: python3 -m unittest bench/test_bench_provenance.py -v
+      - name: Shell syntax check for paired benchmark scripts
+        run: bash -n scripts/bench_gemm_paired.sh scripts/bench_panel_walk_paired.sh
+
   # ---------------------------------------------------------------------------
   # Fast Linux checks for the ojas adapter crates and ojas-test-support:
   # runs ojas-test-support clippy + tests and verifies that ojas-metal and
@@ -130,20 +163,27 @@ jobs:
         with:
           path: code/research/tessl
           persist-credentials: false
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          repository: bharathvbcr/ojas
-          ref: ${{ env.OJAS_REF }}
-          path: code/research/ojas
-          persist-credentials: false
-      - name: Configure sibling ojas patch overrides
-        run: |
-          mkdir -p ../.cargo
-          sed 's|"\.\./ojas/|"ojas/|g' .cargo/config.local.toml.example > ../.cargo/config.toml
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: clippy
+      - name: Standalone resolution (no sibling ojas checkout)
+        run: |
+          cargo metadata --locked --format-version 1 >/dev/null
+          ./scripts/check_siblings.sh --network
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: ${{ inputs.ojas_ref != '' }}
+        with:
+          repository: bharathvbcr/ojas
+          ref: ${{ inputs.ojas_ref }}
+          path: code/research/ojas
+          persist-credentials: false
+      - name: Configure sibling ojas patch overrides
+        if: ${{ inputs.ojas_ref != '' }}
+        run: |
+          mkdir -p ../.cargo
+          sed 's|"\.\./ojas/|"ojas/|g' .cargo/config.local.toml.example > ../.cargo/config.toml
       - name: Sibling checkouts resolve (ojas)
+        if: ${{ inputs.ojas_ref != '' }}
         run: ./scripts/check_siblings.sh --network
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -152,8 +192,23 @@ jobs:
         run: cargo clippy --manifest-path ojas-test-support/Cargo.toml --all-targets -- -D warnings
       - name: Test (ojas-test-support)
         run: cargo test --manifest-path ojas-test-support/Cargo.toml
+      - name: Rustdoc (ojas-test-support, numcheck)
+        run: |
+          cargo doc --manifest-path ojas-test-support/Cargo.toml --no-deps
+          cargo doc --manifest-path numcheck/Cargo.toml --no-deps
+        env:
+          RUSTDOCFLAGS: -D warnings
       - name: Check non-macOS stubs (ojas-metal, ojas-cluster-metal)
         run: cargo check --no-default-features -p ojas-metal -p ojas-cluster-metal
+      - name: Verify adapter crates.io packaging (ojas-metal, ojas-cluster-metal, ojas-qwen35-metal)
+        run: ./scripts/publish_adapters.sh --list-only --allow-dirty
+      - name: Rustdoc and doc tests (Linux stubs + test-support)
+        run: |
+          cargo doc --no-deps --no-default-features -p ojas-metal -p ojas-cluster-metal
+          cargo doc --no-deps --manifest-path ojas-test-support/Cargo.toml
+          cargo test --doc --manifest-path ojas-test-support/Cargo.toml
+        env:
+          RUSTDOCFLAGS: -D warnings
 
   # ---------------------------------------------------------------------------
   # Dedicated macOS job for the three ojas workspace adapter crates in parallel
@@ -173,12 +228,14 @@ jobs:
           path: code/research/tessl
           persist-credentials: false
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: ${{ inputs.ojas_ref != '' }}
         with:
           repository: bharathvbcr/ojas
-          ref: ${{ env.OJAS_REF }}
+          ref: ${{ inputs.ojas_ref }}
           path: code/research/ojas
           persist-credentials: false
       - name: Configure sibling ojas patch overrides
+        if: ${{ inputs.ojas_ref != '' }}
         run: |
           mkdir -p ../.cargo
           sed 's|"\.\./ojas/|"ojas/|g' .cargo/config.local.toml.example > ../.cargo/config.toml
@@ -325,12 +382,14 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: ${{ inputs.ojas_ref != '' }}
         with:
           repository: bharathvbcr/ojas
-          ref: ${{ env.OJAS_REF }}
+          ref: ${{ inputs.ojas_ref }}
           path: code/research/ojas
           persist-credentials: false
       - name: Configure sibling ojas patch overrides
+        if: ${{ inputs.ojas_ref != '' }}
         run: |
           mkdir -p ../.cargo
           sed 's|"\.\./ojas/|"ojas/|g' .cargo/config.local.toml.example > ../.cargo/config.toml
@@ -405,13 +464,21 @@ jobs:
         # never sees it.
         run: cargo clippy --release --all-targets --features quant-prep -- -D warnings
 
+      - name: Docs parity
+        run: python3 scripts/check_docs_parity.py
+
       - name: Rustdoc
         # `[package.metadata.docs.rs]` renders this crate for
         # aarch64-apple-darwin, so the configuration readers see is the one
         # checked here.
-        run: cargo doc --no-deps
+        run: |
+          cargo doc --no-deps
+          cargo doc --no-deps --features quant-prep
         env:
           RUSTDOCFLAGS: -D warnings
+
+      - name: Doc tests
+        run: cargo test --doc
 
       - name: Device-free tests, device hidden
         # Every cargo test that constructs no GpuRuntime, run on every push
@@ -457,9 +524,10 @@ jobs:
 
       - name: Kernel IR fast-math scan (tune rigs included)
         # Compiles every kernels/*.metal, tune included (TESSL_GEMM_TUNE adds
-        # kernels/tune/*.metal exactly as build.rs does), to LLVM IR with
-        # build.rs's flags and fails on an inf/NaN constant, an fcmp uno/ord, or
-        # an isfinite site whose bit test did not survive. Exit 77 means "no
+        # kernels/tune/*.metal exactly as build.rs does), with build.rs's flags,
+        # and every ojas-metal/kernels/*.metal with ojas-metal/build.rs's flags,
+        # to LLVM IR, and fails on an inf/NaN constant in fast-math IR, an fcmp
+        # uno/ord, or an isfinite site whose bit test did not survive. Exit 77 means "no
         # Metal compiler"; the step before already proved there is one on this
         # runner, so a skip here is a misconfiguration and fails like any other
         # non-zero exit. tests/check_kernel_ir_planted.rs plants a -INFINITY and
@@ -486,12 +554,14 @@ jobs:
           path: code/research/tessl
           persist-credentials: false
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: ${{ inputs.ojas_ref != '' }}
         with:
           repository: bharathvbcr/ojas
-          ref: ${{ env.OJAS_REF }}
+          ref: ${{ inputs.ojas_ref }}
           path: code/research/ojas
           persist-credentials: false
       - name: Configure sibling ojas patch overrides
+        if: ${{ inputs.ojas_ref != '' }}
         run: |
           mkdir -p ../.cargo
           sed 's|"\.\./ojas/|"ojas/|g' .cargo/config.local.toml.example > ../.cargo/config.toml
@@ -537,6 +607,11 @@ jobs:
 
       - name: Engine, gofmt, go vet and the Go unit tests
         run: make -C go unit
+
+      - name: Rustdoc (go/engine)
+        run: cargo doc --manifest-path go/engine/Cargo.toml --no-deps
+        env:
+          RUSTDOCFLAGS: -D warnings
 
   # ---------------------------------------------------------------------------
   # The GPU suite. Answered by running it, on 2026-08-31.
@@ -591,17 +666,20 @@ jobs:
   # Provisioned via GitHub OIDC on single-use bare-metal Apple Silicon cloud
   # hosts (e.g. MacStadium Orka or dedicated cloud Mac hosts with Metal 4
   # command queues and M5-class TensorOps), triggered on main pushes, nightly
-  # schedules, workflow_dispatch, and pull requests carrying the maintainer-
-  # applied `run-gpu` label. `teardown-metal-gpu` runs with `if: always()` so
-  # every ephemeral host terminates immediately on completion or timeout.
+  # schedules, workflow_dispatch, and same-repository pull requests carrying
+  # the maintainer-applied `run-gpu` label. `provision-metal-gpu` is bound to
+  # the protected `gpu-runners` GitHub Environment; `teardown-metal-gpu` runs
+  # with `if: always()` (without manual approval) so every ephemeral host
+  # terminates immediately on completion or timeout.
   #
   # `bench` below remains on dedicated bare-metal (`HAS_METAL_RUNNER`) because
   # cloud throughput measurements are out of scope for ephemeral hosts.
-  # tests/ci_workflow_gates.rs holds every non-hosted job to an explicit guard.
+  # tests/ci_workflow_gates.rs holds every non-hosted job and PR OIDC job to an explicit guard.
   # ---------------------------------------------------------------------------
   provision-metal-gpu:
     name: provision ephemeral Apple Silicon Metal 4 runner
-    if: ${{ vars.EPHEMERAL_METAL_RUNNER_ENABLED == 'true' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'run-gpu'))) }}
+    if: ${{ vars.EPHEMERAL_METAL_RUNNER_ENABLED == 'true' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'run-gpu'))) }}
+    environment: gpu-runners
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -657,7 +735,7 @@ jobs:
   gpu:
     name: GPU suite on ephemeral bare-metal Apple Silicon
     needs: provision-metal-gpu
-    if: ${{ vars.EPHEMERAL_METAL_RUNNER_ENABLED == 'true' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'run-gpu'))) }}
+    if: ${{ vars.EPHEMERAL_METAL_RUNNER_ENABLED == 'true' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'run-gpu'))) }}
     runs-on: ${{ needs.provision-metal-gpu.outputs.runner_label }}
     timeout-minutes: 90
     permissions:
@@ -671,12 +749,14 @@ jobs:
           path: code/research/tessl
           persist-credentials: false
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: ${{ inputs.ojas_ref != '' }}
         with:
           repository: bharathvbcr/ojas
-          ref: ${{ env.OJAS_REF }}
+          ref: ${{ inputs.ojas_ref }}
           path: code/research/ojas
           persist-credentials: false
       - name: Configure sibling ojas patch overrides
+        if: ${{ inputs.ojas_ref != '' }}
         run: |
           mkdir -p ../.cargo
           sed 's|"\.\./ojas/|"ojas/|g' .cargo/config.local.toml.example > ../.cargo/config.toml
@@ -767,7 +847,7 @@ jobs:
   teardown-metal-gpu:
     name: teardown ephemeral Apple Silicon Metal 4 runner
     needs: [provision-metal-gpu, gpu]
-    if: ${{ always() && needs.provision-metal-gpu.outputs.instance_id != '' }}
+    if: ${{ always() && needs.provision-metal-gpu.outputs.instance_id != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -817,12 +897,14 @@ jobs:
           path: code/research/tessl
           persist-credentials: false
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: ${{ inputs.ojas_ref != '' }}
         with:
           repository: bharathvbcr/ojas
-          ref: ${{ env.OJAS_REF }}
+          ref: ${{ inputs.ojas_ref }}
           path: code/research/ojas
           persist-credentials: false
       - name: Configure sibling ojas patch overrides
+        if: ${{ inputs.ojas_ref != '' }}
         run: |
           mkdir -p ../.cargo
           sed 's|"\.\./ojas/|"ojas/|g' .cargo/config.local.toml.example > ../.cargo/config.toml
@@ -874,6 +956,62 @@ jobs:
         run: cargo check --locked --features quant-prep
 
   # ---------------------------------------------------------------------------
+  # SemVer, C-ABI, and MSRV drift gate against the latest stable vX.Y.Z tag.
+  # Fails closed when breaking Rust public API, TESSL_ABI_VERSION, or
+  # rust-version floor changes land without a breaking-capable SemVer bump
+  # (including while main sits at an X.Y.Z-dev patch prerelease).
+  # Runs on macos-26 because tessl depends unconditionally on objc2-metal.
+  # ---------------------------------------------------------------------------
+  semver-gate:
+    name: SemVer, C-ABI, and MSRV drift gate
+    if: ${{ github.event_name != 'schedule' }}
+    runs-on: macos-26
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: code/research/tessl
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          path: code/research/tessl
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: bharathvbcr/ojas
+          ref: ${{ env.OJAS_REF }}
+          path: code/research/ojas
+          persist-credentials: false
+      - name: Configure sibling ojas patch overrides
+        run: |
+          mkdir -p ../.cargo
+          sed 's|"\.\./ojas/|"ojas/|g' .cargo/config.local.toml.example > ../.cargo/config.toml
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - name: Sibling checkouts resolve (ojas)
+        run: ./scripts/check_siblings.sh --network
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: code/research/tessl
+      - name: Install the Metal Toolchain
+        run: |
+          if xcrun --find metal >/dev/null 2>&1; then
+            echo "Metal compiler already present"
+          else
+            xcodebuild -downloadComponent MetalToolchain
+          fi
+          xcrun metal --version
+      - name: Install pinned cargo-semver-checks
+        env:
+          CARGO_SEMVER_CHECKS_VERSION: '0.52.0'
+        run: |
+          if ! command -v cargo-semver-checks >/dev/null 2>&1 || [[ "$(cargo-semver-checks --version)" != "cargo-semver-checks ${CARGO_SEMVER_CHECKS_VERSION}" ]]; then
+            cargo install --locked --version "$CARGO_SEMVER_CHECKS_VERSION" cargo-semver-checks
+          fi
+          cargo-semver-checks --version
+      - name: Check SemVer, C-ABI, and MSRV drift against latest stable tag
+        run: ./scripts/check_semver_drift.sh
+
+  # ---------------------------------------------------------------------------
   # Bare-metal measurement, for numbers rather than coverage.
   #
   # A hosted runner is virtualised and shared, so timings from one describe the
@@ -903,12 +1041,14 @@ jobs:
           path: code/research/tessl
           persist-credentials: false
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: ${{ inputs.ojas_ref != '' }}
         with:
           repository: bharathvbcr/ojas
-          ref: ${{ env.OJAS_REF }}
+          ref: ${{ inputs.ojas_ref }}
           path: code/research/ojas
           persist-credentials: false
       - name: Configure sibling ojas patch overrides
+        if: ${{ inputs.ojas_ref != '' }}
         run: |
           mkdir -p ../.cargo
           sed 's|"\.\./ojas/|"ojas/|g' .cargo/config.local.toml.example > ../.cargo/config.toml
@@ -949,10 +1089,10 @@ jobs:
       timeout-minutes: 30
       checkout-path: code/research/tessl
       working-directory: code/research/tessl
-      doc-args-list: '--config .cargo/config.local.toml.example'
+      doc-args-list: ${{ inputs.ojas_ref != '' && '--config .cargo/config.local.toml.example' || '--locked' }}
       install-metal-toolchain: true
-      checkout-ojas: true
-      ojas-ref: ${{ inputs.ojas_ref || '909cbf3fea0ddf123e463f52ac891cd95c40d558' }}
+      checkout-ojas: ${{ inputs.ojas_ref != '' }}
+      ojas-ref: ${{ inputs.ojas_ref || 'main' }}
 
   # Uses the pinned canonical deny baseline and merger from bharathvbcr/ojas,
   # activating .cargo/config.local.toml.example in the ephemeral runner so
@@ -984,10 +1124,20 @@ jobs:
           path: .ci-policy
           persist-credentials: false
 
+      - name: Resolve pinned ojas rev from Cargo.toml
+        id: ojas_rev
+        shell: bash
+        working-directory: code/research/tessl
+        run: |
+          set -euo pipefail
+          rev=$(sed -n 's/.*git = "https:\/\/github\.com\/bharathvbcr\/ojas\.git", rev = "\([0-9a-f]\{40\}\)".*/\1/p' Cargo.toml | head -n 1)
+          test -n "$rev"
+          printf 'rev=%s\n' "$rev" >> "$GITHUB_OUTPUT"
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: bharathvbcr/ojas
-          ref: ${{ inputs.ojas_ref || '909cbf3fea0ddf123e463f52ac891cd95c40d558' }}
+          ref: ${{ inputs.ojas_ref || steps.ojas_rev.outputs.rev }}
           path: code/research/ojas
           persist-credentials: false
 

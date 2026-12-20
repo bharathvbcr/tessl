@@ -1,0 +1,389 @@
+#!/usr/bin/env python3
+"""Host-only unit tests for benchmark provenance enforcement and paired scripts.
+
+Runs on hosted Linux and macOS CI runners using Python 3 stdlib only (no Metal
+GPU, no PyTorch, no MLX).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SCRIPTS_DIR = ROOT / "scripts"
+sys.path.insert(0, str(SCRIPTS_DIR))
+
+import check_bench_provenance as cbp  # noqa: E402
+import summarize_gemm_peaks as sgp  # noqa: E402
+
+
+def _make_evidence_provenance() -> dict:
+    return {
+        "git": {"available": True, "revision": "0123456789abcdef0123456789abcdef01234567", "dirty": False},
+        "host": {"machine": "arm64", "cpu_count": 18},
+        "inputs": {
+            "driver": {
+                "path": "target/release/bench_paired",
+                "sha256": "a" * 64,
+            }
+        },
+        "finished_at_utc": "2026-12-16T00:00:00Z",
+    }
+
+
+def _make_rows_artifact(
+    comparisons: list[dict],
+    *,
+    rounds: int = 6,
+    max_spread: float = 1.25,
+    include_provenance: bool = True,
+) -> dict:
+    doc = {
+        "rounds": rounds,
+        "format": "Rows",
+        "max_ratio_spread": max_spread,
+        "methodology": {"drift_gate": "max/min paired ratio spread"},
+        "comparisons": comparisons,
+        "git_sha": "0123456789abcdef",
+        "torch_version": "2.15.0",
+        "mlx_version": "0.32.3",
+        "macos_version": "27.2",
+        "device_name": "Apple M5 Pro",
+    }
+    if include_provenance:
+        doc["provenance"] = _make_evidence_provenance()
+    return doc
+
+
+def _make_comparison(a: str, b: str, gflops: float, ratio_min: float, ratio_max: float, shape: str = "square_4096") -> dict:
+    med = (ratio_min + ratio_max) / 2.0
+    return {
+        "label": f"{a} / {b}",
+        "a": a,
+        "b": b,
+        "paired_geomean": {"median": med, "min": ratio_min, "max": ratio_max},
+        "per_key": [
+            {
+                "key": shape,
+                "ratio": {"median": med, "min": ratio_min, "max": ratio_max},
+                "a_value": {"median": gflops, "min": gflops * 0.99, "max": gflops * 1.01},
+                "b_value": {"median": gflops / med, "min": gflops / med * 0.99, "max": gflops / med * 1.01},
+            }
+        ],
+    }
+
+
+class ProvenanceCheckerTests(unittest.TestCase):
+    def test_real_repo_readme_passes(self) -> None:
+        errors = cbp.check_readme_provenance(ROOT)
+        self.assertEqual(errors, [], f"Expected real README.md to pass, got: {errors}")
+
+    def test_cli_real_repo_exits_zero(self) -> None:
+        proc = subprocess.run(
+            [sys.executable, str(SCRIPTS_DIR / "check_bench_provenance.py")],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("bench-provenance: OK", proc.stdout)
+
+    def test_rejects_imported_artifact_from_provenance_md(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            (tmp / "bench/results").mkdir(parents=True)
+            (tmp / "bench/results/PROVENANCE.md").write_text(
+                "# Imported\n- `gemm_speed_ladder_m5pro.json`\n", encoding="utf-8"
+            )
+            (tmp / "bench/results/gemm_speed_ladder_m5pro.json").write_text("{}", encoding="utf-8")
+            readme = tmp / "README.md"
+            readme.write_text(
+                "<!-- bench-provenance:begin -->\n"
+                "See `bench/results/gemm_speed_ladder_m5pro.json`.\n"
+                "<!-- bench-provenance:end -->\n",
+                encoding="utf-8",
+            )
+            errors = cbp.check_readme_provenance(tmp)
+            self.assertTrue(any("imported" in e.lower() for e in errors), errors)
+
+    def test_rejects_retired_qwen35_train_step_citation(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            (tmp / "bench/results").mkdir(parents=True)
+            (tmp / "bench/results/PROVENANCE.md").write_text(
+                "# Imported\n- `splitk_gate_m5pro.txt`\n", encoding="utf-8"
+            )
+            (tmp / "bench/results/qwen35_train_step_bf16_m5pro.txt").write_text("legacy", encoding="utf-8")
+            readme = tmp / "README.md"
+            readme.write_text(
+                "Measured 2.44x in `bench/results/qwen35_train_step_bf16_m5pro.txt`.\n"
+                "<!-- bench-provenance:begin -->\n"
+                "No claims.\n"
+                "<!-- bench-provenance:end -->\n",
+                encoding="utf-8",
+            )
+            errors = cbp.check_readme_provenance(tmp)
+            self.assertTrue(any("retired" in e.lower() for e in errors), errors)
+
+    def test_rejects_missing_artifact(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            (tmp / "bench/results").mkdir(parents=True)
+            (tmp / "bench/results/PROVENANCE.md").write_text(
+                "# Imported\n- `splitk_gate_m5pro.txt`\n", encoding="utf-8"
+            )
+            (tmp / "README.md").write_text(
+                "<!-- bench-provenance:begin -->\n"
+                "Artifact: `bench/results/does_not_exist.json`\n"
+                "<!-- bench-provenance:end -->\n",
+                encoding="utf-8",
+            )
+            errors = cbp.check_readme_provenance(tmp)
+            self.assertTrue(any("does not exist" in e for e in errors), errors)
+
+    def test_rejects_missing_evidence_provenance_fields(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            (tmp / "bench/results").mkdir(parents=True)
+            (tmp / "bench/results/PROVENANCE.md").write_text(
+                "# Imported\n- `splitk_gate_m5pro.txt`\n", encoding="utf-8"
+            )
+            bad_doc = _make_rows_artifact(
+                [_make_comparison("tensorops-bf16", "mps-bf16", 25000.0, 1.00, 1.05)],
+                include_provenance=False,
+            )
+            (tmp / "bench/results/no_prov.json").write_text(json.dumps(bad_doc), encoding="utf-8")
+            (tmp / "README.md").write_text(
+                "<!-- bench-provenance:begin -->\n"
+                "Artifact: `bench/results/no_prov.json`\n"
+                "<!-- bench-provenance:end -->\n",
+                encoding="utf-8",
+            )
+            errors = cbp.check_readme_provenance(tmp)
+            self.assertTrue(any("provenance" in e.lower() for e in errors), errors)
+
+    def test_rejects_spread_exceeding_1_25x(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            (tmp / "bench/results").mkdir(parents=True)
+            (tmp / "bench/results/PROVENANCE.md").write_text(
+                "# Imported\n- `splitk_gate_m5pro.txt`\n", encoding="utf-8"
+            )
+            noisy_doc = _make_rows_artifact(
+                [_make_comparison("tensorops-bf16", "mps-bf16", 25000.0, 1.00, 1.35)],
+                max_spread=1.25,
+            )
+            (tmp / "bench/results/noisy.json").write_text(json.dumps(noisy_doc), encoding="utf-8")
+            (tmp / "README.md").write_text(
+                "<!-- bench-provenance:begin -->\n"
+                "Artifact: `bench/results/noisy.json`\n"
+                "<!-- bench-provenance:end -->\n",
+                encoding="utf-8",
+            )
+            errors = cbp.check_readme_provenance(tmp)
+            self.assertTrue(any("spread" in e.lower() for e in errors), errors)
+
+    def test_rejects_unbacked_peak_table_in_marked_section(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            (tmp / "bench/results").mkdir(parents=True)
+            (tmp / "bench/results/PROVENANCE.md").write_text(
+                "# Imported\n- `splitk_gate_m5pro.txt`\n", encoding="utf-8"
+            )
+            (tmp / "README.md").write_text(
+                "<!-- bench-provenance:begin -->\n"
+                "| Precision | Peak |\n"
+                "|---|---:|\n"
+                "| bf16 | 26,642 GFLOP/s |\n"
+                "<!-- bench-provenance:end -->\n",
+                encoding="utf-8",
+            )
+            errors = cbp.check_readme_provenance(tmp)
+            self.assertTrue(any("without a passing committed --evidence" in e for e in errors), errors)
+
+
+class GemmPairedContractTests(unittest.TestCase):
+    def test_help_and_syntax(self) -> None:
+        script = SCRIPTS_DIR / "bench_gemm_paired.sh"
+        syn = subprocess.run(["bash", "-n", str(script)], capture_output=True, text=True, check=False)
+        self.assertEqual(syn.returncode, 0, syn.stderr)
+        hlp = subprocess.run([str(script), "--help"], capture_output=True, text=True, check=False)
+        self.assertEqual(hlp.returncode, 0, hlp.stderr)
+        self.assertIn("gemm_peaks_summary.json", hlp.stdout)
+
+    def test_rejects_max_spread_above_1_25(self) -> None:
+        script = SCRIPTS_DIR / "bench_gemm_paired.sh"
+        proc = subprocess.run(
+            [str(script), "--max-spread", "1.50"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+
+    def test_passing_run_emits_valid_peaks_summary_with_separated_tf32(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            out_dir = tmp / "out"
+            fake_paired = tmp / "fake_bench_paired"
+            fake_sweep = tmp / "fake_bench_gemm_sweep"
+            fake_sweep.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+            fake_sweep.chmod(0o755)
+
+            matched_doc = _make_rows_artifact(
+                [
+                    _make_comparison("tensorops-bf16", "mps-bf16", 24500.0, 1.02, 1.08, "square_4096"),
+                    _make_comparison("tensorops-f32", "mps-f32", 6500.0, 0.98, 1.04, "square_2048"),
+                ]
+            )
+            tf32_doc = _make_rows_artifact(
+                [
+                    _make_comparison("tensorops-tf32", "mps-f32", 15900.0, 1.05, 1.12, "mlp_up"),
+                ]
+            )
+            (tmp / "matched.json").write_text(json.dumps(matched_doc), encoding="utf-8")
+            (tmp / "tf32.json").write_text(json.dumps(tf32_doc), encoding="utf-8")
+
+            fake_paired.write_text(
+                f"""#!/usr/bin/env bash
+set -euo pipefail
+out=""
+while [ $# -gt 0 ]; do
+  if [ "$1" = "--out" ]; then out="$2"; shift 2; else shift; fi
+done
+case "$out" in
+  *gemm_precision_matched.json) cp "{tmp / 'matched.json'}" "$out" ;;
+  *gemm_tf32_relaxed.json) cp "{tmp / 'tf32.json'}" "$out" ;;
+  *) echo '{{}}' > "$out" ;;
+esac
+""",
+                encoding="utf-8",
+            )
+            fake_paired.chmod(0o755)
+
+            env = dict(os.environ)
+            env["BENCH_PAIRED_BIN"] = str(fake_paired)
+            env["BENCH_SWEEP_BIN"] = str(fake_sweep)
+            proc = subprocess.run(
+                [str(SCRIPTS_DIR / "bench_gemm_paired.sh"), "--lanes", "torch", "--out-dir", str(out_dir)],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            peaks_path = out_dir / "gemm_peaks_summary.json"
+            self.assertTrue(peaks_path.is_file())
+            peaks = json.loads(peaks_path.read_text(encoding="utf-8"))
+            self.assertIn("bf16", peaks["precision_matched_peaks"])
+            self.assertIn("f32_exact", peaks["precision_matched_peaks"])
+            self.assertNotIn("tf32_relaxed", peaks["precision_matched_peaks"])
+            self.assertIn("tf32_relaxed", peaks["accuracy_trading_peaks"])
+            self.assertEqual(cbp.validate_evidence_json(peaks_path, set(), "gemm_peaks_summary.json"), [])
+
+    def test_refuses_noisy_spread_without_publishing_peaks_summary(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            out_dir = tmp / "out"
+            fake_paired = tmp / "fake_bench_paired"
+            fake_sweep = tmp / "fake_bench_gemm_sweep"
+            fake_sweep.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+            fake_sweep.chmod(0o755)
+            fake_paired.write_text("#!/usr/bin/env bash\nexit 3\n", encoding="utf-8")
+            fake_paired.chmod(0o755)
+
+            env = dict(os.environ)
+            env["BENCH_PAIRED_BIN"] = str(fake_paired)
+            env["BENCH_SWEEP_BIN"] = str(fake_sweep)
+            proc = subprocess.run(
+                [str(SCRIPTS_DIR / "bench_gemm_paired.sh"), "--lanes", "torch", "--out-dir", str(out_dir)],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 3, proc.stdout + proc.stderr)
+            self.assertFalse((out_dir / "gemm_peaks_summary.json").exists())
+
+
+class PanelWalkPairedContractTests(unittest.TestCase):
+    SAMPLE_GOOD_OUTPUT = """\
+interleaved A/B: 8 rounds (order reversed every other round), 5 timed calls per arm per round after 4 warmup
+
+walk_nn_both  M=4096 N=4096 K=4096   production 4.642 ms  29605 GFLOP/s  (self-spread 5.1%, err 0.00e0)
+  mm_bf16_coop_128x64_sg4_walkg            4.704       29219    0.99× [0.98–1.00]      0.00e0
+
+ntp_lmhead_50304  M=4096 N=50304 K=768   production 10.479 ms  30202 GFLOP/s  (self-spread 4.2%, err 0.00e0)
+  mm_bf16_nt_coop_128x64_sg4              15.100       20960    1.44× [1.41–1.47]      0.00e0
+"""
+
+    def test_help_syntax_and_usage_guards(self) -> None:
+        script = SCRIPTS_DIR / "bench_panel_walk_paired.sh"
+        syn = subprocess.run(["bash", "-n", str(script)], capture_output=True, text=True, check=False)
+        self.assertEqual(syn.returncode, 0, syn.stderr)
+        hlp = subprocess.run([str(script), "--help"], capture_output=True, text=True, check=False)
+        self.assertEqual(hlp.returncode, 0, hlp.stderr)
+        self.assertIn("TESSL_GEMM_TUNE=1", hlp.stdout)
+
+        odd = subprocess.run([str(script), "--rounds", "5"], capture_output=True, text=True, check=False)
+        self.assertEqual(odd.returncode, 2)
+        hi = subprocess.run([str(script), "--max-spread", "1.30"], capture_output=True, text=True, check=False)
+        self.assertEqual(hi.returncode, 2)
+
+    def _run_with_mock_tune(self, output_text: str, exit_code: int = 0) -> tuple[subprocess.CompletedProcess[str], Path]:
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        tmp = Path(td.name)
+        out_dir = tmp / "out"
+        mock_bin = tmp / "mock_tnnt_tune"
+        payload = tmp / "payload.txt"
+        payload.write_text(output_text, encoding="utf-8")
+        mock_bin.write_text(
+            f"#!/usr/bin/env bash\ncat '{payload}'\nexit {exit_code}\n",
+            encoding="utf-8",
+        )
+        mock_bin.chmod(stat.S_IRWXU)
+        env = dict(os.environ)
+        env["BENCH_TNNT_TUNE_BIN"] = str(mock_bin)
+        proc = subprocess.run(
+            [str(SCRIPTS_DIR / "bench_panel_walk_paired.sh"), "--out-dir", str(out_dir)],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return proc, out_dir
+
+    def test_passing_quiet_run_publishes_provenance_json(self) -> None:
+        proc, out_dir = self._run_with_mock_tune(self.SAMPLE_GOOD_OUTPUT, exit_code=0)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        art = out_dir / "panel_walk_paired.json"
+        self.assertTrue(art.is_file())
+        self.assertEqual(cbp.validate_evidence_json(art, set(), "panel_walk_paired.json"), [])
+
+    def test_refuses_noisy_spread_without_publishing(self) -> None:
+        noisy = self.SAMPLE_GOOD_OUTPUT.replace(
+            "(self-spread 4.2%, err 0.00e0)",
+            "(self-spread 14.8%, err 0.00e0)\n  EXCEEDS 10%: ratios below are not comparable",
+        )
+        proc, out_dir = self._run_with_mock_tune(noisy, exit_code=3)
+        self.assertEqual(proc.returncode, 3, proc.stdout + proc.stderr)
+        self.assertFalse((out_dir / "panel_walk_paired.json").exists())
+
+    def test_refuses_non_bit_exact_parity_without_publishing(self) -> None:
+        bad_parity = self.SAMPLE_GOOD_OUTPUT.replace("0.00e0", "1.25e-5", 1)
+        proc, out_dir = self._run_with_mock_tune(bad_parity, exit_code=0)
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("parity", proc.stderr.lower())
+        self.assertFalse((out_dir / "panel_walk_paired.json").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

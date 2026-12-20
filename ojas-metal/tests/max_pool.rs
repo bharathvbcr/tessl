@@ -19,9 +19,8 @@
 mod common;
 
 use common::*;
-use ojas_core::{
-    max_pool2d_backward_dims, max_pool2d_forward_dims, BackendCore, BackendModule, DType, OjasError, Tensor,
-};
+use ojas_core::spatial::{max_pool2d_backward_dims, max_pool2d_forward_dims};
+use ojas_core::{BackendCore, BackendModule, DType, OjasError, Tensor};
 use ojas_metal::MetalBackend;
 
 const FWD: &str = "ojas_max_pool2d_fwd";
@@ -157,10 +156,7 @@ fn offset_device_views_give_the_cpu_answer() {
 /// bits, ties and signed zeros included.
 #[test]
 fn both_backends_match_the_torch_golden_bit_for_bit() {
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../ojas-oracle/fixtures/max_pool/golden.txt"
-    );
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/oracle/max_pool/golden.txt");
     let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{path}: {e}"));
     let mut lines = text.lines();
     assert_eq!(lines.next(), Some("ojas-maxpool-golden-v1"));

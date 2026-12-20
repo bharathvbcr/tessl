@@ -78,12 +78,19 @@ const ROPE_MAX_TIMESCALE: f64 = 10000.0;
 /// value of a recognised switch is refused by name.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Timesfm3Config {
+    /// Host-side patching, quantile, and normalization configuration.
     pub host: HostConfig,
+    /// Transformer hidden dimension (`model_dims`).
     pub model_dims: u32,
+    /// Feed-forward MLP hidden width.
     pub ff_hidden: u32,
+    /// Number of attention heads per transformer layer.
     pub heads: u32,
+    /// Number of stacked transformer layers.
     pub layers: u32,
+    /// Hidden width of the input/output residual blocks.
     pub resblock_hidden: u32,
+    /// Enable cross-variate attention layers alongside temporal attention.
     pub use_variate_attention: bool,
     /// `use_memory_efficient_attention`: SDPA at scale √d (true) or 1.
     pub mea_scale: bool,
@@ -92,6 +99,7 @@ pub struct Timesfm3Config {
 }
 
 impl Timesfm3Config {
+    /// Parse a TimesFM 3 configuration from a `config.json` string.
     pub fn from_config_json(text: &str) -> Result<Self, String> {
         let c = config_json::parse_object(text)?;
         let uint = |o: &ojas_io::json::JsonValue, k: &str| config_json::uint(o, k);
@@ -193,6 +201,7 @@ impl Timesfm3Config {
         Ok(cfg)
     }
 
+    /// Read and parse a TimesFM 3 configuration from a `config.json` file on disk.
     pub fn from_config_file(path: &std::path::Path) -> Result<Self, String> {
         let text = config_json::read_file(path)?;
         Self::from_config_json(&text).map_err(|e| format!("{}: {e}", path.display()))
@@ -247,10 +256,15 @@ pub struct ForwardOutput {
 /// covariates, as upstream's `decode()` returns them).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Forecast {
+    /// Number of series batches.
     pub batch: usize,
+    /// Number of variates per batch element.
     pub variates: usize,
+    /// Forecast horizon length in time steps.
     pub horizon: usize,
+    /// Number of predicted quantiles per horizon step.
     pub quantiles: usize,
+    /// Flattened forecast values in `[batch, variates, horizon, quantiles]` row-major order.
     pub values: Vec<f32>,
 }
 
@@ -382,6 +396,7 @@ impl Timesfm3Model {
         })
     }
 
+    /// Parsed TimesFM 3 architecture configuration.
     pub fn config(&self) -> &Timesfm3Config {
         &self.cfg
     }

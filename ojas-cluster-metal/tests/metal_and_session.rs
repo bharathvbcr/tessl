@@ -20,12 +20,21 @@ fn serial() -> MutexGuard<'static, ()> {
     SERIAL.lock().unwrap_or_else(|p| p.into_inner())
 }
 
-/// Open a `ClusterDevice::Metal` engine, asserting `OjasError::Unsupported` when compiled
-/// without Metal support, skipping cleanly only when `OJAS_ALLOW_NO_GPU=1`, and failing otherwise.
+/// Open a `ClusterDevice::Metal` engine through the provider `ojas_cluster_metal::register`
+/// installs, asserting `OjasError::Unsupported` (from `register` and from the engine) when
+/// compiled without Metal support, skipping cleanly only when `OJAS_ALLOW_NO_GPU=1`, and failing
+/// otherwise.
 fn open_metal_engine(precision: MetalPrecision, budget: &Budget) -> Option<EmeansEngine> {
+    let registered = ojas_cluster_metal::register();
+    #[cfg(all(target_os = "macos", feature = "metal"))]
+    registered.expect("register the Metal cluster provider");
     let res = EmeansEngine::new(ClusterDevice::Metal { precision }, budget);
     #[cfg(not(all(target_os = "macos", feature = "metal")))]
     {
+        assert!(
+            matches!(registered, Err(OjasError::Unsupported { op: "emeans", .. })),
+            "register() without macOS+metal: {registered:?}"
+        );
         match res {
             Err(OjasError::Unsupported { op: "emeans", .. }) => None,
             other => panic!("expected Unsupported without macOS+metal, got {other:?}"),
@@ -1425,6 +1434,49 @@ fn test_upstream_numpy_emeans_golden_parity() {
             "{dev:?} revived MSE {mse_rev:.9} drifted across substrates from {GOLDEN_REV_POST_FIT_MSE:.9} (rel={rel_rev:.3e})"
         );
     }
+}
+
+/// `register()` is idempotent (the same provider `Arc` again is `Ok`), refuses while a
+/// different provider holds `ClusterProviderKind::Metal`, and leaves that one in place.
+#[cfg(all(target_os = "macos", feature = "metal"))]
+#[test]
+fn test_register_is_idempotent_and_refuses_a_different_provider() {
+    use ojas_cluster::provider::{
+        cluster_engine_provider, register_cluster_engine_provider, unregister_cluster_engine_provider,
+        ClusterEngineBackend, ClusterEngineProvider, ClusterProviderKind,
+    };
+
+    struct Other;
+    impl ClusterEngineProvider for Other {
+        fn open(&self, _device: &ClusterDevice, _budget: &Budget) -> Result<Box<dyn ClusterEngineBackend>, OjasError> {
+            Err(OjasError::Unsupported {
+                op: "emeans",
+                detail: "test provider".to_string(),
+            })
+        }
+    }
+
+    let _guard = serial();
+    ojas_cluster_metal::register().expect("first register");
+    ojas_cluster_metal::register().expect("second register of the same provider");
+    let ours = cluster_engine_provider(ClusterProviderKind::Metal).expect("registered");
+
+    let removed = unregister_cluster_engine_provider(ClusterProviderKind::Metal).expect("ours was registered");
+    assert!(Arc::ptr_eq(&removed, &ours));
+    let other: Arc<dyn ClusterEngineProvider> = Arc::new(Other);
+    register_cluster_engine_provider(ClusterProviderKind::Metal, Arc::clone(&other)).expect("register other");
+    let refused = ojas_cluster_metal::register();
+    // Put ours back before asserting, so a failure here cannot strand the other tests.
+    let still = cluster_engine_provider(ClusterProviderKind::Metal).expect("other still registered");
+    unregister_cluster_engine_provider(ClusterProviderKind::Metal);
+    ojas_cluster_metal::register().expect("register after the other is gone");
+    assert!(
+        matches!(refused, Err(OjasError::OutOfRange { op: "emeans", .. })),
+        "register over a different provider: {refused:?}"
+    );
+    assert!(Arc::ptr_eq(&still, &other), "the refused register replaced the other provider");
+    let back = cluster_engine_provider(ClusterProviderKind::Metal).expect("ours again");
+    assert!(Arc::ptr_eq(&back, &ours), "register after unregister must reinstall the same Arc");
 }
 
 #[test]

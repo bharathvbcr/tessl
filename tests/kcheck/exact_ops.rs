@@ -313,6 +313,81 @@ pub fn run(rt: &Arc<GpuRuntime>, ledger: &mut Ledger) {
             &want_lse,
             1e-5,
         );
+
+        // --- Causal SDPA bwd on the same inputs: delta, dq, dk, dv ---
+        // The f64 reference is the textbook attention backward from q, k, v
+        // and gy alone: P = softmax(scale * q k^T) over j <= t, dP = gy v^T,
+        // delta_t = sum_d gy_td out_td, dS = P (dP - delta), gq = scale dS k,
+        // gk = scale dS^T q and gv = P^T gy, both summed over the two query
+        // heads that share kv head 0.
+        let gy: Vec<f32> = (0..q_len).map(|i| ((i as f32) * 0.23 + 0.4).cos()).collect();
+        let bgy = buf(rt, &gy);
+        let bdelta = buf(rt, &vec![0.0f32; lse_len]);
+        let bgq = buf(rt, &vec![0.0f32; q_len]);
+        let bgk = buf(rt, &vec![0.0f32; kv_len]);
+        let bgv = buf(rt, &vec![0.0f32; kv_len]);
+        let bstatus = buf_u32(rt, &[0u32]);
+        ledger.credit(
+            rt,
+            "exact_causal_sdpa_bwd_f32",
+            &[
+                "exact_causal_sdpa_bwd_delta_f32",
+                "exact_causal_sdpa_bwd_dq_f32",
+                "exact_causal_sdpa_bwd_dk_f32",
+                "exact_causal_sdpa_bwd_dv_f32",
+            ],
+            || {
+                ok(
+                    "exact_causal_sdpa_bwd_f32",
+                    exact_ops::causal_sdpa_bwd_f32(
+                        rt, &bq, 0, &bk, 0, &bv, 0, &bout, 0, &blse, 0, &bgy, 0, &bdelta, &bgq, 0, &bgk, 0, &bgv, 0,
+                        params, &bstatus, 0,
+                    ),
+                );
+            },
+        );
+        assert_eq!(bstatus.contents_u32()[0], 0, "exact_causal_sdpa_bwd_f32 status");
+        let scale = f64::from(params.scale);
+        let mut want_delta = vec![0.0f64; lse_len];
+        let mut want_gq = vec![0.0f64; q_len];
+        let mut want_gk = vec![0.0f64; kv_len];
+        let mut want_gv = vec![0.0f64; kv_len];
+        for h in 0..params.total_heads as usize {
+            for t in 0..t_len {
+                let row = h * t_len + t;
+                let q_off = row * d_len;
+                let delta: f64 = (0..d_len)
+                    .map(|d| f64::from(gy[q_off + d]) * want_out[q_off + d])
+                    .sum();
+                want_delta[row] = delta;
+                for j in 0..=t {
+                    let k_off = j * d_len;
+                    let s: f64 = (0..d_len)
+                        .map(|d| f64::from(q[q_off + d]) * f64::from(k[k_off + d]))
+                        .sum::<f64>()
+                        * scale;
+                    let p = (s - want_lse[row]).exp();
+                    let dp: f64 = (0..d_len)
+                        .map(|d| f64::from(gy[q_off + d]) * f64::from(v[k_off + d]))
+                        .sum();
+                    let ds = p * (dp - delta);
+                    for d in 0..d_len {
+                        want_gq[q_off + d] += scale * ds * f64::from(k[k_off + d]);
+                        want_gk[k_off + d] += scale * ds * f64::from(q[q_off + d]);
+                        want_gv[k_off + d] += p * f64::from(gy[q_off + d]);
+                    }
+                }
+            }
+        }
+        close_peak(
+            "exact_causal_sdpa_bwd_delta_f32",
+            &bdelta.contents_f32()[..lse_len],
+            &want_delta,
+            1e-5,
+        );
+        close_peak("exact_causal_sdpa_bwd_dq_f32", &bgq.contents_f32()[..q_len], &want_gq, 1e-5);
+        close_peak("exact_causal_sdpa_bwd_dk_f32", &bgk.contents_f32()[..kv_len], &want_gk, 1e-5);
+        close_peak("exact_causal_sdpa_bwd_dv_f32", &bgv.contents_f32()[..kv_len], &want_gv, 1e-5);
     }
 
     // --- Cross-Entropy fwd_rows / fwd_mean / bwd ---

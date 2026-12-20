@@ -7,6 +7,7 @@ pub mod emeans;
 pub mod exact_ops;
 pub mod flash;
 pub mod gemm;
+pub mod kv_cache;
 pub mod quant;
 pub mod qwen;
 pub mod rest;

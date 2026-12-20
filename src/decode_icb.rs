@@ -44,8 +44,11 @@ pub fn decode_icb_enabled() -> bool {
 pub enum DecodeIcbBind {
     /// Stable `GpuBuffer` (weights, activations, `IcbScalarPool` slots).
     Buf {
+        /// Metal buffer argument index (`[[buffer(index)]]`).
         index: usize,
+        /// Backing GPU buffer kept alive by the ICB.
         buf: GpuBuffer,
+        /// Byte offset into `buf` for this binding.
         byte_offset: usize,
         /// `buf.gpuAddress() + byte_offset` cached at capture (A2 bind-tax cut).
         /// Advisory only: [`DecodeIcb::from_commands`] recomputes it from
@@ -54,7 +57,12 @@ pub enum DecodeIcbBind {
     },
     /// Const-arena scalar snapshotted at capture; materialized into a Hot buffer
     /// when building the ICB (frozen value — use `IcbScalarPool` for per-token).
-    Immediate { index: usize, bytes: Vec<u8> },
+    Immediate {
+        /// Metal buffer argument index (`[[buffer(index)]]`).
+        index: usize,
+        /// Frozen inline constant bytes copied into a backing buffer.
+        bytes: Vec<u8>,
+    },
 }
 
 #[inline]
@@ -65,10 +73,15 @@ fn buf_gpu_addr(buf: &GpuBuffer, byte_offset: usize) -> u64 {
 /// One frozen compute dispatch (pipeline + grid + bind recipe).
 #[derive(Clone)]
 pub struct DecodeIcbCommand {
+    /// Compute pipeline state executed by this indirect command.
     pub pipeline: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
+    /// Dispatch grid dimensions in threadgroups.
     pub threadgroups: MTLSize,
+    /// Threadgroup dimensions in threads.
     pub threads_per_tg: MTLSize,
+    /// Buffer and immediate-constant bindings for this dispatch.
     pub binds: Vec<DecodeIcbBind>,
+    /// Optional threadgroup memory allocation `(index, byte_length)`.
     pub tg_mem: Option<(usize, usize)>,
     /// Insert a Dispatch→Dispatch Device barrier after this cmd on replay.
     ///
@@ -321,6 +334,7 @@ impl Drop for DecodeIcb {
 }
 
 impl DecodeIcb {
+    /// Encodes a captured list of compute commands into an indirect command buffer.
     pub fn from_commands(rt: &GpuRuntime, commands: Vec<DecodeIcbCommand>) -> Result<Self, String> {
         if commands.is_empty() {
             return Err("DecodeIcb: empty command list".into());
@@ -633,6 +647,7 @@ impl DecodeIcb {
         Ok(())
     }
 
+    /// Returns the number of compute commands captured in this ICB.
     pub fn command_count(&self) -> usize {
         self.commands.len()
     }
@@ -642,6 +657,7 @@ impl DecodeIcb {
         self.commands.iter().filter(|c| c.barrier_after).count()
     }
 
+    /// Returns true if the underlying Metal ICB has been encoded.
     pub fn encoded(&self) -> bool {
         self.encoded
     }
@@ -652,6 +668,7 @@ impl DecodeIcb {
         self.last_execute_was_nop
     }
 
+    /// Returns the number of times this ICB has been executed.
     pub fn execute_count(&self) -> u64 {
         self.execute_count
     }
@@ -661,6 +678,7 @@ impl DecodeIcb {
         self.layer_graph
     }
 
+    /// Formats a single-line diagnostic summary of this ICB's state and counters.
     pub fn status_line(&self) -> String {
         format!(
             "decode_icb cmds={} layer_graph={} encoded={} optimized={} executes={} \
@@ -695,6 +713,7 @@ impl DecodeIcb {
         self.sticky_skippable_binds
     }
 
+    /// Returns the total number of buffer bindings across all captured commands.
     pub fn total_buf_binds(&self) -> u64 {
         self.total_buf_binds
     }
@@ -944,6 +963,7 @@ thread_local! {
 /// Host-side recording of dispatches for later [`DecodeIcb::from_commands`].
 #[derive(Default)]
 pub struct DecodeIcbCapture {
+    /// Ordered compute commands recorded during the capture session.
     pub commands: Vec<DecodeIcbCommand>,
     current_pipeline: Option<Retained<ProtocolObject<dyn MTLComputePipelineState>>>,
     current_binds: Vec<DecodeIcbBind>,
@@ -959,6 +979,7 @@ pub struct DecodeIcbCapture {
 }
 
 impl DecodeIcbCapture {
+    /// Records a compute pipeline state change and clears staged bindings.
     pub fn note_pipeline(&mut self, p: Retained<ProtocolObject<dyn MTLComputePipelineState>>) {
         self.current_pipeline = Some(p);
         self.current_binds.clear();
@@ -971,6 +992,7 @@ impl DecodeIcbCapture {
         self.unrecordable_binds += 1;
     }
 
+    /// Records a GPU buffer binding at `index` with `byte_offset`.
     pub fn note_bind(&mut self, index: usize, buf: &GpuBuffer, byte_offset: usize) {
         let bind = DecodeIcbBind::Buf {
             index,
@@ -987,6 +1009,7 @@ impl DecodeIcbCapture {
         }
     }
 
+    /// Records an immediate constant byte slice binding at `index`.
     pub fn note_immediate(&mut self, index: usize, bytes: &[u8]) {
         let bind = DecodeIcbBind::Immediate {
             index,
@@ -1001,10 +1024,12 @@ impl DecodeIcbCapture {
         }
     }
 
+    /// Records a threadgroup memory allocation of `length` bytes at `index`.
     pub fn note_tg_mem(&mut self, index: usize, length: usize) {
         self.current_tg_mem = Some((index, length));
     }
 
+    /// Finalizes the currently staged pipeline and bindings as a captured dispatch.
     pub fn note_dispatch(&mut self, threadgroups: MTLSize, threads_per_tg: MTLSize) {
         let Some(pipeline) = self.current_pipeline.clone() else {
             return;
@@ -1081,6 +1106,7 @@ pub fn take_decode_icb_capture() -> Option<DecodeIcbCapture> {
     taken
 }
 
+/// Returns true if thread-local decode ICB command capture is currently active.
 #[inline]
 pub fn decode_icb_capture_active() -> bool {
     CAPTURE_ACTIVE.with(|a| a.get())
@@ -1177,10 +1203,12 @@ pub(crate) fn capture_note_barrier() {
 /// Force ICB-capable pipelines in the cache.
 static ICB_PIPELINES: TriFlag = TriFlag::new();
 
+/// Overrides whether newly compiled compute pipelines enable indirect command buffer support.
 pub fn set_icb_pipelines(on: bool) {
     ICB_PIPELINES.set(on);
 }
 
+/// Returns true if indirect command buffer pipeline support is enabled.
 pub fn icb_pipelines_enabled() -> bool {
     ICB_PIPELINES.get(&["TESSL_ICB_PIPELINES", "METAL_RUNTIME_ICB_PIPELINES"], || false)
 }
@@ -1208,6 +1236,7 @@ pub fn clear_binder_encode_nop() {
     set_binder_encode_nop(false);
 }
 
+/// Returns true when the current thread is suppressing live Metal binder encoding.
 pub fn binder_encode_nop() -> bool {
     BINDER_ENCODE_NOP.with(std::cell::Cell::get)
 }
@@ -1219,6 +1248,7 @@ pub struct BinderEncodeNopGuard {
 }
 
 impl BinderEncodeNopGuard {
+    /// Enters a scoped region that suppresses live Metal binder encoding on the current thread.
     pub fn enter() -> Self {
         // Remember what was in effect. Restoring a constant `false` on drop
         // meant an inner guard ended an outer guard's scope: with two nested

@@ -13,8 +13,6 @@ mod common;
 #[allow(dead_code)]
 mod mlx_affine_common;
 
-use std::path::Path;
-
 use common::{metal, GIB};
 use ojas_core::shapes::dequant_affine_bf16_dims;
 use ojas_core::{
@@ -25,10 +23,14 @@ use ojas_cpu::CpuBackend;
 use ojas_metal::{MetalBackend, WaitCounts};
 
 const OP: &str = "dequant_affine_bf16";
-const RING: usize = 64;
+/// The dequant fault ring's word count, `DEQUANT_FAULT_WORDS` in
+/// `src/device.rs` (512 since ojas `f0c5fe63`); `the_ring_matches_the_device`
+/// holds the two together.
+const RING: usize = 512;
+const DEVICE_RS: &str = include_str!("../src/device.rs");
 
 fn golden_dir() -> std::path::PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../ojas-core/tests/fixtures/mlx_affine")
+    mlx_affine_common::fixture_dir()
 }
 
 fn host() -> Budget {
@@ -320,19 +322,40 @@ fn a_faulted_word_is_zeroed_before_reuse() {
     let m = metal();
     let (bad, ok) = (overflowing(AffineSpec::q8()).up(&m), good(AffineSpec::q8()).up(&m));
     let mut outs = Vec::new();
-    // 130 dequants, the bad one early, no scan between: two forced settles free every word.
-    for i in 0..130 {
+    // 2 * RING + 2 dequants, the bad one early, no scan between: two forced settles free every
+    // word.
+    let n = 2 * RING + 2;
+    m.sync().unwrap();
+    let before = m.wait_counts();
+    for i in 0..n {
         let p = if i == 3 { &bad } else { &ok };
         outs.push(p.run(&m).unwrap());
     }
-    assert_fault(&m, "one bad dequant among 130", OP);
-    // The words the bad one raised were zeroed on the way back: 130 clean ones report nothing,
+    assert_eq!(ring_waits(&m, &before), 2, "{n} dequants force two settles");
+    assert_fault(&m, &format!("one bad dequant among {n}"), OP);
+    // The words the bad one raised were zeroed on the way back: n clean ones report nothing,
     // across the same forced settles.
     outs.clear();
-    for _ in 0..130 {
+    for _ in 0..n {
         outs.push(ok.run(&m).unwrap());
     }
     m.sync().expect("a stale fault word reported a clean dequant");
+}
+
+/// The test's `RING` is the device's ring, read from the source as
+/// `norm_kernel_contract.rs` reads its kernels: the constant is not exported.
+#[test]
+fn the_ring_matches_the_device() {
+    let decl = "const DEQUANT_FAULT_WORDS: usize = ";
+    let at = DEVICE_RS.find(decl).expect("device.rs declares DEQUANT_FAULT_WORDS");
+    let rest = &DEVICE_RS[at + decl.len()..];
+    let value: usize = rest[..rest.find(';').expect("the declaration ends")]
+        .trim()
+        .replace('_', "")
+        .parse()
+        .expect("DEQUANT_FAULT_WORDS is a literal");
+    assert_eq!(DEVICE_RS.matches(decl).count(), 1, "one declaration");
+    assert_eq!(RING, value, "the test's RING is not the device's DEQUANT_FAULT_WORDS");
 }
 
 fn ring_waits(m: &MetalBackend, before: &WaitCounts) -> u64 {
@@ -340,7 +363,7 @@ fn ring_waits(m: &MetalBackend, before: &WaitCounts) -> u64 {
 }
 
 #[test]
-fn sixty_five_pending_dequants_force_a_settle_and_all_complete() {
+fn the_513th_pending_dequant_forces_a_settle_and_all_complete() {
     let m = metal();
     let c = cpu();
     let p = good(AffineSpec::q8());
@@ -354,7 +377,7 @@ fn sixty_five_pending_dequants_force_a_settle_and_all_complete() {
     }
     assert_eq!(ring_waits(&m, &before), 0, "{RING} dequants fit the ring");
     outs.push(dev.run(&m).unwrap());
-    assert_eq!(ring_waits(&m, &before), 1, "the 65th forces one settle");
+    assert_eq!(ring_waits(&m, &before), 1, "the {}th forces one settle", RING + 1);
     m.sync().unwrap();
     for (i, o) in outs.iter().enumerate() {
         expect_same(&format!("dequant {i}"), &bits_of(o), &want);
@@ -371,8 +394,8 @@ fn the_dequant_that_forces_the_settle_can_itself_fault() {
     let before = m.wait_counts();
     let mut outs: Vec<Tensor> = (0..RING).map(|_| ok.run(&m).unwrap()).collect();
     outs.push(bad.run(&m).unwrap());
-    assert_eq!(ring_waits(&m, &before), 1, "the 65th forced the settle");
-    assert_fault(&m, "the 65th of 65", OP);
+    assert_eq!(ring_waits(&m, &before), 1, "the {}th forced the settle", RING + 1);
+    assert_fault(&m, &format!("the {0}th of {0}", RING + 1), OP);
 }
 
 // --- refusals ----------------------------------------------------------------------------------

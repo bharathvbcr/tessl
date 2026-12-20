@@ -7,23 +7,20 @@
 //! name that was called, a budget that holds only the outputs refuses the
 //! saving form and runs the inference form on the scalar kernel).
 //!
-//! The kernel is observed through `MetalBackend::dispatches`: the tiled path
-//! is two dispatches (partials and combine) where the scalar kernel is one,
-//! so a call must cost exactly one dispatch more than the same call made
-//! `causal` (which only the scalar kernel runs). `attention_forward_saving`
-//! never routes to tessl's `encoder_attn`, so it is the tiled kernel's entry
-//! at shapes the pad route would otherwise take.
-//!
-//! Head dim 32 with no bias and no key lengths takes the TensorOps flash
-//! kernel instead of these (`flash_cross_route`) once a call launches
-//! `FLASH_MIN_GROUPS` threadgroups, 32 query rows of a plane each. The shapes
-//! here are small: the flash-eligible ones (head dim 32, no bias or lengths) reach
-//! 10 groups, and only head-dim-16 and bias cases go higher (up to 1024), which
-//! never route to flash. They are split-K at the floor in
-//! force when this was written; `flash_dispatched` derives the route from
-//! `MetalBackend::flash_min_groups`, so a lower floor moves a case to the
-//! flash kernel and the planned kernel and the dispatch count are asserted for
-//! whichever kernel the floor gives it. The flash route is `attention_flash.rs`.
+//! Since ojas `05a0bf6f` (tessl `acef3d2`) the split-K kernel is the unified
+//! TensorOps forward (`ojas_attn_fwd_d{width}` over key ranges, then
+//! `ojas_attn_splitk_combine`), and every TensorOps call takes that family:
+//! split-K below `FLASH_MIN_GROUPS` threadgroups when the key set spans more
+//! than one tile and more than one split, the single pass ("flash")
+//! otherwise, at any head dim to the limit, causal or not, with bias or key
+//! lengths. The route is the shared model in `common` (`attn_route`), written
+//! from the dispatcher's constants. Each call is observed through
+//! `MetalBackend::kernel_dispatches`: the planned kernel, the unified
+//! forward, the combine, the scalar kernel and the bf16 entry each run as
+//! often as the model's route says, and the causal form of the same call
+//! (its own route) as often as its route says. `attention_forward_saving`
+//! never routes to tessl's `encoder_attn`. The flash route is
+//! `attention_flash.rs`.
 
 #![cfg(target_os = "macos")]
 
@@ -134,54 +131,41 @@ impl Operands {
     }
 }
 
-/// Whether the dispatcher runs the flash kernel for `c`: head dim 16 or 32,
-/// no key lengths, on a TensorOps device, with at least `flash_min_groups`
-/// threadgroups of 32 query rows (or at least 56 threadgroups for bias).
-fn flash_dispatched(m: &MetalBackend, c: &Case) -> bool {
-    let groups = (c.tq.div_ceil(32) * c.b * c.h) as u64;
-    m.has_tensorops()
-        && matches!(c.d, 16 | 32)
-        && c.lens.is_none()
-        && (if c.bias.is_some() {
-            groups >= 56
-        } else {
-            groups >= MetalBackend::flash_min_groups()
-        })
+/// The shared route model's view of `c`, as `attention_forward_saving`
+/// (`causal` or not) receives it.
+fn call_of(c: &Case, causal: bool) -> AttnCall {
+    AttnCall {
+        bh: c.b * c.h,
+        tq: c.tq,
+        tk: c.tk,
+        d: c.d,
+        causal,
+        window: false,
+        lens: c.lens.is_some(),
+        bias: c.bias.is_some(),
+        saving: true,
+    }
 }
 
-/// Dispatches one `attention_forward_saving` call encodes, and how many of
-/// them were the flash kernel and the scalar kernel: `(dispatches, flash,
-/// scalar)`. The flash and scalar kernels are both one dispatch, so the count
-/// alone cannot tell a scalar misroute from the flash route at a lowered
-/// floor; the kernel names can.
-fn observed_of(m: &MetalBackend, o: &Operands, causal: bool) -> (u64, u64, u64) {
+/// The attention forward kernels one `attention_forward_saving` call
+/// dispatched, and its total dispatches.
+fn observed_of(m: &MetalBackend, o: &Operands, d: usize, causal: bool) -> (AttnKernels, u64) {
     ok("sync", m.sync());
-    let before = m.dispatches();
-    let flash_count =
-        |m: &MetalBackend| m.kernel_dispatches("ojas_attn_fwd_d32") + m.kernel_dispatches("ojas_attn_fwd_d16");
-    let kernels = (flash_count(m), m.kernel_dispatches("ojas_attn_gen_fwd"));
+    let before = (AttnKernels::read(m, d), m.dispatches());
     let out = ok("saving", m.attention_forward_saving(&o.q, &o.k, &o.v, o.opts(causal)));
     ok("sync", m.sync());
     drop(out);
-    (
-        m.dispatches() - before,
-        flash_count(m) - kernels.0,
-        m.kernel_dispatches("ojas_attn_gen_fwd") - kernels.1,
-    )
+    (AttnKernels::read(m, d).since(before.0), m.dispatches() - before.1)
 }
 
-/// Dispatches one `attention_forward_saving` call encodes.
-fn dispatches_of(m: &MetalBackend, o: &Operands, causal: bool) -> u64 {
-    observed_of(m, o, causal).0
-}
-
-/// The tiled kernel agrees with the CPU on the output and the log-sum-exp,
-/// ran (one dispatch more than the scalar kernel's and planned as split-K, or
-/// as many and planned as flash where `flash_dispatched` says the floor gives
-/// the case to the flash kernel), and repeats bit for bit.
+/// The kernel agrees with the CPU on the output and the log-sum-exp, was
+/// planned and ran as the route model says (and so did the causal form of
+/// the same call), and repeats bit for bit.
 fn check(m: &MetalBackend, c: &Case, seed: u64) {
     let cpu = cpu();
     let host = Operands::host(c, seed);
+    let route = attn_route(m, &call_of(c, false));
+    let causal_route = attn_route(m, &call_of(c, true));
     {
         let probe = host.up(m);
         assert_eq!(
@@ -189,7 +173,7 @@ fn check(m: &MetalBackend, c: &Case, seed: u64) {
                 "planned",
                 m.attention_saving_kernel(&probe.q, &probe.k, &probe.v, probe.opts(false))
             ),
-            if flash_dispatched(m, c) { "flash" } else { "splitk" },
+            route.planned(),
             "{c:?}: planned kernel"
         );
     }
@@ -214,22 +198,22 @@ fn check(m: &MetalBackend, c: &Case, seed: u64) {
     assert_eq!(down(&again), down(&got), "{tag}: not repeatable");
     assert_eq!(down(&again_lse), down(&got_lse), "{tag}: lse not repeatable");
     // Fresh uploads for each call, so no operand scan is skipped in one.
-    let (tiled, tiled_flash, tiled_scalar) = observed_of(m, &host.up(m), false);
-    let (scalar, causal_flash, causal_scalar) = observed_of(m, &host.up(m), true);
+    let (kernels, total) = observed_of(m, &host.up(m), c.d, false);
+    let (causal_kernels, causal_total) = observed_of(m, &host.up(m), c.d, true);
     assert_eq!(
-        (tiled_flash, tiled_scalar),
-        (u64::from(flash_dispatched(m, c)), 0),
-        "{tag}: kernels of the non-causal call (flash, scalar)"
+        kernels,
+        AttnKernels::of(route),
+        "{tag}: kernels of the non-causal call ({route:?})"
     );
     assert_eq!(
-        (causal_flash, causal_scalar),
-        (0, 1),
-        "{tag}: kernels of the causal call (flash, scalar)"
+        causal_kernels,
+        AttnKernels::of(causal_route),
+        "{tag}: kernels of the causal call ({causal_route:?})"
     );
     assert_eq!(
-        tiled,
-        if flash_dispatched(m, c) { scalar } else { scalar + 1 },
-        "{tag}: the tiled kernel is two dispatches, the scalar and the flash kernel one"
+        total + AttnKernels::dispatches(causal_route),
+        causal_total + AttnKernels::dispatches(route),
+        "{tag}: split-K is two dispatches, the single pass and the scalar kernel one"
     );
 }
 
@@ -591,33 +575,51 @@ fn a_budget_without_room_for_the_partials_refuses_the_saving_form() {
     assert_eq!(ok("live", tight.budget().live_bytes()), baseline);
 }
 
-/// Causal and head dims other than 16 and 32 stay on the scalar kernel: the
-/// same call costs the scalar kernel's one dispatch.
+/// Causal calls run on the tiled family too (ojas `05a0bf6f`), at the bucket
+/// head dims 16, 32 and 64 and at 24, which pads onto the 32 entry: each
+/// matches the CPU, dispatches `ojas_attn_fwd_d{width}` (and the combine where
+/// the route model splits it) and never the scalar kernel. A non-causal head
+/// dim 64 call with `Tq != Tk` takes the same family.
 #[test]
-fn causal_and_other_head_dims_stay_on_the_scalar_kernel() {
+fn causal_and_other_head_dims_run_on_the_tiled_family() {
     let m = metal();
-    let base_case = Case::new(1, 2, 2, 40, 40, 32);
-    let base = Operands::host(&base_case, 60).up(&m);
-    let (causal, causal_flash, causal_scalar) = observed_of(&m, &base, true);
-    assert_eq!((causal_flash, causal_scalar), (0, 1), "causal is scalar");
-    let other = Operands::host(&Case::new(1, 2, 2, 40, 90, 64), 61).up(&m);
-    let d64 = dispatches_of(&m, &other, false);
-    let (tiled, tiled_flash, tiled_scalar) = observed_of(&m, &base, false);
-    assert_eq!(
-        (tiled_flash, tiled_scalar),
-        (u64::from(flash_dispatched(&m, &base_case)), 0),
-        "head dim 32 non-causal: flash or split-K, never the scalar kernel"
-    );
-    assert_eq!(
-        tiled,
-        if flash_dispatched(&m, &base_case) {
-            causal
-        } else {
-            causal + 1
-        },
-        "head dim 32 non-causal is tiled (one dispatch where the floor gives it to flash)"
-    );
-    assert_eq!(d64, causal, "head dim 64 with Tq != Tk is the scalar kernel");
+    let cpu = cpu();
+    for (i, (tq, tk, d)) in [
+        (40usize, 40usize, 16usize),
+        (40, 40, 32),
+        (40, 40, 64),
+        (40, 40, 24),
+        (40, 300, 32),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let c = Case::new(1, 2, 2, tq, tk, d);
+        let route = attn_route(&m, &call_of(&c, true));
+        if m.has_tensorops() {
+            assert_ne!(route, AttnRoute::Scalar, "{c:?}: causal is on the tiled family");
+        }
+        let host = Operands::host(&c, 60 + i as u64);
+        let (want, want_lse) = ok(
+            "cpu",
+            cpu.attention_forward_saving(&host.q, &host.k, &host.v, host.opts(true)),
+        );
+        let dev = host.up(&m);
+        let (got, got_lse) = ok(
+            "metal",
+            m.attention_forward_saving(&dev.q, &dev.k, &dev.v, dev.opts(true)),
+        );
+        ok("sync", m.sync());
+        let tag = format!("causal {c:?}");
+        same_tensor(&format!("{tag} output"), &got, &want, tol(c.tk), 1e-4);
+        same_tensor(&format!("{tag} lse"), &got_lse, &want_lse, tol(c.tk), 1e-4);
+        let (kernels, _) = observed_of(&m, &host.up(&m), d, true);
+        assert_eq!(kernels, AttnKernels::of(route), "{tag}: kernels ({route:?})");
+    }
+    let other = Case::new(1, 2, 2, 40, 90, 64);
+    let route = attn_route(&m, &call_of(&other, false));
+    let (kernels, _) = observed_of(&m, &Operands::host(&other, 61).up(&m), 64, false);
+    assert_eq!(kernels, AttnKernels::of(route), "head dim 64 with Tq != Tk: {route:?}");
 }
 
 /// The detector's bias case and the memory encoder's cross-attention, the

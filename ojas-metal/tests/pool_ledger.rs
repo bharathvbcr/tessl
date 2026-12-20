@@ -1,5 +1,5 @@
 //! tessl's buffer pool charging an `ojas_core::Budget` through
-//! `OjasBudgetLedger`: what is charged is the bucket tessl allocates, and a
+//! `tessl::OjasBudgetLedger`: what is charged is the bucket tessl allocates, and a
 //! charge is refused exactly when the buckets would pass the cap.
 //!
 //! Needs a Metal device. Nothing here goes through `MetalBackend`: the ledger

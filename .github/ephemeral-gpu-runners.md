@@ -10,14 +10,15 @@ The `gpu` suite in `.github/workflows/ci.yml` executes on single-use ephemeral b
   - Pushes to `main`
   - Nightly schedule (`0 6 * * *` UTC)
   - Manual `workflow_dispatch`
-  - Pull requests carrying the maintainer-applied `run-gpu` label
-  - Untrusted fork pull requests never reach cloud GPU runners without explicit maintainer review and `run-gpu` label approval (paired with GitHub Actions repository setting *Require approval for all external contributors*).
+  - Same-repository pull requests (`github.event.pull_request.head.repo.full_name == github.repository`) carrying the maintainer-applied `run-gpu` label
+  - Untrusted fork pull requests cannot reach cloud GPU provisioning or runners even if `run-gpu` is present or the workflow file is edited: `provision-metal-gpu` is bound to the protected `gpu-runners` GitHub Environment (configured with required reviewers and branch protection), and `teardown-metal-gpu` runs without manual environment approval when `instance_id != ''` on authorized runs so cleanup is never blocked. To run GPU tests on an external fork PR, push the reviewed commit to a same-repository branch or trigger `workflow_dispatch` after review.
 
 ## OIDC Authentication (Zero Static Cloud Secrets)
 
 No long-lived cloud credentials or API keys are stored in repository secrets.
 
 - `provision-metal-gpu` and `teardown-metal-gpu` run on `ubuntu-latest` with `permissions: { contents: read, id-token: write }` and mint short-lived GitHub OIDC tokens scoped to `vars.CLOUD_OIDC_AUDIENCE` (default `ojas-ci-gpu-runners`).
+- Restrict the cloud OIDC trust policy `sub` claim for provisioning to the protected environment (`repo:bharathvbcr/tessl:environment:gpu-runners`) so tokens minted outside `gpu-runners` cannot allocate cloud GPU hosts even if a fork modifies the workflow. Scope teardown DELETE authorization strictly to existing `instance_id`s for `bharathvbcr/tessl` (or bind teardown to a dedicated delete-only role) so `if: always()` cleanup completes without waiting for manual approval.
 - `gpu` executes with `permissions: { contents: read }` only (no `id-token: write`).
 
 ## Repository Variables

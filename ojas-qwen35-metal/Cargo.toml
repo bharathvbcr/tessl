@@ -5,20 +5,24 @@ edition = "2021"
 license = "MIT OR Apache-2.0"
 rust-version = "1.100"
 repository = "https://github.com/bharathvbcr/tessl"
+homepage = "https://ojas.vbcr.dev"
+readme = "README.md"
 description = "Apple Silicon Metal 4 Qwen3.5 config cross-check and GPU training tests over tessl and ojas-metal."
+keywords = ["metal", "qwen", "llm", "apple-silicon", "ojas"]
+categories = ["science", "hardware-support"]
 
 [dependencies]
-ojas-core = "0.1.0"
-ojas-io = "0.1.0"
-ojas-model = "0.1.0"
-ojas-qwen35 = "0.1.0"
+ojas-core = { workspace = true }
+ojas-io = { workspace = true }
+ojas-model = { workspace = true }
+ojas-qwen35 = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 tessl = { version = "0.4.0", path = ".." } # x-release-please-version
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
-ojas-autograd = "0.1.0"
-ojas-cpu = "0.1.0"
+ojas-autograd = { workspace = true }
+ojas-cpu = { workspace = true }
 ojas-metal = { version = "0.4.0", path = "../ojas-metal" }
-ojas-train = "0.1.0"
+ojas-train = { workspace = true }
 ojas-test-support = { path = "../ojas-test-support" }

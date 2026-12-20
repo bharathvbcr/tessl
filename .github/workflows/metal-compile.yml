@@ -25,6 +25,7 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - "OJAS_PIN"
+      - "scripts/check_generated_metal.sh"
       - ".github/workflows/metal-compile.yml"
   pull_request:
     paths:
@@ -39,11 +40,12 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - "OJAS_PIN"
+      - "scripts/check_generated_metal.sh"
       - ".github/workflows/metal-compile.yml"
   workflow_dispatch:
     inputs:
       ojas_ref:
-        description: ojas ref (defaults to OJAS_PIN when empty)
+        description: Optional ojas ref override (leave empty to use the pinned rev in Cargo.toml)
         default: ''
 
 permissions:
@@ -55,6 +57,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  OJAS_REF: ${{ inputs.ojas_ref }}
 
 jobs:
   compile:
@@ -68,28 +71,15 @@ jobs:
         with:
           path: code/research/tessl
           persist-credentials: false
-      - name: Resolve ojas ref
-        id: ojas_pin
-        env:
-          INPUT_OJAS_REF: ${{ inputs.ojas_ref }}
-        run: |
-          if [ -n "$INPUT_OJAS_REF" ]; then
-            printf 'ref=%s\n' "$INPUT_OJAS_REF" >> "$GITHUB_OUTPUT"
-          else
-            pin=$(tr -d '[:space:]' < OJAS_PIN)
-            if ! LC_ALL=C grep -Eq '^[0-9a-f]{40}$' <<< "$pin"; then
-              echo "::error::OJAS_PIN must contain a single 40-character lowercase hex commit SHA" >&2
-              exit 1
-            fi
-            printf 'ref=%s\n' "$pin" >> "$GITHUB_OUTPUT"
-          fi
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: ${{ inputs.ojas_ref != '' }}
         with:
           repository: bharathvbcr/ojas
-          ref: ${{ steps.ojas_pin.outputs.ref }}
+          ref: ${{ inputs.ojas_ref }}
           path: code/research/ojas
           persist-credentials: false
       - name: Configure sibling ojas patch overrides
+        if: ${{ inputs.ojas_ref != '' }}
         run: |
           mkdir -p ../.cargo
           sed 's|"\.\./ojas/|"ojas/|g' .cargo/config.local.toml.example > ../.cargo/config.toml
@@ -99,6 +89,11 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: code/research/tessl
+
+      - name: generated_math.metal matches the pinned ojas-kernelgen
+        # ojas generates these kernels but no longer builds Metal (ojas #362);
+        # this is the only freshness check they have.
+        run: ./scripts/check_generated_metal.sh --check
 
       - name: Report the toolchain
         run: |

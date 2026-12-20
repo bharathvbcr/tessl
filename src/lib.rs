@@ -112,7 +112,7 @@
 //!
 //! # Kernels
 //!
-//! 50 Metal sources compile to 435 kernel entry points: RMSNorm, gated MLP
+//! 53 Metal sources compile to 471 kernel entry points: RMSNorm, gated MLP
 //! activations, flash attention (sliding-window and global), fused
 //! RMSNorm+QKV+RoPE, MLX-format Q4 GEMV/GEMM, Q8 GEMV and a per-group matmul2d
 //! GEMM, an exact int8×int8 GEMM, W4A8, decode-only GQA, a fixed-order f32
@@ -239,6 +239,8 @@
 //!
 //! If you add an `unsafe` block that is not a bare message send, it belongs in
 //! the second class: write the comment.
+
+#![deny(missing_docs)]
 
 pub mod ab_flags;
 pub mod attn_prefill_bf16;

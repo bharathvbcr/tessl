@@ -1,9 +1,16 @@
 //! The AdamW element math comes from tessl's `qwen35_adamw_math.h`. That
 //! replaced `ojas_adamw_elem` (a 7-float `OjasAdamW` scalar struct) in
-//! `ojas_backend.metal`; this file proves the swap changed no bit.
+//! `ojas_backend.metal`, and since tessl `54d24e8` forms the step in the
+//! CPU's order, `((-step_size) * m) / denom` (the retired kernel had
+//! `(-step_size) * (m / denom)`, 1 ulp apart on some inputs). This file holds
+//! the production kernel to a device-compiled reference in that CPU order,
+//! and to `CpuBackend` AdamW directly on normal values: Metal Fast against
+//! CPU Fast (the same f32 order), and Metal Exact against CPU Exact.
 //!
-//! The reference is the retired kernel pair, written out below verbatim and
-//! compiled at test time with the flags `build.rs` gives `ojas_backend.metal`
+//! The reference is the retired kernel pair with its step rewritten in the
+//! CPU's order (and the CPU's zero-step rule: without decay a zero step
+//! keeps the parameter's bits), compiled at test time with the flags
+//! `build.rs` gives `ojas_backend.metal`
 //! (`-ffp-contract=off -fmetal-math-mode=safe`, `-std=metal4.0`). It runs on
 //! its own tessl runtime. `MetalBackend::adamw_step` is the new path. Both see
 //! the same inputs and the same f32 scalars (formed here, independently of
@@ -23,18 +30,19 @@
 
 mod common;
 
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::PathBuf;
 
 use common::*;
 use ojas_core::backend_contract::check_adamw;
-use ojas_core::{AdamWConfig, BackendCore, BackendOptim, OjasError};
+use ojas_core::{AdamWConfig, BackendCore, BackendOptim, Budget, Numerics, OjasError};
+use ojas_cpu::CpuBackend;
 use tessl::dispatch::{dispatch_1d, set_gpu_buf_offset, set_u32};
 use tessl::runtime::GpuRuntime;
 
 /// The kernels `ojas_backend.metal` carried before the swap, with a
-/// per-element classifier added. `ojas_adamw_elem` and `OjasAdamW` are the
-/// retired code, unedited.
+/// per-element classifier added. `OjasAdamW` is the retired struct, unedited;
+/// `ojas_adamw_elem` is the retired function with its parameter step in the
+/// CPU's order (`ojas-cpu` `AdamCoeffs32::elem`).
 const REFERENCE_MSL: &str = r#"
 #include <metal_stdlib>
 using namespace metal;
@@ -61,7 +69,12 @@ inline void ojas_adamw_elem(
     const float mi = a.lerp_w < 0.5f ? m + a.lerp_w * diff : g - diff * (1.0f - a.lerp_w);
     const float vi = v * a.beta2 + (a.one_minus_beta2 * g) * g;
     const float denom = precise::divide(precise::sqrt(vi), a.bc2_sqrt) + a.eps;
-    w = w + (-a.step_size) * precise::divide(mi, denom);
+    // The CPU's order (ojas-cpu AdamW in f32): the step is
+    // ((-step_size) * m) / denom, and without weight decay a zero step keeps
+    // the parameter's bits (-0.0 stays -0.0).
+    const float delta = precise::divide((-a.step_size) * mi, denom);
+    const bool decays = a.decay_mul != 1.0f;
+    w = (!decays && delta == 0.0f) ? p : w + delta;
     p_out = w;
     m_out = mi;
     v_out = vi;
@@ -134,72 +147,10 @@ kernel void ref_adamw_classify(
 }
 "#;
 
-fn xcrun(args: &[&str]) -> String {
-    let mut cmd = Command::new("xcrun");
-    if std::env::var_os("DEVELOPER_DIR").is_none() {
-        let xcode = "/Applications/Xcode.app/Contents/Developer";
-        if Path::new(xcode).is_dir() {
-            cmd.env("DEVELOPER_DIR", xcode);
-        }
-    }
-    let out = cmd
-        .args(args)
-        .output()
-        .unwrap_or_else(|e| panic!("xcrun {args:?}: {e}"));
-    assert!(
-        out.status.success(),
-        "xcrun {args:?} failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
-}
-
 /// Compile [`REFERENCE_MSL`] the way `build.rs` compiles the production
 /// kernels and return the metallib's path.
 fn build_reference_metallib() -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("adamw_msl_parity");
-    std::fs::create_dir_all(&dir).expect("create the scratch directory");
-    let src = dir.join("adamw_reference.metal");
-    let air = dir.join("adamw_reference.air");
-    let lib = dir.join("adamw_reference.metallib");
-    std::fs::write(&src, REFERENCE_MSL).expect("write the reference kernel");
-    let sdk = xcrun(&["--sdk", "macosx", "--show-sdk-path"]);
-    let metal = xcrun(&["-f", "metal"]);
-    let metallib = xcrun(&["-f", "metallib"]);
-    let mut compile = Command::new(&metal);
-    if std::env::var_os("DEVELOPER_DIR").is_none() {
-        let xcode = "/Applications/Xcode.app/Contents/Developer";
-        if Path::new(xcode).is_dir() {
-            compile.env("DEVELOPER_DIR", xcode);
-        }
-    }
-    let status = compile
-        .args([
-            "-std=metal4.0",
-            "-O2",
-            "-ffp-contract=off",
-            "-fmetal-math-mode=safe",
-            "-isysroot",
-            &sdk,
-            "-mmacosx-version-min=26.0",
-            "-c",
-        ])
-        .arg(&src)
-        .arg("-o")
-        .arg(&air)
-        .status()
-        .expect("spawn metal");
-    assert!(status.success(), "the reference kernel failed to compile");
-    let mut link = Command::new(&metallib);
-    if std::env::var_os("DEVELOPER_DIR").is_none() {
-        let xcode = "/Applications/Xcode.app/Contents/Developer";
-        if Path::new(xcode).is_dir() {
-            link.env("DEVELOPER_DIR", xcode);
-        }
-    }
-    let status = link.arg(&air).arg("-o").arg(&lib).status().expect("spawn metallib");
-    assert!(status.success(), "the reference metallib failed to link");
-    lib
+    compile_test_metallib("adamw_reference", REFERENCE_MSL, &[])
 }
 
 /// The retired scalar struct, formed as `adamw_scalars` formed it. `None`
@@ -439,6 +390,13 @@ fn random_bits(n: usize, seed: u64, clear_v_sign: bool) -> [Vec<f32>; 4] {
 /// Random values over a wide exponent range, all finite and legal: the bulk
 /// of an AdamW step in practice, with a mix of magnitudes.
 fn random_wide(n: usize, seed: u64) -> [Vec<f32>; 4] {
+    // Exponents 60..=194 (about 1e-19 .. 1e20): most of `g * g` stays
+    // finite, and the classifier drops the elements where it does not.
+    random_exponents(n, seed, 60, 135)
+}
+
+/// Finite, legal values with biased exponents `lo .. lo + span` (`v` >= 0).
+fn random_exponents(n: usize, seed: u64, lo: u32, span: u32) -> [Vec<f32>; 4] {
     let mut s = seed.wrapping_mul(0xD6E8_FEB8_6659_FD93).wrapping_add(3);
     let mut next = move || {
         s ^= s << 13;
@@ -450,9 +408,7 @@ fn random_wide(n: usize, seed: u64) -> [Vec<f32>; 4] {
     for _ in 0..n {
         for (j, o) in out.iter_mut().enumerate() {
             let mantissa = next() & 0x007f_ffff;
-            // Exponents 60..=194 (about 1e-19 .. 1e20): most of `g * g` stays
-            // finite, and the classifier drops the elements where it does not.
-            let exp = 60 + next() % 135;
+            let exp = lo + next() % span;
             let sign = if j == 3 { 0 } else { (next() & 1) << 31 };
             o.push(f32::from_bits(sign | (exp << 23) | mantissa));
         }
@@ -490,8 +446,87 @@ fn configs() -> Vec<(&'static str, AdamWConfig, u64)> {
     ]
 }
 
+/// `MetalBackend::adamw_step` against `CpuBackend::adamw_step` in the same
+/// numerics, bit for bit, on values whose every intermediate is normal
+/// (biased exponents 107..147, about 1e-6 .. 1e6, with ordinary configs):
+/// Metal flushes subnormals, the CPU does not, so only there is equality the
+/// contract. The CPU's outputs are checked for subnormals so the input domain
+/// cannot drift into them.
+///
+/// Two pairs, because the two numerics compute different things:
+/// - `Numerics::Fast` on both: the f32 element arithmetic in one order,
+///   `AdamCoeffs32::elem` on the CPU and `qwen35_adamw_math.h` (the order
+///   tessl `54d24e8` adopted) on Metal.
+/// - `Numerics::Exact` on both: the CPU computes the element in f64 and rounds
+///   once (`AdamCoeffs::step`), and Metal runs its fixed-order exact AdamW
+///   kernel, which must reproduce those bits.
+///
+/// Metal's default `Numerics::Fast` against CPU Exact is not an equality: the
+/// f32 chain and the once-rounded f64 chain differ by an ulp on some inputs
+/// (`nanolab step 1`, `p[0]`: `0xba2b4c07` against `0xba2b4c08`).
 #[test]
-fn the_adamw_kernels_match_the_retired_ones_bit_for_bit() {
+fn the_adamw_kernels_match_cpu_adamw_in_the_same_numerics_on_normal_values() {
+    let fast = (
+        "Fast",
+        metal().with_numerics(Numerics::Fast),
+        CpuBackend::new(Budget::new(8 * GIB)).with_numerics(Numerics::Fast),
+    );
+    let exact = ("Exact", metal().with_numerics(Numerics::Exact), cpu());
+    for (numerics, m, c) in [fast, exact] {
+        assert_eq!(m.numerics(), c.numerics(), "{numerics}: backends disagree on numerics");
+        adamw_matches_cpu_on_normal_values(numerics, &m, &c);
+    }
+}
+
+fn adamw_matches_cpu_on_normal_values(numerics: &str, m: &ojas_metal::MetalBackend, c: &CpuBackend) {
+    let [p, g, m0, v] = random_exponents(1 << 16, 21, 107, 40);
+    let n = p.len();
+    let base = AdamWConfig::nanolab(1e-3, 0.1);
+    let mut beta1_low = base;
+    beta1_low.beta1 = 0.3;
+    let cases = [
+        ("nanolab step 1", base, 1),
+        ("nanolab step 9", base, 9),
+        ("nanolab step 100000", base, 100_000),
+        ("beta1 0.3", beta1_low, 3),
+        ("no decay", AdamWConfig::nanolab(1e-3, 0.0), 5),
+    ];
+    for (case, config, step) in cases {
+        let what = format!("{numerics} {case}");
+        let what = what.as_str();
+        let (mut cp, cg) = (host(&p, &[n]), host(&g, &[n]));
+        let (mut cm, mut cv) = (host(&m0, &[n]), host(&v, &[n]));
+        ok(what, c.adamw_step(&mut cp, &cg, &mut cm, &mut cv, step, config));
+        let want = [down(&cp), down(&cm), down(&cv)];
+        for (name, t) in ["p", "m", "v"].iter().zip(&want) {
+            if let Some(i) = t.iter().position(|x| x.is_subnormal()) {
+                panic!(
+                    "{what}: cpu {name}[{i}] = {:e} is subnormal: the input domain drifted",
+                    t[i]
+                );
+            }
+        }
+        let (gp, gm, gv, refused) = production(m, [&p, &g, &m0, &v], config, step);
+        assert!(!refused, "{what}: Metal refused data the CPU accepted");
+        for (name, got, exp) in [("p", &gp, &want[0]), ("m", &gm, &want[1]), ("v", &gv, &want[2])] {
+            if let Some(i) = (0..n).find(|&i| got[i] != exp[i].to_bits()) {
+                panic!(
+                    "{what}: {name}[{i}] differs: metal {:#010x} cpu {:#010x} \
+                     (p {:#010x} g {:#010x} m {:#010x} v {:#010x})",
+                    got[i],
+                    exp[i].to_bits(),
+                    p[i].to_bits(),
+                    g[i].to_bits(),
+                    m0[i].to_bits(),
+                    v[i].to_bits()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn the_adamw_kernels_match_the_cpu_ordered_reference_bit_for_bit() {
     let reference = Reference::open();
     let m = metal();
     let product = edge_product();

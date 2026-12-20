@@ -51,16 +51,27 @@
 //! Numerics default to [`Numerics::Fast`]: GEMMs are tessl TensorOps with
 //! their own reduction order, and reductions are threadgroup trees, not
 //! ascending f32. [`MetalBackend::with_numerics`]`(Numerics::Exact)` enables
-//! strict [`MetalNumerics::StrictExact`] mode: ops in [`METAL_EXACT_OPS`]
-//! (`linear_forward`, `linear_backward`, `linear_backward_input`,
-//! `linear_backward_weight`, `linear_bias_forward` and the non-depthwise
-//! im2col/pointwise GEMMs of `conv2d_forward`, plus `conv2d_via_im2col`) run
-//! tessl's fixed-order f32 GEMM (`matmul_fixed_order_*_f32`: one output per
-//! thread, ascending k, a precise multiply then a precise add, not TensorOps
-//! and not split-K; what [`ojas_core::GemmProvider::TesslFixedOrder`] names),
-//! and every other compute op (including depthwise `conv2d_forward`) fails
-//! closed with [`OjasError::Unsupported`] rather than silently running a fast
-//! kernel. Callers that explicitly want fixed-order GEMMs for
+//! strict [`MetalNumerics::StrictExact`] mode, under which only the ops in
+//! [`METAL_EXACT_OPS`] compute:
+//! - the GEMMs (`linear_forward`, `linear_backward`, `linear_backward_input`,
+//!   `linear_backward_weight`, `linear_bias_forward`, `linear_accumulate` and
+//!   the non-depthwise im2col/pointwise GEMMs of `conv2d_forward`, plus
+//!   `conv2d_via_im2col`) run tessl's fixed-order f32 GEMM
+//!   (`matmul_fixed_order_*_f32`: one output per thread, ascending k, a
+//!   precise multiply then a precise add, not TensorOps and not split-K; what
+//!   [`ojas_core::GemmProvider::TesslFixedOrder`] names);
+//! - softmax, causal SDPA, cross-entropy, silu, sigmoid, relu, mul,
+//!   residual_add, scale and AdamW (forward and backward where they have one)
+//!   run tessl's safe-math fixed-order kernels (`tessl::exact_ops`, the
+//!   `exact_*` pipelines, and `exact_strided_*` for strided and broadcast
+//!   relu, scale, mul and residual_add), each held to CPU Exact bit for bit on
+//!   normal values by `tests/core_exact_parity.rs`.
+//!
+//! Every other compute op fails closed with [`OjasError::Unsupported`] rather
+//! than silently running a fast kernel: depthwise `conv2d_forward`,
+//! `layer_norm_forward`, `tanh_forward`, and `rms_norm_forward` /
+//! `rms_norm_backward`, whose exact kernels are 1 ulp off CPU Exact on normal
+//! inputs. Callers that explicitly want fixed-order GEMMs for
 //! [`METAL_EXACT_OPS`] while allowing all other ops to run their fast kernels
 //! opt into [`MetalBackend::with_fixed_order_gemm`]
 //! ([`MetalNumerics::FixedOrderGemm`]), under which
@@ -601,8 +612,6 @@ pub const METAL_EXACT_OPS: &[&str] = &[
     "linear_q_forward",
     "linear_q_backward_input",
     "conv2d_forward",
-    "rms_norm_forward",
-    "rms_norm_backward",
     "softmax_forward",
     "softmax_backward",
     "causal_sdpa_forward",
@@ -648,8 +657,6 @@ const METAL_EXACT_OPS_TENSOROPS_CONV: &[&str] = &[
     "linear_accumulate",
     "linear_q_forward",
     "linear_q_backward_input",
-    "rms_norm_forward",
-    "rms_norm_backward",
     "softmax_forward",
     "softmax_backward",
     "causal_sdpa_forward",
@@ -676,8 +683,8 @@ const METAL_EXACT_OPS_TENSOROPS_CONV: &[&str] = &[
 
 /// Trait `op` methods supported by [`MetalBackend`] under strict
 /// [`Numerics::Exact`]: device transfer/sync plumbing plus the fixed-order
-/// GEMM ops in [`METAL_EXACT_OPS`]. Every other op fails closed with
-/// [`OjasError::Unsupported`].
+/// GEMM and safe-math `exact_*` ops of [`METAL_EXACT_OPS`]. Every other op
+/// fails closed with [`OjasError::Unsupported`].
 pub const METAL_STRICT_EXACT_SUPPORTED_OPS: &[&str] = &[
     "upload",
     "upload_from",
@@ -698,8 +705,6 @@ pub const METAL_STRICT_EXACT_SUPPORTED_OPS: &[&str] = &[
     "linear_q_forward",
     "linear_q_backward_input",
     "conv2d_forward",
-    "rms_norm_forward",
-    "rms_norm_backward",
     "softmax_forward",
     "softmax_backward",
     "causal_sdpa_forward",
@@ -796,10 +801,14 @@ impl MetalBackend {
             subnormals_flushed_to_zero: matches!(caps.subnormals, ojas_core::SubnormalMode::FlushToZero),
             exact_ops: caps.exact_ops,
             supported_ops: caps.supported_ops,
-            caveat: "Apple GPU fixed-order GEMMs flush subnormal values (operands, products, \
-                     and results) to zero under Numerics::Exact, and cover only linear_* plus \
-                     non-depthwise conv2d_forward; subnormal-sensitive parity diffs against \
-                     CPU Exact are expected.",
+            caveat: "Apple GPU kernels flush subnormal values (operands, products, partial sums \
+                     and results) to zero: the fixed-order GEMMs and exact_* kernels under \
+                     Numerics::Exact, and the kernelgen ojas_gen_* elementwise, backward and \
+                     loss kernels under both Numerics::Fast and Numerics::Exact. Numerics::Exact \
+                     covers the linear_* and non-depthwise conv2d_forward GEMMs and the \
+                     softmax, causal_sdpa, cross_entropy_mean, silu, sigmoid, relu, mul, \
+                     residual_add, scale and adamw kernels (rms_norm refuses); \
+                     subnormal-sensitive parity diffs against CPU are expected.",
         }
     }
 
@@ -858,16 +867,29 @@ impl MetalBackend {
 
     /// Same device and budget, different arithmetic contract.
     ///
-    /// [`Numerics::Exact`] enables strict [`MetalNumerics::StrictExact`] mode:
-    /// the GEMMs of `linear_forward`, `linear_backward`,
-    /// `linear_backward_input`, `linear_backward_weight`, `linear_bias_forward`
-    /// and non-depthwise `conv2d_forward` (its im2col and pointwise routes; the
-    /// public `conv2d_via_im2col` reaches the same route) run tessl's
-    /// fixed-order kernels, while every other compute op (including depthwise
-    /// `conv2d_forward`, reductions, softmax, attention, norms, losses,
-    /// optimizers, elementwise, rope, gate, embedding, and dtype casts) fails
-    /// closed with [`OjasError::Unsupported`] rather than silently running a
-    /// fast kernel.
+    /// [`Numerics::Exact`] enables strict [`MetalNumerics::StrictExact`] mode,
+    /// in which only [`METAL_EXACT_OPS`] compute:
+    /// - the GEMMs of `linear_forward`, `linear_backward`,
+    ///   `linear_backward_input`, `linear_backward_weight`,
+    ///   `linear_bias_forward`, `linear_accumulate` and non-depthwise
+    ///   `conv2d_forward` (its im2col and pointwise routes; the public
+    ///   `conv2d_via_im2col` reaches the same route) run tessl's fixed-order
+    ///   GEMM kernels;
+    /// - `softmax_forward`/`_backward`, `causal_sdpa_forward`/`_backward`,
+    ///   `cross_entropy_mean_forward`/`_backward`, `silu_*`, `sigmoid_*`,
+    ///   `relu_*`, `mul_*`, `residual_add_*`, `scale_forward` and
+    ///   `adamw_step`/`adamw_step_scaled` run tessl's safe-math fixed-order
+    ///   `exact_*` kernels (strided and broadcast relu, scale, mul and
+    ///   residual_add on `exact_strided_*`).
+    ///
+    /// Every other compute op fails closed with [`OjasError::Unsupported`]
+    /// rather than silently running a fast kernel: depthwise
+    /// `conv2d_forward`, layer norm, `tanh_forward`, rope, gate, embedding,
+    /// the other reductions and losses, and `rms_norm_forward` /
+    /// `rms_norm_backward`, whose exact kernels differ from CPU Exact by 1 ulp
+    /// on normal inputs, so they stay refused. `tests/core_exact_parity.rs`
+    /// holds every `CORE_EXACT_OPS` entry Metal runs to CPU Exact bit for bit
+    /// and the two RMSNorm ops to the refusal.
     ///
     /// Callers that explicitly want fixed-order GEMMs for [`METAL_EXACT_OPS`]
     /// while allowing all other ops to run their fast kernels can opt into
@@ -878,9 +900,11 @@ impl MetalBackend {
     ///
     /// Tests pin both modes:
     /// `exact_numerics_dispatches_fixed_order_only_for_the_documented_ops`
-    /// checks strict fail-closed refusal and partial fixed-order dispatch
-    /// counts per op, and `exact_numerics_lane_sites_are_the_documented_ones`
-    /// pins the source sites for the ops that test does not drive.
+    /// checks strict fail-closed refusal, the `exact_*` dispatch of a sample
+    /// of the safe-math ops and partial fixed-order dispatch counts per op,
+    /// and `exact_numerics_lane_sites_are_the_documented_ones` pins the source
+    /// sites of the fixed-order GEMM lane and of every `Cmd::Exact*` command
+    /// for the ops that test does not drive.
     ///
     /// Subnormals: the fixed-order GEMMs flush every subnormal value to zero
     /// (operands, products, partial sums and results). That is a property of
@@ -1042,28 +1066,30 @@ impl MetalBackend {
         self.policy.conv2d_tensorops
     }
 
-    /// Under [`Numerics::Exact`], `MetalBackend` only executes fixed-order
-    /// kernels for the 6 covered GEMM ops (`linear_forward`,
-    /// `linear_backward`, `linear_backward_input`, `linear_backward_weight`,
-    /// `linear_bias_forward`, and non-depthwise `conv2d_forward`). Every
-    /// other compute op fails closed with [`OjasError::Unsupported`] rather
-    /// than silently running a fast kernel.
+    /// Under [`Numerics::Exact`], `MetalBackend` executes only
+    /// [`METAL_EXACT_OPS`]: the fixed-order GEMMs and the safe-math
+    /// `exact_*` kernels (see [`Self::with_numerics`]). Every other compute
+    /// op, `rms_norm_forward` and `rms_norm_backward` included, fails closed
+    /// with [`OjasError::Unsupported`] rather than silently running a fast
+    /// kernel.
     ///
-    /// Apple GPU fixed-order GEMMs flush subnormal values (operands, products,
-    /// partial sums, and results) to zero, so Metal `Exact` matches CPU
-    /// `Exact` bit-for-bit only on normal values.
+    /// Apple GPU kernels flush subnormal values (operands, products, partial
+    /// sums, and results) to zero, so Metal `Exact` matches CPU `Exact`
+    /// bit-for-bit only on normal values.
     #[inline(always)]
     fn refuse_non_exact(&self, op: &'static str) -> Res<()> {
         if self.policy.numerics == MetalNumerics::StrictExact {
             return Err(OjasError::Unsupported {
                 op,
                 detail: format!(
-                    "{op} has no fixed-order kernel on Metal under Numerics::Exact; \
+                    "{op} has no kernel on Metal that matches CPU Numerics::Exact; \
                      use Numerics::Fast, MetalBackend::with_fixed_order_gemm() for explicit \
                      partial fixed-order GEMM mode, or the CPU backend \
-                     (note: Metal fixed-order GEMMs cover only linear_* and non-depthwise \
-                     conv2d_forward, and Apple GPU flushes subnormals to zero so Metal Exact \
-                     matches CPU Exact only on normal values)"
+                     (note: Metal Exact covers the linear_* and non-depthwise conv2d_forward \
+                     GEMMs and the softmax, causal_sdpa, cross_entropy_mean, silu, sigmoid, \
+                     relu, mul, residual_add, scale and adamw kernels; rms_norm is refused, \
+                     its exact kernels being 1 ulp off CPU Exact; and Apple GPU flushes \
+                     subnormals to zero so Metal Exact matches CPU Exact only on normal values)"
                 ),
             });
         }
@@ -1103,7 +1129,7 @@ impl MetalBackend {
         }
     }
 
-    /// Executes or returns device name.
+    /// Human-readable name of the underlying Metal GPU device.
     pub fn device_name(&self) -> &str {
         self.link.device_name()
     }
@@ -1289,10 +1315,15 @@ impl MetalBackend {
     /// thread has encoded since it opened, shared by every clone: what ran,
     /// where a planner query such as `attention_saving_kernel` says what would.
     /// Counted when the kernel is encoded, so read it after `sync`. It counts
-    /// only Ojas's own pipelines, the ones the device thread's `k1`, `k2` and
-    /// `ktg` helpers dispatch; kernels tessl dispatches (`encoder_attn`, the
-    /// GEMMs) are not counted and read 0 here. Telemetry for tests and
-    /// benches, not a stable API.
+    /// Ojas's own pipelines, the ones the device thread's `k1`, `k2` and
+    /// `ktg` helpers dispatch, plus the tessl kernels the device thread names
+    /// as it encodes them: the fixed-order GEMMs (`matmul_fixed_order_*_f32`)
+    /// and the `Numerics::Exact` kernels of `tessl::exact_ops`, under the
+    /// pipeline name (`exact_softmax_fwd_f32`, `exact_strided_unary`, ...; a
+    /// multi-pipeline op such as `exact_causal_sdpa_bwd_f32` counts once per
+    /// call). Other kernels tessl dispatches (`encoder_attn`, the fast GEMMs)
+    /// are not counted and read 0 here. Telemetry for tests and benches, not a
+    /// stable API.
     #[doc(hidden)]
     pub fn kernel_dispatches(&self, name: &str) -> u64 {
         self.link.kernel_dispatches(name)
@@ -1511,8 +1542,10 @@ impl MetalBackend {
     /// The kernel `attention_forward_saving` plans for these operands:
     /// `"flash"` (unified TensorOps single-pass), `"splitk"` (unified
     /// TensorOps split-K partials + combine) or `"scalar"` (`ojas_attn_gen_fwd`
-    /// fallback on non-TensorOps devices or under `bf16_accumulation`).
-    /// Not a stable API.
+    /// fallback on non-TensorOps devices or under `bf16_accumulation`). Under
+    /// `bf16_accumulation` a bidirectional call the old flash route covered
+    /// (`bf16_cross_planned`) is `"flash"`: the tiled forward's bf16 entry,
+    /// `ojas_attn_fwd_bf16`. Not a stable API.
     #[doc(hidden)]
     pub fn attention_saving_kernel(
         &self,
@@ -1523,7 +1556,11 @@ impl MetalBackend {
     ) -> Result<&'static str, OjasError> {
         let dims = attention_forward_saving_dims(q, k, v, &opts)?;
         let geom = attn_launch("attention_forward_saving", &dims, false)?;
-        let _extra = attn_extra("attention_forward_saving", &dims, opts.scale)?;
+        let extra = attn_extra("attention_forward_saving", &dims, opts.scale)?;
+        if self.link.has_tensorops() && self.bf16_accumulation() && bf16_cross_planned(&geom, &extra, AttnKernel::Auto)
+        {
+            return Ok("flash");
+        }
         if !self.link.has_tensorops() || self.bf16_accumulation() || !tensorops_attn_covers(&geom) {
             return Ok("scalar");
         }
@@ -1869,13 +1906,20 @@ impl MetalBackend {
 
     /// Dispatches a strided unary forward op.
     ///
-    /// Under [`Numerics::Exact`], `relu_forward` (`mode == 0`), `silu_forward`
-    /// (`mode == 1`), `sigmoid_forward` (`mode == 2`), and `scale_forward`
-    /// (`mode == 6`) route to `exact_strided_unary` using `exact_sigmoid` for
-    /// sigmoid/SiLU and non-finite fault reporting; unsupported modes fail
-    /// closed via [`Self::refuse_non_exact`]. As with other Metal
-    /// `Numerics::Exact` kernels, Apple GPU flushes f32 subnormals to zero, so
-    /// bit-identity with CPU `Exact` holds on normal values.
+    /// Under [`Numerics::Exact`], `relu_forward` (`mode == 0`) and
+    /// `scale_forward` (`mode == 6`) route to `exact_strided_unary` with
+    /// non-finite fault reporting; other unsupported modes fail closed via
+    /// [`Self::refuse_non_exact`]. As with other Metal `Numerics::Exact`
+    /// kernels, Apple GPU flushes f32 subnormals to zero, so bit-identity with
+    /// CPU `Exact` holds on normal values.
+    ///
+    /// `silu_forward` (`mode == 1`) and `sigmoid_forward` (`mode == 2`) keep
+    /// their pre-`301b0777` refusal under `Numerics::Exact`: an F16 input is a
+    /// dtype error and a non-contiguous F32 view is refused as not supported.
+    /// `exact_strided_unary` forms them in f32 (`v * exact_sigmoid(v)`, as the
+    /// contiguous kernels and CPU Exact's contiguous path do), but CPU Exact's
+    /// strided path forms them in f64 and rounds once, so the two differ by an
+    /// ulp on ordinary inputs (`tests/strided_pointwise.rs`).
     fn strided_unary_op(
         &self,
         op: &'static str,
@@ -1889,6 +1933,16 @@ impl MetalBackend {
             self.refuse_non_exact(op)?;
         }
         let xa = self.arg_strided(op, input)?;
+        if exact && matches!(mode, 1 | 2) {
+            if input.dtype() != DType::F32 {
+                return Err(OjasError::Dtype {
+                    op,
+                    expected: DType::F32,
+                    got: input.dtype(),
+                });
+            }
+            return Err(shape(op, "non-contiguous view is not supported"));
+        }
         let rank = u32_dim(op, dims.shape.len())?;
         u32_dim(op, dims.elems)?;
         let is_f16 = u32::from(input.dtype() == DType::F16);
@@ -2322,9 +2376,13 @@ impl MetalBackend {
         }
         // Scalar fallback (non-TensorOps device, bf16_accumulation, or explicit
         // test oracle): enforces the 256 head-dim limit of `ojas_attn_gen_fwd`.
+        // Under bf16 accumulation the bidirectional calls the old flash route
+        // covered run on the tiled forward's bf16 entry instead
+        // (`bf16_cross_planned`).
         refuse_unsupported_metal_general_head_dim(BackendId::Metal, geom.d)?;
+        let bf16_cross = bf16_accum && self.link.has_tensorops() && bf16_cross_planned(&geom, &extra, kernel);
         let mut out = self
-            .outputs_with(op, &shapes, 0, command(geom), bf16_accum)?
+            .outputs_with(op, &shapes, 0, command(AttnGeom { bf16_cross, ..geom }), bf16_accum)?
             .into_iter();
         match (out.next(), out.next()) {
             (Some(y), Some(lse)) => Ok((y, lse)),
@@ -2918,6 +2976,7 @@ fn attn_launch(op: &'static str, dims: &AttentionDims, allow_512: bool) -> Res<A
         per_split: 0,
         tensorops: false,
         bf16_native: false,
+        bf16_cross: false,
     })
 }
 
@@ -2957,6 +3016,55 @@ const FLASH_MIN_GROUPS: u64 = 56;
 /// of each of the `bh` planes per group.
 fn flash_groups(g: &AttnGeom) -> u64 {
     u64::from(g.q_len.div_ceil(FLASH_ROWS_PER_GROUP)) * u64::from(g.bh)
+}
+
+/// Head dims the bf16-accumulation cross route covers: the pre-`05a0bf6f`
+/// flash route's (`FLASH_CROSS_HEAD_DIMS` in ojas `05a0bf6f^`).
+const BF16_CROSS_HEAD_DIMS: [u32; 4] = [32, 64, 128, 256];
+/// Threadgroups an unbiased bf16-accumulation call must launch for the
+/// dispatcher to take the cross route: the pre-`05a0bf6f` flash floor, which
+/// was split-K's target group count.
+const BF16_CROSS_MIN_GROUPS: u64 = XATTN_TARGET_GROUPS;
+/// The same floor for a call with an additive bias (pre-`05a0bf6f`
+/// `FLASH_MIN_GROUPS_WITH_BIAS`).
+const BF16_CROSS_MIN_GROUPS_WITH_BIAS: u64 = 56;
+
+/// Whether a bf16-accumulation call runs on `ojas_attn_fwd_bf16` with
+/// `cross` (the tiled forward's bf16 entry) rather than the scalar
+/// `ojas_attn_gen_fwd`. This restores the route ojas `05a0bf6f` dropped:
+/// before it, `flash_cross_covers` (forced flash) and `flash_cross_route`
+/// (the dispatcher) sent these calls to the flash kernel, whose bf16 form is
+/// that entry, and SpikeTrack's byte gates (`attention_flash_bits`) pin its
+/// output. Only the shape class the old route covered: bidirectional, no
+/// window, key lengths, mask, radius, dead rows or `-inf` bias, head dim 32,
+/// 64, 128 or 256, on a TensorOps device. The bf16 split-K class
+/// (`ojas_xattn_part_d16/32`) no longer exists and stays on the scalar kernel.
+fn bf16_cross_planned(g: &AttnGeom, extra: &AttnExtra, kernel: AttnKernel) -> bool {
+    let plane = |t: u32| u64::from(t) * u64::from(g.d) <= i32::MAX as u64;
+    let covers = BF16_CROSS_HEAD_DIMS.contains(&g.d)
+        && !g.causal
+        && g.window == 0
+        && !g.has_lens
+        && g.mask.is_none()
+        && extra.radius == 0
+        && !extra.dead_rows
+        && !extra.has_mask
+        && !extra.allow_neg_inf_bias
+        && g.q_len > 0
+        && g.kv_len > 0
+        && plane(g.q_len)
+        && plane(g.kv_len);
+    let floor = if g.bias.is_some() {
+        BF16_CROSS_MIN_GROUPS_WITH_BIAS
+    } else {
+        BF16_CROSS_MIN_GROUPS
+    };
+    covers
+        && match kernel {
+            AttnKernel::Flash => true,
+            AttnKernel::Auto => flash_groups(g) >= floor,
+            AttnKernel::SplitK | AttnKernel::Scalar => false,
+        }
 }
 
 /// Whether the unified TensorOps forward covers `g`: head dim at most
@@ -3421,7 +3529,7 @@ impl BackendCore for MetalBackend {
         self.widen_half_to_f32(tensor)
     }
 
-    /// AdamW runs in place with no scratch; Muon reserves
+    /// AdamW/Adam/RMSprop/Adagrad run in place with no scratch; Muon reserves
     /// `muon_scratch_elems` f32 values, the figure its step charges.
     fn optimizer_scratch_bytes(&self, kind: OptimizerKind, rows: usize, cols: usize) -> Result<Option<u64>, OjasError> {
         const OP: &str = "optimizer_scratch_bytes";
@@ -4752,14 +4860,9 @@ impl BackendModule for MetalBackend {
     }
 
     fn rms_norm_forward(&self, input: &Tensor, weight: &Tensor, eps: f32) -> Result<Tensor, OjasError> {
+        self.refuse_non_exact("rms_norm_forward")?;
         const OP: &str = "rms_norm_forward";
         let dims = rms_norm_forward_dims(input, weight, eps)?;
-        if self.policy.numerics() == Numerics::Exact {
-            let x = self.f32(OP, input)?;
-            let w = self.f32(OP, weight)?;
-            let (rows, dim) = (u32_dim(OP, dims.rows)?, u32_dim(OP, dims.dim)?);
-            return self.one(OP, input.shape(), 0, Cmd::ExactRmsNormFwd { x, w, rows, dim, eps });
-        }
         let side = self.rms_side(OP, dims, input, weight, None)?;
         self.one(OP, input.shape(), 0, Cmd::Rms { sides: vec![side], eps })
     }
@@ -4771,33 +4874,9 @@ impl BackendModule for MetalBackend {
         grad_output: &Tensor,
         eps: f32,
     ) -> Result<(Tensor, Tensor), OjasError> {
+        self.refuse_non_exact("rms_norm_backward")?;
         const OP: &str = "rms_norm_backward";
         let dims = rms_norm_backward_dims(input, weight, grad_output, eps)?;
-        if self.policy.numerics() == Numerics::Exact {
-            let x = self.f32(OP, input)?;
-            let w = self.f32(OP, weight)?;
-            let gy = self.f32(OP, grad_output)?;
-            let (rows, dim) = (u32_dim(OP, dims.rows)?, u32_dim(OP, dims.dim)?);
-            let mut v = self
-                .outputs(
-                    OP,
-                    &[input.shape(), weight.shape()],
-                    dims.rows,
-                    Cmd::ExactRmsNormBwd {
-                        x,
-                        w,
-                        gy,
-                        rows,
-                        dim,
-                        eps,
-                    },
-                )?
-                .into_iter();
-            return match (v.next(), v.next()) {
-                (Some(a), Some(b)) => Ok((a, b)),
-                _ => Err(metal_err(format!("{OP}: missing outputs"))),
-            };
-        }
         let side = self.rms_side(OP, dims, input, weight, Some(grad_output))?;
         let mut v = self
             .outputs(
@@ -7874,6 +7953,63 @@ mod tests {
             ],
             "FixedOrder is named in new places: is it a new route? update the docs"
         );
+        // The safe-math `tessl::exact_ops` lane is reached through the
+        // `Cmd::Exact*` commands: pin which fns build them, so a new Exact
+        // route (or a dropped one, as RMSNorm's was) is the cue to update the
+        // `with_numerics` and module docs and `METAL_EXACT_OPS`.
+        const EXACT_CMDS: [&str; 12] = [
+            "ExactSoftmaxFwd",
+            "ExactSoftmaxBwd",
+            "ExactCausalSdpaFwd",
+            "ExactCausalSdpaBwd",
+            "ExactCeFwd",
+            "ExactCeBwd",
+            "ExactUnary",
+            "ExactBinary",
+            "ExactScaleFwd",
+            "ExactStridedUnary",
+            "ExactStridedBinary",
+            "ExactAdamW",
+        ];
+        let mut exact: Vec<String> = Vec::new();
+        for (path, source) in crate_sources() {
+            if path == "link.rs" || path == "device.rs" {
+                continue;
+            }
+            for cmd in EXACT_CMDS {
+                exact.extend(
+                    sites(&source, &format!("Cmd::{cmd}"))
+                        .into_iter()
+                        .map(|name| format!("{path}::{name}::{cmd}")),
+                );
+            }
+        }
+        exact.sort_unstable();
+        exact.dedup();
+        assert_eq!(
+            exact,
+            [
+                "backend.rs::adamw_step::ExactAdamW",
+                "backend.rs::causal_sdpa_backward::ExactCausalSdpaBwd",
+                "backend.rs::causal_sdpa_forward::ExactCausalSdpaFwd",
+                "backend.rs::ce::ExactCeBwd",
+                "backend.rs::ce::ExactCeFwd",
+                "backend.rs::mul_forward::ExactBinary",
+                "backend.rs::relu_backward::ExactBinary",
+                "backend.rs::relu_forward::ExactUnary",
+                "backend.rs::residual_add_forward::ExactBinary",
+                "backend.rs::scale_forward::ExactScaleFwd",
+                "backend.rs::sigmoid_backward::ExactBinary",
+                "backend.rs::sigmoid_forward::ExactUnary",
+                "backend.rs::silu_backward::ExactBinary",
+                "backend.rs::silu_forward::ExactUnary",
+                "backend.rs::softmax_backward::ExactSoftmaxBwd",
+                "backend.rs::softmax_forward::ExactSoftmaxFwd",
+                "backend.rs::strided_binary_op::ExactStridedBinary",
+                "backend.rs::strided_unary_op::ExactStridedUnary",
+            ],
+            "the fns that build a Cmd::Exact* command changed: update the with_numerics and module docs"
+        );
     }
 
     #[test]
@@ -8048,17 +8184,46 @@ mod tests {
         probe_uncovered("conv2d_forward_depthwise", "conv2d_forward", &|| {
             strict.conv2d_forward(&dw_img, &dw_kern, None, depthwise).map(drop)
         });
-        probe_uncovered("softmax_forward", "softmax_forward", &|| {
-            strict.softmax_forward(&x).map(drop)
-        });
-        probe_uncovered("mul_forward", "mul_forward", &|| strict.mul_forward(&x, &x).map(drop));
-        probe_uncovered("silu_forward", "silu_forward", &|| strict.silu_forward(&x).map(drop));
         probe_uncovered("rms_norm_forward", "rms_norm_forward", &|| {
             strict.rms_norm_forward(&x, &norm_w, 1e-6).map(drop)
+        });
+        probe_uncovered("rms_norm_backward", "rms_norm_backward", &|| {
+            strict.rms_norm_backward(&x, &norm_w, &x, 1e-6).map(drop)
         });
         probe_uncovered("layer_norm_forward", "layer_norm_forward", &|| {
             strict.layer_norm_forward(&x, &norm_w, &norm_b, 1e-5).map(drop)
         });
+        probe_uncovered("tanh_forward", "tanh_forward", &|| strict.tanh_forward(&x).map(drop));
+        // 1b. The safe-math ops of `tessl::exact_ops` that hold CPU Exact bit
+        //     for bit (tests/core_exact_parity.rs) run their `exact_*` kernel
+        //     and no fixed-order GEMM.
+        let mut exact_ran: Vec<&str> = Vec::new();
+        let mut probe_exact = |name: &'static str, kernel: &str, run: &dyn Fn() -> Result<(), OjasError>| {
+            let (before, gemm) = (strict.kernel_dispatches(kernel), fixed(&strict));
+            run().unwrap_or_else(|e| panic!("strict Exact {name}: {e:?}"));
+            strict.sync().expect("sync");
+            assert!(
+                strict.kernel_dispatches(kernel) > before,
+                "strict Exact {name} succeeded without dispatching {kernel}"
+            );
+            assert_eq!(
+                fixed(&strict),
+                gemm,
+                "strict Exact {name} dispatched a fixed-order GEMM"
+            );
+            exact_ran.push(name);
+        };
+        probe_exact("softmax_forward", "exact_softmax_fwd_f32", &|| {
+            strict.softmax_forward(&x).map(drop)
+        });
+        probe_exact("mul_forward", "exact_mul_fwd_f32", &|| {
+            strict.mul_forward(&x, &x).map(drop)
+        });
+        probe_exact("silu_forward", "exact_silu_fwd_f32", &|| {
+            strict.silu_forward(&x).map(drop)
+        });
+        exact_ran.sort_unstable();
+        assert_eq!(exact_ran, ["mul_forward", "silu_forward", "softmax_forward"]);
         dispatched.sort_unstable();
         refused.sort_unstable();
         assert_eq!(
@@ -8080,10 +8245,9 @@ mod tests {
             [
                 "conv2d_forward_depthwise",
                 "layer_norm_forward",
-                "mul_forward",
+                "rms_norm_backward",
                 "rms_norm_forward",
-                "silu_forward",
-                "softmax_forward",
+                "tanh_forward",
             ]
         );
 
@@ -9503,6 +9667,7 @@ mod tests {
                             per_split: 0,
                             tensorops: true,
                             bf16_native: false,
+                            bf16_cross: false,
                         };
                         if let Some((splits, per_split)) = splitk_plan(&g, false) {
                             let at = format!("bh {bh} Tq {q_len} Tk {kv_len} d {d}");
@@ -9682,6 +9847,13 @@ mod portable_tests {
         assert_eq!(meta.exact_ops, METAL_EXACT_OPS);
         assert_eq!(meta.supported_ops, METAL_STRICT_EXACT_SUPPORTED_OPS);
         assert!(meta.caveat.contains("subnormal"));
+        // The flush also covers the generated ops, in both modes, and the
+        // caveat is the same text whichever mode it describes.
+        assert!(meta.caveat.contains("ojas_gen_"), "{}", meta.caveat);
+        assert!(meta.caveat.contains("Numerics::Fast"), "{}", meta.caveat);
+        let fast = MetalBackend::benchmark_numerics_metadata(Numerics::Fast, Conv2dTensorOps::Off);
+        assert_eq!(fast.subnormals, ojas_core::SubnormalMode::FlushToZero);
+        assert_eq!(fast.caveat, meta.caveat);
     }
 
     #[test]
@@ -10136,9 +10308,10 @@ mod exact_guard_tests {
             "linear_q_forward",
             "linear_q_backward_input",
             "conv2d_forward",
-            // Safe-math fixed-order non-GEMM exact ops (tessl::exact_ops)
-            "rms_norm_forward",
-            "rms_norm_backward",
+            // Safe-math fixed-order non-GEMM exact ops (tessl::exact_ops).
+            // rms_norm_forward/backward are not here: their exact kernels
+            // differ from CPU Exact by 1 ulp (tests/core_exact_parity.rs), so
+            // they refuse under Numerics::Exact.
             "softmax_forward",
             "softmax_backward",
             "causal_sdpa_forward",

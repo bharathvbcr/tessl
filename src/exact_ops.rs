@@ -524,15 +524,25 @@ pub fn softmax_bwd_f32(
     })
 }
 
+/// Shape and options of the fixed-order causal SDPA kernels, laid out as the
+/// MSL `ExactSdpaParams` constant they are bound to.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct ExactSdpaParams {
+    /// Query heads over the whole batch (`batch * heads`); a multiple of `heads`.
     pub total_heads: u32,
+    /// Sequence length: rows per head in Q, K and V.
     pub time: u32,
+    /// Head dimension: elements per row.
     pub dim: u32,
+    /// Multiplier applied to each `q . k` score before the softmax.
     pub scale: f32,
+    /// Key/value heads per batch item; `heads` must be a multiple of it (GQA).
     pub kv_heads: u32,
+    /// Query heads per batch item.
     pub heads: u32,
+    /// Sliding-window length in keys, counting the query's own position;
+    /// `0` attends to every earlier key.
     pub window: u32,
 }
 
@@ -855,13 +865,20 @@ pub fn causal_sdpa_bwd_f32(
     })
 }
 
+/// Shape and options of the fixed-order cross-entropy kernels, laid out as the
+/// MSL `ExactCeParams` constant they are bound to.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct ExactCeParams {
+    /// Rows of logits (one target per row).
     pub rows: u32,
+    /// Classes per row; a target at or past it raises the status word.
     pub vocab: u32,
+    /// Non-zero when rows whose target equals `ignore_index` are skipped.
     pub has_ignore: u32,
+    /// Target value whose rows get zero loss and zero gradient when `has_ignore` is set.
     pub ignore_index: u32,
+    /// Divisor of the backward gradient (the mean's denominator, e.g. the count of kept rows).
     pub denom: f32,
 }
 

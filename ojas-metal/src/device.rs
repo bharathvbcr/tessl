@@ -263,17 +263,6 @@ const KERNELS: &[&str] = &[
     "ojas_f16_to_f32",
     "ojas_strided_binary",
     "ojas_strided_unary",
-    "ojas_sub_bwd",
-    "ojas_div_bwd",
-    "ojas_pow_bwd",
-    "ojas_sqrt_bwd",
-    "ojas_exp_bwd",
-    "ojas_log_bwd",
-    "ojas_dropout_fwd",
-    "ojas_dropout_bwd",
-    "ojas_loss_partial",
-    "ojas_loss_finish",
-    "ojas_loss_bwd",
     "ojas_check_finite_bf16",
     "tessl_check_finite_fp8",
     "ojas_f32_to_bf16",
@@ -2797,15 +2786,6 @@ impl Worker {
             Cmd::ClnBwd { x, w, b, gy, geom, eps } => self.cln_bwd([x, w, b, gy], geom, eps),
             Cmd::GeluErfBwd { x, gy } => self.gelu_erf_bwd(x, gy),
             Cmd::SoftmaxBwd { y, gy, rows, dim } => self.softmax_bwd(y, gy, rows, dim),
-            Cmd::ExactRmsNormFwd { x, w, rows, dim, eps } => self.exact_rms_norm_fwd(x, w, rows, dim, eps),
-            Cmd::ExactRmsNormBwd {
-                x,
-                w,
-                gy,
-                rows,
-                dim,
-                eps,
-            } => self.exact_rms_norm_bwd(x, w, gy, rows, dim, eps),
             Cmd::ExactSoftmaxFwd { x, rows, dim } => self.exact_softmax_fwd(x, rows, dim),
             Cmd::ExactSoftmaxBwd { y, gy, rows, dim } => self.exact_softmax_bwd(y, gy, rows, dim),
             Cmd::ExactCausalSdpaFwd {
@@ -4274,6 +4254,61 @@ impl Worker {
                     )?;
                 }
             }
+        } else if qv.n > 0 && g.bf16_cross {
+            // The tiled forward's bf16 entry with `cross` (the flash route's
+            // bf16 form before ojas `05a0bf6f`): one threadgroup per 32 query
+            // rows of a plane, no partials. Its bindings are the pre-split
+            // flash call's: slot 9 the window (0), 12 `cross`, 14 the bias
+            // flags.
+            if !self.bf16_accum()
+                || g.causal
+                || g.window != 0
+                || g.has_lens
+                || g.mask.is_some()
+                || banded
+                || extra.dead_rows
+                || extra.allow_neg_inf_bias
+                || g.d > ATTN_MAX_GENERAL_HEAD_DIM
+            {
+                return Err(metal_err(format!(
+                    "{op}: the bf16 cross route runs bidirectional calls under bf16 accumulation with no window, key lengths, mask, radius, dead rows or -inf bias at head dim <= {ATTN_MAX_GENERAL_HEAD_DIM}, not bf16 {} causal {} window {} lens {} mask {} radius {} dead {} d {}",
+                    self.bf16_accum(),
+                    g.causal,
+                    g.window,
+                    g.has_lens,
+                    g.mask.is_some(),
+                    extra.radius,
+                    extra.dead_rows,
+                    g.d
+                )));
+            }
+            attn_plane_fits(op, g.q_len, g.d)?;
+            attn_plane_fits(op, g.kv_len, g.d)?;
+            let (name, threads) = self.attn_fwd_kernel(g.d)?;
+            let [bias_b, bias_h, bias_q] = g.bias.unwrap_or([1, 1, 1]);
+            let bias_flags = (u32::from(g.bias.is_some()) << 1) | 32u32;
+            let bias_buf = bv.as_ref().unwrap_or(&qv);
+            self.ktg(&name, q_len.div_ceil(ATTN_ROWS), planes, threads, |b| {
+                bind(b, &qv, 0);
+                bind(b, &kv, 1);
+                bind(b, &vv, 2);
+                bind(b, &o, 3);
+                bind(b, &lse, 4);
+                bind_st(b, &st, 5);
+                set_u32(b, g.q_len, 6);
+                set_u32(b, g.d, 7);
+                set_u32(b, g.rep, 8);
+                set_u32(b, 0, 9);
+                set_f32(b, scale, 10);
+                set_u32(b, g.kv_len, 11);
+                set_u32(b, 1, 12);
+                bind(b, bias_buf, 13);
+                set_u32(b, bias_flags, 14);
+                set_u32(b, bias_b, 15);
+                set_u32(b, bias_h, 16);
+                set_u32(b, bias_q, 17);
+                set_u32(b, g.heads, 18);
+            })?;
         } else if qv.n > 0 {
             let bf16_flag = if self.bf16_accum() { 32u32 } else { 0u32 };
             let flags = u32::from(g.causal)
@@ -4759,13 +4794,18 @@ impl Worker {
         self.check_operand(&st, b, &bv, ST_IN)?;
         self.check(&st, &gyv, ST_IN)?;
         let (width, chunks, chunk_len) = (g.width, g.chunks, g.chunk_len);
+        // The backward recomputes the forward's group statistics, so it
+        // accumulates them exactly as `group_norm_fwd` did: the same
+        // `bf16_acc` for the partials and for the shared `ojas_gn_stats_of`
+        // totals in the three backward kernels.
+        let bf16 = u32::from(self.bf16_accum());
         self.ktg("ojas_gn_sum", chunks as usize, g.rows as usize, GN_THREADS, |bd| {
             bind(bd, &xv, 0);
             bind(bd, &sums, 1);
             set_u32(bd, width, 2);
             set_u32(bd, chunks, 3);
             set_u32(bd, chunk_len, 4);
-            set_u32(bd, 0, 5);
+            set_u32(bd, bf16, 5);
         })?;
         self.ktg("ojas_gn_sq", chunks as usize, g.rows as usize, GN_THREADS, |bd| {
             bind(bd, &xv, 0);
@@ -4775,7 +4815,7 @@ impl Worker {
             set_u32(bd, width, 4);
             set_u32(bd, chunks, 5);
             set_u32(bd, chunk_len, 6);
-            set_u32(bd, 0, 7);
+            set_u32(bd, bf16, 7);
         })?;
         self.ktg(
             "ojas_gn_bwd_stats",
@@ -4799,6 +4839,7 @@ impl Worker {
                 set_u32(bd, g.per_group, 13);
                 set_u32(bd, g.groups, 14);
                 set_f32(bd, eps, 15);
+                set_u32(bd, bf16, 16);
             },
         )?;
         self.ktg("ojas_gn_bwd_dx", chunks as usize, g.rows as usize, GN_THREADS, |bd| {
@@ -4819,6 +4860,7 @@ impl Worker {
             set_u32(bd, g.per_group, 14);
             set_u32(bd, g.groups, 15);
             set_f32(bd, eps, 16);
+            set_u32(bd, bf16, 17);
         })?;
         self.ktg("ojas_gn_bwd_param", channels, 1, GN_THREADS, |bd| {
             bind(bd, &xv, 0);
@@ -4837,6 +4879,7 @@ impl Worker {
             set_u32(bd, width, 13);
             set_u32(bd, chunks, 14);
             set_f32(bd, eps, 15);
+            set_u32(bd, bf16, 16);
         })?;
         Ok(self.keep(vec![dx, dw, db]))
     }
@@ -7057,37 +7100,6 @@ impl Worker {
 
     // --- Safe-math, fixed-order Numerics::Exact dispatches (`tessl::exact_ops`) ---
 
-    fn exact_rms_norm_fwd(&mut self, x: Arg, w: Arg, rows: u32, dim: u32, eps: f32) -> Res<Reply> {
-        const OP: &str = "rms_norm_forward";
-        let (xv, wv) = (self.view(x)?, self.view(w)?);
-        let y = self.fresh(xv.n)?;
-        let st = self.status(OP)?;
-        tessl::exact_ops::rms_norm_fwd_f32(
-            &self.rt, &xv.buf, xv.off, &wv.buf, wv.off, &y.buf, y.off, rows, dim, eps, &st.buf, st.off,
-        )
-        .map_err(metal_err)?;
-        Ok(self.keep(vec![y]))
-    }
-
-    fn exact_rms_norm_bwd(&mut self, x: Arg, w: Arg, gy: Arg, rows: u32, dim: u32, eps: f32) -> Res<Reply> {
-        const OP: &str = "rms_norm_backward";
-        let (xv, wv, gv) = (self.view(x)?, self.view(w)?, self.view(gy)?);
-        let gx = self.fresh(xv.n)?;
-        let gw = self.fresh(wv.n)?;
-        let rstd = self.fresh(rows as usize)?;
-        let st = self.status(OP)?;
-        tessl::exact_ops::rms_norm_bwd_dx_f32(
-            &self.rt, &xv.buf, xv.off, &wv.buf, wv.off, &gv.buf, gv.off, &gx.buf, gx.off, &rstd.buf, rows, dim, eps,
-            &st.buf, st.off,
-        )
-        .map_err(metal_err)?;
-        tessl::exact_ops::rms_norm_bwd_dw_f32(
-            &self.rt, &xv.buf, xv.off, &rstd.buf, &gv.buf, gv.off, &gw.buf, gw.off, rows, dim, &st.buf, st.off,
-        )
-        .map_err(metal_err)?;
-        Ok(self.keep(vec![gx, gw]))
-    }
-
     fn exact_softmax_fwd(&mut self, x: Arg, rows: u32, dim: u32) -> Res<Reply> {
         const OP: &str = "softmax_forward";
         let xv = self.view(x)?;
@@ -7095,6 +7107,7 @@ impl Worker {
         let st = self.status(OP)?;
         tessl::exact_ops::softmax_fwd_f32(&self.rt, &xv.buf, xv.off, &y.buf, y.off, rows, dim, &st.buf, st.off)
             .map_err(metal_err)?;
+        self.waits.note_kernel("exact_softmax_fwd_f32");
         Ok(self.keep(vec![y]))
     }
 
@@ -7107,6 +7120,7 @@ impl Worker {
             &self.rt, &yv.buf, yv.off, &gv.buf, gv.off, &gx.buf, gx.off, rows, dim, &st.buf, st.off,
         )
         .map_err(metal_err)?;
+        self.waits.note_kernel("exact_softmax_bwd_f32");
         Ok(self.keep(vec![gx]))
     }
 
@@ -7143,6 +7157,7 @@ impl Worker {
             &st.buf, st.off,
         )
         .map_err(metal_err)?;
+        self.waits.note_kernel("exact_causal_sdpa_fwd_f32");
         Ok(self.keep(vec![out, lse]))
     }
 
@@ -7185,6 +7200,7 @@ impl Worker {
             gyv.off, &delta.buf, &gq.buf, gq.off, &gk.buf, gk.off, &gv.buf, gv.off, params, &st.buf, st.off,
         )
         .map_err(metal_err)?;
+        self.waits.note_kernel("exact_causal_sdpa_bwd_f32");
         Ok(self.keep(vec![gq, gk, gv]))
     }
 
@@ -7225,6 +7241,8 @@ impl Worker {
         .map_err(metal_err)?;
         tessl::exact_ops::ce_fwd_mean_f32(&self.rt, &row_loss.buf, &out.buf, out.off, rows, denom, &st.buf, st.off)
             .map_err(metal_err)?;
+        self.waits.note_kernel("exact_ce_fwd_rows_f32");
+        self.waits.note_kernel("exact_ce_fwd_mean_f32");
         Ok(self.keep(vec![out]))
     }
 
@@ -7254,6 +7272,7 @@ impl Worker {
             &self.rt, &lv.buf, lv.off, &tv.buf, tv.off, &grad.buf, grad.off, params, &st.buf, st.off,
         )
         .map_err(metal_err)?;
+        self.waits.note_kernel("exact_ce_bwd_f32");
         Ok(self.keep(vec![grad]))
     }
 
@@ -7270,6 +7289,7 @@ impl Worker {
         let n = u32_of(xv.n)?;
         tessl::exact_ops::unary_f32(&self.rt, kernel, &xv.buf, xv.off, &y.buf, y.off, n, &st.buf, st.off)
             .map_err(metal_err)?;
+        self.waits.note_kernel(kernel);
         Ok(self.keep(vec![y]))
     }
 
@@ -7290,6 +7310,7 @@ impl Worker {
             &self.rt, kernel, &av.buf, av.off, &bv.buf, bv.off, &y.buf, y.off, n, &st.buf, st.off,
         )
         .map_err(metal_err)?;
+        self.waits.note_kernel(kernel);
         Ok(self.keep(vec![y]))
     }
 
@@ -7301,6 +7322,7 @@ impl Worker {
         let n = u32_of(xv.n)?;
         tessl::exact_ops::scale_fwd_f32(&self.rt, &xv.buf, xv.off, &y.buf, y.off, n, scale, &st.buf, st.off)
             .map_err(metal_err)?;
+        self.waits.note_kernel("exact_scale_fwd_f32");
         Ok(self.keep(vec![y]))
     }
 
@@ -7332,6 +7354,7 @@ impl Worker {
             &self.rt, &xbuf, x.off, geom, &out.buf, out.off, n, rank, mode, is_f16, scalar, &st.buf, st.off,
         )
         .map_err(metal_err)?;
+        self.waits.note_kernel("exact_strided_unary");
         Ok(self.keep(vec![out]))
     }
 
@@ -7362,6 +7385,7 @@ impl Worker {
             &self.rt, &abuf, a.off, &bbuf, b.off, geom, &out.buf, out.off, n, rank, mode, flags, &st.buf, st.off,
         )
         .map_err(metal_err)?;
+        self.waits.note_kernel("exact_strided_binary");
         Ok(self.keep(vec![out]))
     }
 
@@ -7387,6 +7411,7 @@ impl Worker {
             f64_scalars,
         )
         .map_err(metal_err)?;
+        self.waits.note_kernel("exact_adamw_step_f32");
         Ok(Reply::Done)
     }
 

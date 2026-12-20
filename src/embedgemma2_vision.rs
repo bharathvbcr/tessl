@@ -186,10 +186,13 @@ const ROPE_HEADS_PER_UNIT: u32 = 6;
 /// Shape of one [`axial_qkv_norm_rope`] call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AxialQkvShape {
+    /// Number of images in the batch.
     pub batch: u32,
     /// Patches per image: row `b * seq + t` of the projection is patch `t` of image `b`.
     pub seq: u32,
+    /// Number of query attention heads.
     pub q_heads: u32,
+    /// Number of key/value attention heads.
     pub kv_heads: u32,
     /// Divisible by 4: each of the two axes rotates `head_dim / 2` channels in
     /// pairs.
@@ -499,17 +502,25 @@ fn check_pixel_len(what: &str, total: usize, pd: usize, len: usize) -> Result<()
 /// the width of the text encoder it feeds (`text_config.hidden_size`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct VisionConfig {
+    /// Vision transformer hidden dimension (`hidden_size`).
     pub hidden: u32,
+    /// Number of vision transformer encoder layers (`num_hidden_layers`).
     pub layers: u32,
+    /// Number of attention heads per layer (`num_attention_heads`).
     pub heads: u32,
+    /// Per-head channel width (`head_dim`).
     pub head_dim: u32,
+    /// Feed-forward intermediate width (`intermediate_size`).
     pub intermediate: u32,
+    /// Square image patch edge length in pixels (`patch_size`).
     pub patch_size: u32,
     /// Side of the average-pool cell (`pooling_kernel_size`): at least 2.
     pub pooling_kernel: u32,
     /// Rows of each axis' position table.
     pub position_embedding_size: u32,
+    /// Epsilon constant for RMSNorm layers (`rms_norm_eps`).
     pub rms_norm_eps: f32,
+    /// Base frequency for 2D axial RoPE (`rope_theta`).
     pub rope_theta: f32,
     /// Width of a soft token: the text encoder's hidden size.
     pub text_hidden: u32,
@@ -679,6 +690,7 @@ impl VisionConfig {
         Ok(cfg)
     }
 
+    /// Read and parse a `VisionConfig` from a `config.json` file on disk.
     pub fn from_config_file(path: &std::path::Path) -> Result<Self, String> {
         let text = config_json::read_file(path)?;
         Self::from_config_json(&text).map_err(|e| format!("{}: {e}", path.display()))
@@ -1230,6 +1242,7 @@ impl EmbedGemma2VisionModel {
         })
     }
 
+    /// Parsed vision tower configuration.
     pub fn config(&self) -> &VisionConfig {
         &self.cfg
     }

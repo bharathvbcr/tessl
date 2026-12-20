@@ -722,6 +722,14 @@ kernel void tessl_kv_attn_merge(
         total = bf16_acc ? tessl_kv_bf16(total + tessl_kv_bf16(part[at + 1u] * w)) : (total + part[at + 1u] * w);
         acc = bf16_acc ? tessl_kv_bf16(acc + tessl_kv_bf16(part[at + 2u + tid] * w)) : (acc + part[at + 2u + tid] * w);
     }
+    // No keys in any split leaves 0 / 0. Store that quiet NaN by its bits so the
+    // compiler cannot fold the division into a NaN constant on that path (the
+    // value, and the ST_OUT flag, are the same as the division's).
+    if (acc == 0.0f && total == 0.0f) {
+        atomic_store_explicit(&st[TESSL_KV_ST_OUT], 1u, memory_order_relaxed);
+        ((device uint *)out)[row * d + tid] = 0x7fc00000u;
+        return;
+    }
     const float y_raw = precise::divide(acc, total);
     const float y = bf16_acc ? tessl_kv_bf16(y_raw) : y_raw;
     if (!isfinite(y)) atomic_store_explicit(&st[TESSL_KV_ST_OUT], 1u, memory_order_relaxed);

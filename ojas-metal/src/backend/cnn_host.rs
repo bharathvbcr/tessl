@@ -27,13 +27,16 @@
 //!   NOT MET and the tests hold a derived tolerance instead. Training with
 //!   `N * H * W` above 2^24 is `Unsupported` (the count converts to `f32`
 //!   exactly only up to there).
-//! - Overflow: the kernels sum (and square) in `f32`, the CPU in `f64`, so a
-//!   value the CPU survives can overflow here and surface as a deferred
-//!   `NonFinite` at the next sync: `avg_pool2d` of four `f32::MAX` (the CPU's
-//!   mean is `f32::MAX`), and BatchNorm2d training with `|x|` near 1e20 (the
-//!   squared deviations are ~1e40). The CPU is the only tier that answers
-//!   these; the Metal test `f32_overflow_in_a_sum_is_a_deferred_fault_where_the_cpu_f64_path_survives`
-//!   pins it.
+//! - Overflow: `avg_pool2d` sums in `f32`, the CPU in `f64`, so a window the
+//!   CPU survives can overflow here and surface as a deferred `NonFinite` at
+//!   the next sync (four `f32::MAX`: the CPU's mean is `f32::MAX`).
+//!   BatchNorm2d rescales each channel by its max `|x|` before it squares
+//!   (tessl `af185ea`), so large values whose squares or sum of squares would
+//!   overflow `f32` (`|x|` = 1.2e19: squared deviations 1.44e38, an unscaled
+//!   sum 5.76e38) still give the CPU's statistics; it faults only when the
+//!   variance itself leaves `f32` (`|x|` = 3e19: 9e38). The Metal test
+//!   `avg_pool_overflow_faults_and_batch_norm_survives_large_values_until_its_variance_overflows`
+//!   pins all three.
 //! - Both backward passes of BatchNorm2d are deterministic: no atomics, every
 //!   sum on the fixed tree, every element written by one thread.
 

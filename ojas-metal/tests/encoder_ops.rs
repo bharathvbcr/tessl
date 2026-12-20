@@ -119,10 +119,13 @@ fn linear_bias_matches_cpu() {
     }
 }
 
+/// The fused `linear_bias_forward` gives the bits of `linear_forward` then
+/// `broadcast_add_forward`. Which kernel adds the bias is not asserted here:
+/// the fused path does dispatch `ojas_bias_rows` (`linear_bias_fused.rs`,
+/// `device.rs`'s fused linear-bias encode).
 #[test]
-fn linear_bias_exact_f32_matches_composed_ops_bit_for_bit_without_bias_rows() {
+fn linear_bias_exact_f32_matches_composed_ops_bit_for_bit() {
     let m = metal();
-    let bias_rows_before = m.kernel_dispatches("ojas_bias_rows");
     for (i, (shape, out)) in [
         (vec![4, 9], 6),
         (vec![2, 3, 17], 5),
@@ -149,13 +152,6 @@ fn linear_bias_exact_f32_matches_composed_ops_bit_for_bit_without_bias_rows() {
             bits(&down(&fused)),
             bits(&down(&composed)),
             "{shape:?} -> {out}: fused linear_bias differed from linear + broadcast_add"
-        );
-    }
-    if m.has_tensorops() {
-        assert_eq!(
-            m.kernel_dispatches("ojas_bias_rows"),
-            bias_rows_before,
-            "ExactF32 linear_bias_forward dispatched ojas_bias_rows on a TensorOps device"
         );
     }
 }

@@ -23,8 +23,8 @@
 //!   (a scratch reused across layers of different shapes); only the first
 //!   `rows * cols` elements are written and the rest are left alone.
 //!
-//! `group_size` is 32, 64 or 128 (MLX's domain below 256; the kernel takes the
-//! group as a shift). Anything else is refused.
+//! `group_size` is 32, 64, 128 or 256 (the kernel takes the group as a shift).
+//! Anything else is refused.
 //!
 //! # Non-finite results: the fault word
 //!

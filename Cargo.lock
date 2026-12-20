@@ -95,6 +95,7 @@ dependencies = [
 [[package]]
 name = "ojas-autograd"
 version = "0.1.0"
+source = "git+https://github.com/bharathvbcr/ojas.git?rev=c37f43f636cc87b70b00e5f6361ac0bb799196f4#c37f43f636cc87b70b00e5f6361ac0bb799196f4"
 dependencies = [
  "ojas-core",
  "ojas-cpu",
@@ -103,6 +104,7 @@ dependencies = [
 [[package]]
 name = "ojas-calibrate"
 version = "0.1.0"
+source = "git+https://github.com/bharathvbcr/ojas.git?rev=c37f43f636cc87b70b00e5f6361ac0bb799196f4#c37f43f636cc87b70b00e5f6361ac0bb799196f4"
 dependencies = [
  "ojas-core",
  "ojas-io",
@@ -111,6 +113,7 @@ dependencies = [
 [[package]]
 name = "ojas-cluster"
 version = "0.1.0"
+source = "git+https://github.com/bharathvbcr/ojas.git?rev=c37f43f636cc87b70b00e5f6361ac0bb799196f4#c37f43f636cc87b70b00e5f6361ac0bb799196f4"
 dependencies = [
  "ojas-core",
  "ojas-simd",
@@ -129,10 +132,12 @@ dependencies = [
 [[package]]
 name = "ojas-core"
 version = "0.1.0"
+source = "git+https://github.com/bharathvbcr/ojas.git?rev=c37f43f636cc87b70b00e5f6361ac0bb799196f4#c37f43f636cc87b70b00e5f6361ac0bb799196f4"
 
 [[package]]
 name = "ojas-cpu"
 version = "0.1.0"
+source = "git+https://github.com/bharathvbcr/ojas.git?rev=c37f43f636cc87b70b00e5f6361ac0bb799196f4#c37f43f636cc87b70b00e5f6361ac0bb799196f4"
 dependencies = [
  "ojas-core",
  "ojas-simd",
@@ -141,6 +146,7 @@ dependencies = [
 [[package]]
 name = "ojas-data"
 version = "0.1.0"
+source = "git+https://github.com/bharathvbcr/ojas.git?rev=c37f43f636cc87b70b00e5f6361ac0bb799196f4#c37f43f636cc87b70b00e5f6361ac0bb799196f4"
 dependencies = [
  "ojas-core",
  "ojas-io",
@@ -149,6 +155,7 @@ dependencies = [
 [[package]]
 name = "ojas-device"
 version = "0.1.0"
+source = "git+https://github.com/bharathvbcr/ojas.git?rev=c37f43f636cc87b70b00e5f6361ac0bb799196f4#c37f43f636cc87b70b00e5f6361ac0bb799196f4"
 dependencies = [
  "libc",
  "ojas-core",
@@ -157,6 +164,7 @@ dependencies = [
 [[package]]
 name = "ojas-io"
 version = "0.1.0"
+source = "git+https://github.com/bharathvbcr/ojas.git?rev=c37f43f636cc87b70b00e5f6361ac0bb799196f4#c37f43f636cc87b70b00e5f6361ac0bb799196f4"
 dependencies = [
  "ojas-core",
  "ojas-simd",
@@ -182,6 +190,7 @@ dependencies = [
 [[package]]
 name = "ojas-model"
 version = "0.1.0"
+source = "git+https://github.com/bharathvbcr/ojas.git?rev=c37f43f636cc87b70b00e5f6361ac0bb799196f4#c37f43f636cc87b70b00e5f6361ac0bb799196f4"
 dependencies = [
  "ojas-autograd",
  "ojas-core",
@@ -194,6 +203,7 @@ dependencies = [
 [[package]]
 name = "ojas-oracle"
 version = "0.1.0"
+source = "git+https://github.com/bharathvbcr/ojas.git?rev=c37f43f636cc87b70b00e5f6361ac0bb799196f4#c37f43f636cc87b70b00e5f6361ac0bb799196f4"
 dependencies = [
  "ojas-core",
  "ojas-io",
@@ -202,6 +212,7 @@ dependencies = [
 [[package]]
 name = "ojas-qwen35"
 version = "0.1.0"
+source = "git+https://github.com/bharathvbcr/ojas.git?rev=c37f43f636cc87b70b00e5f6361ac0bb799196f4#c37f43f636cc87b70b00e5f6361ac0bb799196f4"
 dependencies = [
  "ojas-core",
  "ojas-io",
@@ -227,6 +238,7 @@ dependencies = [
 [[package]]
 name = "ojas-simd"
 version = "0.1.0"
+source = "git+https://github.com/bharathvbcr/ojas.git?rev=c37f43f636cc87b70b00e5f6361ac0bb799196f4#c37f43f636cc87b70b00e5f6361ac0bb799196f4"
 
 [[package]]
 name = "ojas-test-support"
@@ -235,6 +247,7 @@ version = "0.1.0"
 [[package]]
 name = "ojas-train"
 version = "0.1.0"
+source = "git+https://github.com/bharathvbcr/ojas.git?rev=c37f43f636cc87b70b00e5f6361ac0bb799196f4#c37f43f636cc87b70b00e5f6361ac0bb799196f4"
 dependencies = [
  "ojas-autograd",
  "ojas-calibrate",
@@ -258,7 +271,3 @@ dependencies = [
  "ojas-core",
  "ojas-io",
 ]
-
-[[patch.unused]]
-name = "ojas-kernels"
-version = "0.1.0"

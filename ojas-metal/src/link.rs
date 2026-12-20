@@ -253,18 +253,18 @@ impl Waits {
 /// addition to its route.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct UploadCounts {
-    /// Inline (`inline`).
+    /// Small uploads copied inline inside the command message (`(calls, bytes)`).
     pub inline: (u64, u64),
-    /// Mapped write (`mapped_write`).
+    /// Uploads written directly into a host-mapped shared buffer (`(calls, bytes)`).
     pub mapped_write: (u64, u64),
-    /// Fresh ids (`fresh_ids`).
+    /// Uploads that allocated a fresh buffer for integer index tensors (`(calls, bytes)`).
     pub fresh_ids: (u64, u64),
-    /// Adopted (`adopted`).
+    /// Zero-copy uploads that adopted an existing `SharedBuf` allocation (`(calls, bytes)`).
     pub adopted: (u64, u64),
     /// Written once by a source (`ojas_core::upload_from`) into the new
     /// buffer: nothing copied from a host tensor.
     pub sourced: (u64, u64),
-    /// Id snapshots (`id_snapshots`).
+    /// Host-side copies of `U32` index uploads retained for bounds validation (`(calls, bytes)`).
     pub id_snapshots: (u64, u64),
 }
 
@@ -299,32 +299,32 @@ impl UploadCounts {
 /// wait and is not counted.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WaitCounts {
-    /// Upload (`upload`).
+    /// Waits triggered by host-to-device uploads.
     pub upload: u64,
-    /// Read (`read`).
+    /// Waits triggered by device-to-host reads.
     pub read: u64,
-    /// Sync (`sync`).
+    /// Waits triggered by explicit `sync` calls.
     pub sync: u64,
-    /// Clip norm (`clip_norm`).
+    /// Waits triggered by gradient norm clipping readbacks.
     pub clip_norm: u64,
-    /// Mem cap (`mem_cap`).
+    /// Waits triggered when the device memory cap was reached.
     pub mem_cap: u64,
-    /// Working set (`working_set`).
+    /// Waits triggered by working-set pressure.
     pub working_set: u64,
-    /// Slab full (`slab_full`).
+    /// Waits triggered when a bump/slab allocator filled up.
     pub slab_full: u64,
-    /// Fault ring (`fault_ring`).
+    /// Waits triggered to drain the deferred fault ring.
     pub fault_ring: u64,
-    /// Recycle (`recycle`).
+    /// Waits triggered while recycling pooled buffers.
     pub recycle: u64,
-    /// Freed (`freed`).
+    /// Waits triggered to reclaim freed buffer memory.
     pub freed: u64,
-    /// Lend (`lend`).
+    /// Waits triggered before lending a shared buffer to the host.
     pub lend: u64,
 }
 
 impl WaitCounts {
-    /// Executes or returns total.
+    /// Total number of waited GPU commits summed across all trigger categories.
     pub fn total(&self) -> u64 {
         self.upload
             + self.read
@@ -626,6 +626,12 @@ pub(crate) struct AttnGeom {
     pub tensorops: bool,
     /// Run native `bfloat` inputs with `f32` accumulation on TensorOps.
     pub bf16_native: bool,
+    /// Under bf16 accumulation, run a bidirectional call on the tiled forward's
+    /// bf16 entry (`ojas_attn_fwd_bf16` with `cross`) instead of the scalar
+    /// `ojas_attn_gen_fwd`: the flash route the dispatcher took before ojas
+    /// `05a0bf6f`. Only for calls with no window, key lengths, mask, radius,
+    /// dead rows or `-inf` bias, at head dims 32, 64, 128 and 256.
+    pub bf16_cross: bool,
 }
 
 /// One general attention backward launch (`attn_gen_bwd.metal`): the forward's
@@ -730,11 +736,11 @@ pub(crate) struct AxisTable {
 /// a backend opens, unless `OJAS_METAL_CONV2D_TENSOROPS` is `f32` or `f16`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Conv2dTensorOps {
-    /// `Off` variant (off).
+    /// Always use the im2col convolution path.
     Off,
-    /// `F32` variant (f32).
+    /// Route eligible 3x3 convolutions to TensorOps with `f32` operands and `f32` accumulation.
     F32,
-    /// `F16` variant (f16).
+    /// Route eligible 3x3 convolutions to TensorOps with `f16` operands and `f32` accumulation.
     F16,
 }
 
@@ -2016,21 +2022,6 @@ pub(crate) enum Cmd {
         cols: u32,
     },
     /// Safe-math fixed-order `Numerics::Exact` non-GEMM ops (`tessl::exact_ops`).
-    ExactRmsNormFwd {
-        x: Arg,
-        w: Arg,
-        rows: u32,
-        dim: u32,
-        eps: f32,
-    },
-    ExactRmsNormBwd {
-        x: Arg,
-        w: Arg,
-        gy: Arg,
-        rows: u32,
-        dim: u32,
-        eps: f32,
-    },
     ExactSoftmaxFwd {
         x: Arg,
         rows: u32,

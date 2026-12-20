@@ -13,7 +13,6 @@ mod common;
 #[allow(dead_code)]
 mod mlx_affine_common;
 
-use std::path::Path;
 
 use common::{metal, GIB};
 use ojas_core::shapes::dequant_affine_bf16_dims;
@@ -28,7 +27,7 @@ const OP: &str = "dequant_affine_bf16";
 const RING: usize = 64;
 
 fn golden_dir() -> std::path::PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../ojas-core/tests/fixtures/mlx_affine")
+    mlx_affine_common::fixture_dir()
 }
 
 fn host() -> Budget {

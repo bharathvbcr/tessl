@@ -575,10 +575,7 @@ fn scratch_that_does_not_fit_the_budget_is_refused() {
 
 // ---- torch ----
 
-const GOLDEN: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/tests/fixtures/oracle/conv_bwd/golden.txt"
-);
+const GOLDEN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/oracle/conv_bwd/golden.txt");
 
 struct Golden {
     op: String,

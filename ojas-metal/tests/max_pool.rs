@@ -156,10 +156,7 @@ fn offset_device_views_give_the_cpu_answer() {
 /// bits, ties and signed zeros included.
 #[test]
 fn both_backends_match_the_torch_golden_bit_for_bit() {
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/oracle/max_pool/golden.txt"
-    );
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/oracle/max_pool/golden.txt");
     let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{path}: {e}"));
     let mut lines = text.lines();
     assert_eq!(lines.next(), Some("ojas-maxpool-golden-v1"));

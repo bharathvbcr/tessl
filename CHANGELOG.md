@@ -6,6 +6,23 @@ All notable changes to `tessl` are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **`ojas_cluster_metal::register()`** (`ojas-cluster-metal/src/lib.rs`,
+  `ojas-cluster-metal/src/metal.rs`). It registers the Metal clustering
+  engine as ojas-cluster's `ClusterProviderKind::Metal` provider (ojas
+  `c1d2114e` `provider.rs`), so `EmeansEngine::new(ClusterDevice::Metal{..})`
+  opens it. It is idempotent: a second call finds the same provider and
+  returns `Ok`. A different provider already registered gives
+  `OjasError::OutOfRange` and stays in place. Off macOS or without the
+  `metal` feature it returns `OjasError::Unsupported`.
+
+### Removed
+
+- **`ojas_cluster_metal::open_metal_clustering`**. It was a stub that only
+  returned `Unsupported`. Call `register()` and open the engine through
+  `ojas_cluster::EmeansEngine` instead.
+
 ### Changed
 
 - **`ojas-metal` strict `Numerics::Exact` refuses `rms_norm_forward` and

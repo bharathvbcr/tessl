@@ -4263,6 +4263,61 @@ impl Worker {
                     )?;
                 }
             }
+        } else if qv.n > 0 && g.bf16_cross {
+            // The tiled forward's bf16 entry with `cross` (the flash route's
+            // bf16 form before ojas `05a0bf6f`): one threadgroup per 32 query
+            // rows of a plane, no partials. Its bindings are the pre-split
+            // flash call's: slot 9 the window (0), 12 `cross`, 14 the bias
+            // flags.
+            if !self.bf16_accum()
+                || g.causal
+                || g.window != 0
+                || g.has_lens
+                || g.mask.is_some()
+                || banded
+                || extra.dead_rows
+                || extra.allow_neg_inf_bias
+                || g.d > ATTN_MAX_GENERAL_HEAD_DIM
+            {
+                return Err(metal_err(format!(
+                    "{op}: the bf16 cross route runs bidirectional calls under bf16 accumulation with no window, key lengths, mask, radius, dead rows or -inf bias at head dim <= {ATTN_MAX_GENERAL_HEAD_DIM}, not bf16 {} causal {} window {} lens {} mask {} radius {} dead {} d {}",
+                    self.bf16_accum(),
+                    g.causal,
+                    g.window,
+                    g.has_lens,
+                    g.mask.is_some(),
+                    extra.radius,
+                    extra.dead_rows,
+                    g.d
+                )));
+            }
+            attn_plane_fits(op, g.q_len, g.d)?;
+            attn_plane_fits(op, g.kv_len, g.d)?;
+            let (name, threads) = self.attn_fwd_kernel(g.d)?;
+            let [bias_b, bias_h, bias_q] = g.bias.unwrap_or([1, 1, 1]);
+            let bias_flags = (u32::from(g.bias.is_some()) << 1) | 32u32;
+            let bias_buf = bv.as_ref().unwrap_or(&qv);
+            self.ktg(&name, q_len.div_ceil(ATTN_ROWS), planes, threads, |b| {
+                bind(b, &qv, 0);
+                bind(b, &kv, 1);
+                bind(b, &vv, 2);
+                bind(b, &o, 3);
+                bind(b, &lse, 4);
+                bind_st(b, &st, 5);
+                set_u32(b, g.q_len, 6);
+                set_u32(b, g.d, 7);
+                set_u32(b, g.rep, 8);
+                set_u32(b, 0, 9);
+                set_f32(b, scale, 10);
+                set_u32(b, g.kv_len, 11);
+                set_u32(b, 1, 12);
+                bind(b, bias_buf, 13);
+                set_u32(b, bias_flags, 14);
+                set_u32(b, bias_b, 15);
+                set_u32(b, bias_h, 16);
+                set_u32(b, bias_q, 17);
+                set_u32(b, g.heads, 18);
+            })?;
         } else if qv.n > 0 {
             let bf16_flag = if self.bf16_accum() { 32u32 } else { 0u32 };
             let flags = u32::from(g.causal)

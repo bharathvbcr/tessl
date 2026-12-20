@@ -1511,8 +1511,10 @@ impl MetalBackend {
     /// The kernel `attention_forward_saving` plans for these operands:
     /// `"flash"` (unified TensorOps single-pass), `"splitk"` (unified
     /// TensorOps split-K partials + combine) or `"scalar"` (`ojas_attn_gen_fwd`
-    /// fallback on non-TensorOps devices or under `bf16_accumulation`).
-    /// Not a stable API.
+    /// fallback on non-TensorOps devices or under `bf16_accumulation`). Under
+    /// `bf16_accumulation` a bidirectional call the old flash route covered
+    /// (`bf16_cross_planned`) is `"flash"`: the tiled forward's bf16 entry,
+    /// `ojas_attn_fwd_bf16`. Not a stable API.
     #[doc(hidden)]
     pub fn attention_saving_kernel(
         &self,
@@ -1523,7 +1525,11 @@ impl MetalBackend {
     ) -> Result<&'static str, OjasError> {
         let dims = attention_forward_saving_dims(q, k, v, &opts)?;
         let geom = attn_launch("attention_forward_saving", &dims, false)?;
-        let _extra = attn_extra("attention_forward_saving", &dims, opts.scale)?;
+        let extra = attn_extra("attention_forward_saving", &dims, opts.scale)?;
+        if self.link.has_tensorops() && self.bf16_accumulation() && bf16_cross_planned(&geom, &extra, AttnKernel::Auto)
+        {
+            return Ok("flash");
+        }
         if !self.link.has_tensorops() || self.bf16_accumulation() || !tensorops_attn_covers(&geom) {
             return Ok("scalar");
         }
@@ -2322,9 +2328,13 @@ impl MetalBackend {
         }
         // Scalar fallback (non-TensorOps device, bf16_accumulation, or explicit
         // test oracle): enforces the 256 head-dim limit of `ojas_attn_gen_fwd`.
+        // Under bf16 accumulation the bidirectional calls the old flash route
+        // covered run on the tiled forward's bf16 entry instead
+        // (`bf16_cross_planned`).
         refuse_unsupported_metal_general_head_dim(BackendId::Metal, geom.d)?;
+        let bf16_cross = bf16_accum && self.link.has_tensorops() && bf16_cross_planned(&geom, &extra, kernel);
         let mut out = self
-            .outputs_with(op, &shapes, 0, command(geom), bf16_accum)?
+            .outputs_with(op, &shapes, 0, command(AttnGeom { bf16_cross, ..geom }), bf16_accum)?
             .into_iter();
         match (out.next(), out.next()) {
             (Some(y), Some(lse)) => Ok((y, lse)),
@@ -2918,6 +2928,7 @@ fn attn_launch(op: &'static str, dims: &AttentionDims, allow_512: bool) -> Res<A
         per_split: 0,
         tensorops: false,
         bf16_native: false,
+        bf16_cross: false,
     })
 }
 
@@ -2957,6 +2968,55 @@ const FLASH_MIN_GROUPS: u64 = 56;
 /// of each of the `bh` planes per group.
 fn flash_groups(g: &AttnGeom) -> u64 {
     u64::from(g.q_len.div_ceil(FLASH_ROWS_PER_GROUP)) * u64::from(g.bh)
+}
+
+/// Head dims the bf16-accumulation cross route covers: the pre-`05a0bf6f`
+/// flash route's (`FLASH_CROSS_HEAD_DIMS` in ojas `05a0bf6f^`).
+const BF16_CROSS_HEAD_DIMS: [u32; 4] = [32, 64, 128, 256];
+/// Threadgroups an unbiased bf16-accumulation call must launch for the
+/// dispatcher to take the cross route: the pre-`05a0bf6f` flash floor, which
+/// was split-K's target group count.
+const BF16_CROSS_MIN_GROUPS: u64 = XATTN_TARGET_GROUPS;
+/// The same floor for a call with an additive bias (pre-`05a0bf6f`
+/// `FLASH_MIN_GROUPS_WITH_BIAS`).
+const BF16_CROSS_MIN_GROUPS_WITH_BIAS: u64 = 56;
+
+/// Whether a bf16-accumulation call runs on `ojas_attn_fwd_bf16` with
+/// `cross` (the tiled forward's bf16 entry) rather than the scalar
+/// `ojas_attn_gen_fwd`. This restores the route ojas `05a0bf6f` dropped:
+/// before it, `flash_cross_covers` (forced flash) and `flash_cross_route`
+/// (the dispatcher) sent these calls to the flash kernel, whose bf16 form is
+/// that entry, and SpikeTrack's byte gates (`attention_flash_bits`) pin its
+/// output. Only the shape class the old route covered: bidirectional, no
+/// window, key lengths, mask, radius, dead rows or `-inf` bias, head dim 32,
+/// 64, 128 or 256, on a TensorOps device. The bf16 split-K class
+/// (`ojas_xattn_part_d16/32`) no longer exists and stays on the scalar kernel.
+fn bf16_cross_planned(g: &AttnGeom, extra: &AttnExtra, kernel: AttnKernel) -> bool {
+    let plane = |t: u32| u64::from(t) * u64::from(g.d) <= i32::MAX as u64;
+    let covers = BF16_CROSS_HEAD_DIMS.contains(&g.d)
+        && !g.causal
+        && g.window == 0
+        && !g.has_lens
+        && g.mask.is_none()
+        && extra.radius == 0
+        && !extra.dead_rows
+        && !extra.has_mask
+        && !extra.allow_neg_inf_bias
+        && g.q_len > 0
+        && g.kv_len > 0
+        && plane(g.q_len)
+        && plane(g.kv_len);
+    let floor = if g.bias.is_some() {
+        BF16_CROSS_MIN_GROUPS_WITH_BIAS
+    } else {
+        BF16_CROSS_MIN_GROUPS
+    };
+    covers
+        && match kernel {
+            AttnKernel::Flash => true,
+            AttnKernel::Auto => flash_groups(g) >= floor,
+            AttnKernel::SplitK | AttnKernel::Scalar => false,
+        }
 }
 
 /// Whether the unified TensorOps forward covers `g`: head dim at most
@@ -9503,6 +9563,7 @@ mod tests {
                             per_split: 0,
                             tensorops: true,
                             bf16_native: false,
+                            bf16_cross: false,
                         };
                         if let Some((splits, per_split)) = splitk_plan(&g, false) {
                             let at = format!("bh {bh} Tq {q_len} Tk {kv_len} d {d}");

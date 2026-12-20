@@ -162,6 +162,7 @@ impl Device {
                 per_split: 0,
                 tensorops: false,
                 bf16_native: false,
+                bf16_cross: false,
             },
             scale: sdpa_scale(D as u32).unwrap(),
             radius: 0,

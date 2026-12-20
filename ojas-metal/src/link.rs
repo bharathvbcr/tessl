@@ -626,6 +626,12 @@ pub(crate) struct AttnGeom {
     pub tensorops: bool,
     /// Run native `bfloat` inputs with `f32` accumulation on TensorOps.
     pub bf16_native: bool,
+    /// Under bf16 accumulation, run a bidirectional call on the tiled forward's
+    /// bf16 entry (`ojas_attn_fwd_bf16` with `cross`) instead of the scalar
+    /// `ojas_attn_gen_fwd`: the flash route the dispatcher took before ojas
+    /// `05a0bf6f`. Only for calls with no window, key lengths, mask, radius,
+    /// dead rows or `-inf` bias, at head dims 32, 64, 128 and 256.
+    pub bf16_cross: bool,
 }
 
 /// One general attention backward launch (`attn_gen_bwd.metal`): the forward's

@@ -684,9 +684,11 @@ fn bwd_name() -> &'static str {
 }
 
 #[test]
-fn f32_overflow_in_a_sum_is_a_deferred_fault_where_the_cpu_f64_path_survives() {
-    // Documented difference (backend/cnn_host.rs): the kernels sum and square
-    // in f32, the CPU in f64.
+fn avg_pool_overflow_faults_and_batch_norm_survives_large_values_until_its_variance_overflows() {
+    // Documented difference (backend/cnn_host.rs): avg_pool2d sums in f32, the
+    // CPU in f64; BatchNorm2d rescales each channel by its max |x| before
+    // squaring (tessl af185ea), so it overflows only where the variance itself
+    // leaves f32.
     let (m, c) = (metal(), cpu());
     // avg_pool2d of [f32::MAX; 4]: the CPU's f64 mean is f32::MAX.
     let big = host(&[f32::MAX; 4], &[1, 1, 2, 2]);
@@ -698,30 +700,38 @@ fn f32_overflow_in_a_sum_is_a_deferred_fault_where_the_cpu_f64_path_survives() {
         "avg_pool2d_forward",
     );
     // BatchNorm training, one channel of four values at +-1.2e19: each squared
-    // deviation is 1.44e38 (finite in f32), their f32 sum 5.76e38 overflows
-    // f32::MAX, while the CPU's f64 variance 1.44e38 and unbiased variance
-    // 1.92e38 both fit in f32, so every CPU output is finite.
+    // deviation is 1.44e38 and an unscaled f32 sum (5.76e38) would overflow,
+    // but the rescaled sum is 4 and the variance 1.44e38 (unbiased 1.92e38)
+    // fits in f32. Every output matches the CPU's f64 path, at
+    // norm_kernel_contract's tolerances for this case.
     let x = host(&[1.2e19, -1.2e19, 1.2e19, -1.2e19], &[4, 1, 1, 1]);
     let (one, zero) = (host(&[1.0], &[1]), host(&[0.0], &[1]));
-    let out = ok(
+    let want = ok(
         "cpu",
         c.batch_norm_forward(&x, &one, &zero, &zero, &one, true, MOMENTUM, EPS),
     );
-    let running = out.running.as_ref().expect("training");
-    for (what, tensor) in [
-        ("y", &out.output),
-        ("saved mean", &out.saved_mean),
-        ("saved invstd", &out.saved_invstd),
-        ("running mean", &running.mean),
-        ("running var", &running.var),
-    ] {
-        assert!(v(tensor).iter().all(|e| e.is_finite()), "cpu {what} not finite");
-    }
     let (xd, od, zd) = (up(&m, &x), up(&m, &one), up(&m, &zero));
+    let got = ok(
+        "metal",
+        m.batch_norm_forward(&xd, &od, &zd, &zd, &od, true, MOMENTUM, EPS),
+    );
+    ok("sync", m.sync());
+    same_tensor("bn 1.2e19 output", &got.output, &want.output, 1e-4, 1e-4);
+    same_tensor("bn 1.2e19 saved mean", &got.saved_mean, &want.saved_mean, 1e-4, 1e-4);
+    same_tensor("bn 1.2e19 saved invstd", &got.saved_invstd, &want.saved_invstd, 1e-24, 1e-4);
+    let (gr, wr) = (
+        got.running.as_ref().expect("metal training"),
+        want.running.as_ref().expect("cpu training"),
+    );
+    same_tensor("bn 1.2e19 running mean", &gr.mean, &wr.mean, 1e-4, 1e-4);
+    same_tensor("bn 1.2e19 running var", &gr.var, &wr.var, 1e33, 1e-4);
+    // At +-3e19 the variance itself is 9e38, past f32::MAX: the kernel still
+    // reports a deferred fault rather than an infinite statistic.
+    let x = host(&[3e19, -3e19, 3e19, -3e19], &[4, 1, 1, 1]);
     deferred(
         &m,
-        "bn overflow",
-        m.batch_norm_forward(&xd, &od, &zd, &zd, &od, true, MOMENTUM, EPS),
+        "bn 3e19 overflow",
+        m.batch_norm_forward(&up(&m, &x), &od, &zd, &zd, &od, true, MOMENTUM, EPS),
         "batch_norm_forward",
     );
 }

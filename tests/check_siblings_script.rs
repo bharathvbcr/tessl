@@ -254,3 +254,324 @@ fn the_expected_lockfile_set_is_the_tracked_set() {
          it must stay in the resolve set"
     );
 }
+
+fn bootstrap_script() -> PathBuf {
+    repo().join("scripts/bootstrap_workspace.sh")
+}
+
+fn local_config_example() -> PathBuf {
+    repo().join(".cargo/config.local.toml.example")
+}
+
+/// A nested fixture tree (`<fixtures>/<name>/tessl`) that has all four tracked
+/// lockfiles and a clean manifest, so `check_siblings.sh` reaches step 4 and
+/// step 5 without touching the parent directory of other fixtures.
+fn nested_workspace_fixture(name: &str, with_sibling_ojas: bool) -> (PathBuf, PathBuf) {
+    let parent = repo().join("target/check_siblings_fixtures").join(name);
+    let _ = fs::remove_dir_all(&parent);
+    let dir = parent.join("tessl");
+    fs::create_dir_all(dir.join("scripts")).expect("create scripts dir");
+    fs::create_dir_all(dir.join(".cargo")).expect("create .cargo dir");
+    fs::copy(script(), dir.join("scripts/check_siblings.sh")).expect("copy check_siblings.sh");
+    fs::copy(bootstrap_script(), dir.join("scripts/bootstrap_workspace.sh")).expect("copy bootstrap_workspace.sh");
+    fs::copy(local_config_example(), dir.join(".cargo/config.local.toml.example"))
+        .expect("copy config.local.toml.example");
+
+    let tracked_files = [
+        ("Cargo.toml", "[package]\nname = \"fake\"\nversion = \"0.0.0\"\n"),
+        (
+            "go/engine/Cargo.toml",
+            "[package]\nname = \"engine\"\nversion = \"0.0.0\"\n",
+        ),
+        ("Cargo.lock", "# fake lock\n"),
+        ("go/engine/Cargo.lock", "# fake lock\n"),
+        ("bench/tok_hf_native/Cargo.lock", "# fake lock\n"),
+        ("numcheck/Cargo.lock", "# fake lock\n"),
+    ];
+    for (rel, body) in tracked_files {
+        let p = dir.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).expect("create parent dir");
+        fs::write(&p, body).expect("write tracked file");
+    }
+
+    run(&dir, "git", &["init", "-q"]);
+    run(&dir, "git", &["add", "-A"]);
+
+    if with_sibling_ojas {
+        for crate_name in ["ojas-core", "ojas-io"] {
+            let p = parent.join("ojas").join(crate_name).join("Cargo.toml");
+            fs::create_dir_all(p.parent().unwrap()).expect("create fake ojas dir");
+            fs::write(&p, format!("[package]\nname = \"{crate_name}\"\nversion = \"0.1.0\"\n"))
+                .expect("write fake ojas manifest");
+        }
+    }
+
+    (parent, dir)
+}
+
+/// Write a fake `cargo` executable in `parent/fake-bin/cargo` and return the
+/// directory to prepend to `PATH`.
+fn install_fake_cargo(parent: &Path, body: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+
+    let bin_dir = parent.join("fake-bin");
+    fs::create_dir_all(&bin_dir).expect("create fake-bin");
+    let cargo = bin_dir.join("cargo");
+    fs::write(&cargo, body).expect("write fake cargo");
+    fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).expect("chmod fake cargo");
+    bin_dir
+}
+
+fn run_with_path(dir: &Path, program: &Path, args: &[&str], bin_dir: &Path) -> Ran {
+    let old_path = std::env::var("PATH").unwrap_or_default();
+    let new_path = format!("{}:{old_path}", bin_dir.display());
+    let out = Command::new(program)
+        .args(args)
+        .current_dir(dir)
+        .env("PATH", new_path)
+        .output()
+        .unwrap_or_else(|e| panic!("run {}: {e}", program.display()));
+    let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
+    text.push_str(&String::from_utf8_lossy(&out.stderr));
+    Ran {
+        code: out.status.code().unwrap_or(-1),
+        text,
+    }
+}
+
+/// `.cargo/config.local.toml` containing `[patch."https://github.com/bharathvbcr/ojas.git"]`
+/// must drop `--locked` and pass `--config .cargo/config.local.toml` to `cargo metadata`.
+#[test]
+fn local_config_patch_drops_locked_and_passes_config() {
+    let (parent, dir) = nested_workspace_fixture("local-config-patch", false);
+    fs::copy(local_config_example(), dir.join(".cargo/config.local.toml")).expect("copy local config");
+
+    let log_path = parent.join("cargo.args");
+    let fake_cargo = format!(
+        "#!/usr/bin/env bash\n\
+         echo \"$*\" >> \"{}\"\n\
+         for arg in \"$@\"; do\n\
+           if [ \"$arg\" = \"--locked\" ]; then\n\
+             echo \"error: cannot update the lock file because --locked was passed\" >&2\n\
+             exit 1\n\
+           fi\n\
+         done\n\
+         exit 0\n",
+        log_path.display()
+    );
+    let bin_dir = install_fake_cargo(&parent, &fake_cargo);
+
+    let ran = run_with_path(&dir, &dir.join("scripts/check_siblings.sh"), &[], &bin_dir);
+    assert_eq!(ran.code, 0, "must pass with local patch config: {}", ran.text);
+    assert!(
+        ran.text.contains("detected sibling ojas patch in") && ran.text.contains(".cargo/config.local.toml"),
+        "must report local config patch detection: {}",
+        ran.text
+    );
+    assert!(
+        ran.text.contains("==> siblings ok"),
+        "must reach success line: {}",
+        ran.text
+    );
+
+    let logged = fs::read_to_string(&log_path).expect("read cargo args log");
+    let lines: Vec<&str> = logged.lines().collect();
+    assert_eq!(
+        lines.len(),
+        2,
+        "must invoke cargo metadata for both lockfiles: {logged}"
+    );
+    for line in lines {
+        assert!(
+            !line.contains("--locked"),
+            "must not pass --locked when local patch config is present: {line}"
+        );
+        assert!(
+            line.contains("--config") && line.contains(".cargo/config.local.toml"),
+            "must pass --config .cargo/config.local.toml: {line}"
+        );
+    }
+}
+
+/// Without any sibling ojas patch table (whether `.cargo/config.local.toml` is
+/// absent or contains unrelated settings), `check_siblings.sh` must retain `--locked`.
+#[test]
+fn without_patch_config_keeps_locked() {
+    let (parent, dir) = nested_workspace_fixture("no-patch-keeps-locked", false);
+    let log_path = parent.join("cargo.args");
+    let fake_cargo = format!(
+        "#!/usr/bin/env bash\n\
+         echo \"$*\" >> \"{}\"\n\
+         exit 0\n",
+        log_path.display()
+    );
+    let bin_dir = install_fake_cargo(&parent, &fake_cargo);
+
+    // Case 1: no .cargo/config.local.toml at all.
+    let ran = run_with_path(&dir, &dir.join("scripts/check_siblings.sh"), &[], &bin_dir);
+    assert_eq!(ran.code, 0, "must pass: {}", ran.text);
+    assert!(
+        !ran.text.contains("detected sibling ojas patch"),
+        "must not claim a patch was detected: {}",
+        ran.text
+    );
+    let logged = fs::read_to_string(&log_path).expect("read cargo args log");
+    let lines: Vec<&str> = logged.lines().collect();
+    assert_eq!(lines.len(), 2, "must resolve both lockfiles: {logged}");
+    for line in lines {
+        assert!(line.contains("--locked"), "must retain --locked: {line}");
+        assert!(!line.contains("--config"), "must not pass --config: {line}");
+    }
+
+    // Case 2: .cargo/config.local.toml exists without the ojas.git patch table.
+    fs::write(&log_path, "").expect("clear log");
+    fs::write(dir.join(".cargo/config.local.toml"), "[build]\njobs = 4\n").expect("write non-patch local config");
+    let ran = run_with_path(&dir, &dir.join("scripts/check_siblings.sh"), &[], &bin_dir);
+    assert_eq!(ran.code, 0, "must pass: {}", ran.text);
+    assert!(
+        !ran.text.contains("detected sibling ojas patch"),
+        "unrelated local config must not drop --locked: {}",
+        ran.text
+    );
+    let logged = fs::read_to_string(&log_path).expect("read cargo args log");
+    let lines: Vec<&str> = logged.lines().collect();
+    assert_eq!(lines.len(), 2, "must resolve both lockfiles: {logged}");
+    for line in lines {
+        assert!(
+            line.contains("--locked"),
+            "must retain --locked for non-patch local config: {line}"
+        );
+        assert!(
+            line.contains("--config") && line.contains(".cargo/config.local.toml"),
+            "must still pass --config .cargo/config.local.toml: {line}"
+        );
+    }
+}
+
+/// `scripts/bootstrap_workspace.sh` creates `.cargo/config.local.toml` from the
+/// template, runs `check_siblings.sh` successfully without `--locked`, preserves
+/// user edits unless `--force` is passed, and overwrites when `--force` is passed.
+#[test]
+fn bootstrap_workspace_creates_local_config_and_runs_preflight() {
+    let (parent, dir) = nested_workspace_fixture("bootstrap-e2e", true);
+    let log_path = parent.join("cargo.args");
+    let fake_cargo = format!(
+        "#!/usr/bin/env bash\n\
+         echo \"$*\" >> \"{}\"\n\
+         for arg in \"$@\"; do\n\
+           if [ \"$arg\" = \"--locked\" ]; then\n\
+             echo \"error: cannot update the lock file because --locked was passed\" >&2\n\
+             exit 1\n\
+           fi\n\
+         done\n\
+         exit 0\n",
+        log_path.display()
+    );
+    let bin_dir = install_fake_cargo(&parent, &fake_cargo);
+
+    let bootstrap = dir.join("scripts/bootstrap_workspace.sh");
+    let local_cfg = dir.join(".cargo/config.local.toml");
+    let template_body = fs::read_to_string(dir.join(".cargo/config.local.toml.example")).expect("read template");
+
+    // Initial bootstrap creates .cargo/config.local.toml and passes preflight.
+    let ran = run_with_path(&dir, &bootstrap, &[], &bin_dir);
+    assert_eq!(ran.code, 0, "bootstrap must succeed: {}", ran.text);
+    assert!(
+        ran.text.contains("wrote .cargo/config.local.toml"),
+        "must report writing local config: {}",
+        ran.text
+    );
+    assert!(
+        ran.text.contains("==> siblings ok"),
+        "must reach siblings ok: {}",
+        ran.text
+    );
+    assert_eq!(
+        fs::read_to_string(&local_cfg).expect("read generated local config"),
+        template_body
+    );
+
+    // Re-running without --force must preserve user customizations.
+    let customized = format!("{template_body}# user-custom\n");
+    fs::write(&local_cfg, &customized).expect("write custom local config");
+    let ran = run_with_path(&dir, &bootstrap, &[], &bin_dir);
+    assert_eq!(ran.code, 0, "re-run must succeed: {}", ran.text);
+    assert!(
+        ran.text.contains("keeping existing .cargo/config.local.toml"),
+        "must report keeping existing file: {}",
+        ran.text
+    );
+    assert_eq!(
+        fs::read_to_string(&local_cfg).expect("read preserved local config"),
+        customized
+    );
+
+    // Re-running with --force overwrites from template.
+    let ran = run_with_path(&dir, &bootstrap, &["--force"], &bin_dir);
+    assert_eq!(ran.code, 0, "--force must succeed: {}", ran.text);
+    assert!(
+        ran.text.contains("wrote .cargo/config.local.toml"),
+        "must report overwriting local config: {}",
+        ran.text
+    );
+    assert_eq!(
+        fs::read_to_string(&local_cfg).expect("read overwritten local config"),
+        template_body
+    );
+}
+
+/// `scripts/bootstrap_workspace.sh` fails cleanly before writing
+/// `.cargo/config.local.toml` when the sibling `../ojas` checkout is missing.
+#[test]
+fn bootstrap_workspace_fails_when_sibling_ojas_is_missing() {
+    let (_parent, dir) = nested_workspace_fixture("bootstrap-missing-ojas", false);
+    let out = Command::new(dir.join("scripts/bootstrap_workspace.sh"))
+        .current_dir(&dir)
+        .output()
+        .expect("run bootstrap_workspace.sh");
+    let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
+    text.push_str(&String::from_utf8_lossy(&out.stderr));
+    assert_eq!(
+        out.status.code().unwrap_or(-1),
+        1,
+        "must fail when ../ojas is absent: {text}"
+    );
+    assert!(
+        text.contains("sibling ojas checkout not found"),
+        "must name missing sibling ojas: {text}"
+    );
+    assert!(
+        !dir.join(".cargo/config.local.toml").exists(),
+        "must not write .cargo/config.local.toml when sibling ojas is missing"
+    );
+}
+
+/// When `cargo metadata` fails to resolve an `ojas-*` crate without a local
+/// config, `check_siblings.sh` must point to the git patch table and
+/// `./scripts/bootstrap_workspace.sh` (not `[patch.crates-io]`).
+#[test]
+fn missing_ojas_error_points_to_git_patch_and_bootstrap() {
+    let (parent, dir) = nested_workspace_fixture("missing-ojas-guidance", false);
+    let fake_cargo = "#!/usr/bin/env bash\n\
+         echo 'error: no matching package named `ojas-core` found' >&2\n\
+         exit 101\n";
+    let bin_dir = install_fake_cargo(&parent, fake_cargo);
+
+    let ran = run_with_path(&dir, &dir.join("scripts/check_siblings.sh"), &[], &bin_dir);
+    assert_eq!(ran.code, 1, "must fail: {}", ran.text);
+    assert!(
+        ran.text.contains("[patch.\"https://github.com/bharathvbcr/ojas.git\"]"),
+        "must name git patch table: {}",
+        ran.text
+    );
+    assert!(
+        ran.text.contains("./scripts/bootstrap_workspace.sh"),
+        "must point to bootstrap_workspace.sh: {}",
+        ran.text
+    );
+    assert!(
+        !ran.text.contains("patch.crates-io"),
+        "must not mention stale patch.crates-io: {}",
+        ran.text
+    );
+}

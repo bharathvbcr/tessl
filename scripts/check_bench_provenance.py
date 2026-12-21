@@ -41,9 +41,23 @@ ALLOWED_INDEX_FILES = {
     "PROVENANCE.md",
 }
 
+TEMPLATE_RESULT_NAMES = {
+    "RESULT.json",
+    "gemm_paired_head",
+    "panel_walk_head",
+}
+
 RESULT_PATH_RE = re.compile(r"bench/results/([A-Za-z0-9_./-]+)")
 IMPORTED_ITEM_RE = re.compile(r"^\s*-\s*`([^`]+)`\s*$")
 HEX64_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+SIBLING_REPO_PATH_RE = re.compile(r"(?:^|[\s\"'`(>./])((?:SpikeTrack|gemma-metal)/[^\s\"'`)>]*)")
+CLAIM_ID_RE = re.compile(r"\bclaim:([a-z0-9][a-z0-9._-]*)\b")
+VERIFIED_BADGE_RE = re.compile(r"\[V\]")
+CODE_SPAN_V_RE = re.compile(r"`[^`]*\[V\][^`]*`")
+ACTIVE_SPEEDUP_RE = re.compile(
+    r"(?:\b\d+(?:\.\d+)?\s*[×x]\b|\b\d[\d,]*(?:\.\d+)?\s*GFLOP/s\b|\b\d+(?:\.\d+)?%\s+of\s+(?:the\s+)?(?:bandwidth|peak))",
+    re.IGNORECASE,
+)
 
 GFLOPS_CLAIM_RE = re.compile(r"\b\d[\d,]*(?:\.\d+)?\s*GFLOP/s\b", re.IGNORECASE)
 SPEEDUP_ROW_RE = re.compile(r"(?:\b\d+(?:\.\d+)?\s*[×x]\b|\+\d+(?:\.\d+)?%)")
@@ -365,67 +379,215 @@ def _is_table_separator(line: str) -> bool:
     return all(bool(c) and set(c) <= set("-: ") for c in cells)
 
 
-def check_readme_provenance(
-    root: Path,
-    readme_path: Path | None = None,
-    provenance_path: Path | None = None,
-) -> list[str]:
-    """Run all provenance checks and return a list of error strings (empty on pass)."""
-    readme_path = readme_path or (root / "README.md")
-    provenance_path = provenance_path or (root / "bench/results/PROVENANCE.md")
+def discover_docs(root: Path) -> list[Path]:
+    """Recursively discover README.md and all docs/**/*.md files under root."""
+    docs: list[Path] = []
+    readme = root / "README.md"
+    if readme.is_file():
+        docs.append(readme)
+    docs_dir = root / "docs"
+    if docs_dir.is_dir():
+        for path in sorted(docs_dir.rglob("*.md")):
+            if path.is_file():
+                docs.append(path)
+    return docs
 
+
+def _resolve_result_artifact(root: Path, rel: str) -> Path | None:
+    """Resolve bench/results/<rel> (supporting stem refs when .json/.txt/.svg exist)."""
+    cleaned = rel.rstrip(".,;:)")
+    base = root / "bench" / "results" / cleaned
+    if base.is_file() or base.is_dir():
+        return base
+    for ext in (".json", ".txt", ".svg", ".md"):
+        cand = root / "bench" / "results" / f"{cleaned}{ext}"
+        if cand.is_file():
+            return cand
+    return None
+
+
+def _is_template_result_ref(rel: str) -> bool:
+    cleaned = rel.rstrip(".,;:)")
+    if cleaned.endswith("_"):
+        return True
+    name = Path(cleaned).name
+    return name in TEMPLATE_RESULT_NAMES
+
+
+def validate_claims_manifest(
+    root: Path, imported_names: set[str]
+) -> tuple[dict[str, dict[str, Any]], dict[str, str], dict[str, str], list[str]]:
+    """Load and validate bench/claims.json if present."""
+    claims_by_id: dict[str, dict[str, Any]] = {}
+    verified_artifacts: dict[str, str] = {}
+    retracted_artifacts: dict[str, str] = {}
     errors: list[str] = []
-    if not readme_path.is_file():
-        return [f"README not found: {readme_path}"]
+
+    manifest_path = root / "bench" / "claims.json"
+    if not manifest_path.is_file():
+        return claims_by_id, verified_artifacts, retracted_artifacts, errors
 
     try:
-        imported_names = parse_imported_results(provenance_path)
-    except ValueError as exc:
-        return [str(exc)]
+        data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        return claims_by_id, verified_artifacts, retracted_artifacts, [
+            f"bench/claims.json: invalid JSON ({exc})"
+        ]
 
-    readme_text = readme_path.read_text(encoding="utf-8")
+    if not isinstance(data, dict):
+        return claims_by_id, verified_artifacts, retracted_artifacts, [
+            "bench/claims.json: top-level JSON must be an object"
+        ]
 
-    # Global check across the entire README for retired or imported artifact citations.
-    for lineno, line in enumerate(readme_text.splitlines(), start=1):
-        for match in RESULT_PATH_RE.finditer(line):
-            rel = match.group(1)
+    if data.get("schema_version") != 1:
+        errors.append(
+            f"bench/claims.json: unsupported schema_version {data.get('schema_version')!r} (expected 1)"
+        )
+
+    claims = data.get("claims")
+    if not isinstance(claims, list) or not claims:
+        errors.append("bench/claims.json: 'claims' must be a non-empty list")
+        return claims_by_id, verified_artifacts, retracted_artifacts, errors
+
+    for idx, entry in enumerate(claims):
+        if not isinstance(entry, dict):
+            errors.append(f"bench/claims.json: claims[{idx}] must be an object")
+            continue
+        cid = entry.get("id")
+        if not isinstance(cid, str) or not cid.strip():
+            errors.append(f"bench/claims.json: claims[{idx}] missing non-empty 'id'")
+            continue
+        cid = cid.strip()
+        if cid in claims_by_id:
+            errors.append(f"bench/claims.json: duplicate claim id {cid!r}")
+            continue
+        claims_by_id[cid] = entry
+
+        summary = entry.get("summary")
+        if not isinstance(summary, str) or not summary.strip():
+            errors.append(f"bench/claims.json: claim {cid!r} missing 'summary'")
+
+        doc_list = entry.get("docs", [])
+        if isinstance(doc_list, list):
+            for doc_rel in doc_list:
+                if not isinstance(doc_rel, str) or not (root / doc_rel).is_file():
+                    errors.append(
+                        f"bench/claims.json: claim {cid!r} references missing doc {doc_rel!r}"
+                    )
+
+        status = entry.get("status")
+        evidence = entry.get("evidence")
+        extra_artifacts = entry.get("artifacts", [])
+        if not isinstance(extra_artifacts, list):
+            extra_artifacts = []
+
+        if status == "verified":
+            if not isinstance(evidence, str) or not evidence.startswith("bench/results/"):
+                errors.append(
+                    f"bench/claims.json: verified claim {cid!r} must provide a bench/results/ evidence path"
+                )
+                continue
+            rel = evidence[len("bench/results/") :]
             fname = Path(rel).name
             if fname in RETIRED_ARTIFACTS:
                 errors.append(
-                    f"README.md:{lineno}: cites retired artifact bench/results/{rel}"
+                    f"bench/claims.json: verified claim {cid!r} cites retired artifact {evidence}"
                 )
-            elif fname in imported_names:
+                continue
+            ev_path = root / evidence
+            if ev_path.suffix == ".txt":
+                json_target = ev_path.with_suffix(".json")
+                json_label = str(Path(evidence).with_suffix(".json"))
+            else:
+                json_target = ev_path
+                json_label = evidence
+            art_errors = validate_evidence_json(json_target, imported_names, f"bench/claims.json:{cid} ({json_label})")
+            if art_errors:
+                errors.extend(art_errors)
+            else:
+                verified_artifacts[evidence] = cid
+                verified_artifacts[json_label] = cid
+                for extra in extra_artifacts:
+                    if isinstance(extra, str):
+                        verified_artifacts[extra] = cid
+        elif status == "retracted":
+            reason = entry.get("retracted_reason")
+            if not isinstance(reason, str) or not reason.strip():
                 errors.append(
-                    f"README.md:{lineno}: cites imported unverified artifact bench/results/{rel} "
-                    f"(listed in bench/results/PROVENANCE.md)"
+                    f"bench/claims.json: retracted claim {cid!r} missing 'retracted_reason'"
                 )
+            if isinstance(evidence, str) and evidence:
+                retracted_artifacts[evidence] = cid
+            for extra in extra_artifacts:
+                if isinstance(extra, str):
+                    retracted_artifacts[extra] = cid
+        elif status == "refused":
+            if not isinstance(evidence, str) or not evidence.startswith("bench/results/"):
+                errors.append(
+                    f"bench/claims.json: refused claim {cid!r} must provide a bench/results/ verdict artifact"
+                )
+                continue
+            ev_path = root / evidence
+            if not ev_path.is_file() or not _is_refusal_verdict_file(ev_path, ""):
+                errors.append(
+                    f"bench/claims.json: refused claim {cid!r} evidence {evidence} is missing or not a refusal verdict"
+                )
+        else:
+            errors.append(
+                f"bench/claims.json: claim {cid!r} has invalid status {status!r} "
+                f"(expected 'verified', 'retracted', or 'refused')"
+            )
 
-    sections, marker_errors = extract_marked_sections(readme_text)
-    errors.extend(marker_errors)
+    return claims_by_id, verified_artifacts, retracted_artifacts, errors
+
+
+def _check_marked_sections(
+    root: Path,
+    doc_label: str,
+    doc_text: str,
+    imported_names: set[str],
+    require_markers: bool,
+    retracted_artifacts: dict[str, str],
+) -> list[str]:
+    """Validate <!-- bench-provenance:begin --> ... <!-- bench-provenance:end --> blocks."""
+    errors: list[str] = []
+    if not require_markers and BEGIN_MARKER not in doc_text and END_MARKER not in doc_text:
+        return errors
+
+    sections, marker_errors = extract_marked_sections(doc_text)
+    errors.extend(
+        e.replace("README.md", doc_label, 1) if e.startswith("README.md") else f"{doc_label}: {e}"
+        for e in marker_errors
+    )
     if not sections:
         return errors
 
     for idx, section in enumerate(sections, start=1):
         validated_json_artifacts: set[str] = set()
 
-        # Validate every bench/results/ citation inside the marked section.
         for match in RESULT_PATH_RE.finditer(section):
-            rel = match.group(1)
+            rel = match.group(1).rstrip(".,;:)")
             fname = Path(rel).name
             if fname in ALLOWED_INDEX_FILES:
                 continue
             if fname in RETIRED_ARTIFACTS or fname in imported_names:
-                # Already reported by the global scan above.
+                continue
+
+            full_rel = f"bench/results/{rel}"
+            if full_rel in retracted_artifacts:
+                errors.append(
+                    f"{doc_label} marked section #{idx}: {full_rel} backs retracted claim "
+                    f"{retracted_artifacts[full_rel]!r} in bench/claims.json"
+                )
                 continue
 
             artifact_path = root / "bench" / "results" / rel
             if not artifact_path.is_file():
                 errors.append(
-                    f"marked section #{idx}: cited artifact bench/results/{rel} does not exist"
+                    f"{doc_label} marked section #{idx}: cited artifact bench/results/{rel} does not exist"
                 )
                 continue
 
-            # Grab surrounding line for refusal-verdict context.
             line_start = section.rfind("\n", 0, match.start()) + 1
             line_end = section.find("\n", match.end())
             if line_end == -1:
@@ -442,7 +604,7 @@ def check_readme_provenance(
                 candidate = artifact_path.with_suffix(".json")
                 if not candidate.is_file():
                     errors.append(
-                        f"marked section #{idx}: bench/results/{rel} has no sibling "
+                        f"{doc_label} marked section #{idx}: bench/results/{rel} has no sibling "
                         f"bench_paired --evidence JSON artifact ({candidate.name})"
                     )
                     continue
@@ -450,7 +612,7 @@ def check_readme_provenance(
                 json_label = f"bench/results/{Path(rel).with_suffix('.json')}"
             else:
                 errors.append(
-                    f"marked section #{idx}: unsupported artifact type bench/results/{rel} "
+                    f"{doc_label} marked section #{idx}: unsupported artifact type bench/results/{rel} "
                     f"(expected .json evidence artifact)"
                 )
                 continue
@@ -462,24 +624,21 @@ def check_readme_provenance(
                 else:
                     validated_json_artifacts.add(json_label)
 
-        # Check that no table row or prose paragraph in a marked section makes
-        # quantitative throughput/speedup claims without a passing JSON artifact.
         paragraphs = re.split(r"\n\s*\n", section)
         for para in paragraphs:
             stripped = para.strip()
             if not stripped:
                 continue
             para_cites = {
-                f"bench/results/{Path(m.group(1)).with_suffix('.json')}"
+                f"bench/results/{Path(m.group(1).rstrip('.,;:)')).with_suffix('.json')}"
                 for m in RESULT_PATH_RE.finditer(para)
-                if Path(m.group(1)).name not in ALLOWED_INDEX_FILES
-                and not Path(m.group(1)).name.endswith("_verdict.txt")
+                if Path(m.group(1).rstrip(".,;:)")).name not in ALLOWED_INDEX_FILES
+                and not Path(m.group(1).rstrip(".,;:)")).name.endswith("_verdict.txt")
             }
             para_has_passing_evidence = bool(para_cites & validated_json_artifacts)
 
             lines = stripped.splitlines()
             if lines[0].lstrip().startswith("|"):
-                # Markdown table: inspect data rows (skip header + separator).
                 for row_idx, row in enumerate(lines):
                     if row_idx == 0 or _is_table_separator(row):
                         continue
@@ -489,18 +648,17 @@ def check_readme_provenance(
                         continue
                     if GFLOPS_CLAIM_RE.search(row) or SPEEDUP_ROW_RE.search(row):
                         row_cites = {
-                            f"bench/results/{Path(m.group(1)).with_suffix('.json')}"
+                            f"bench/results/{Path(m.group(1).rstrip('.,;:)')).with_suffix('.json')}"
                             for m in RESULT_PATH_RE.finditer(row)
-                            if Path(m.group(1)).name not in ALLOWED_INDEX_FILES
-                            and not Path(m.group(1)).name.endswith("_verdict.txt")
+                            if Path(m.group(1).rstrip(".,;:)")).name not in ALLOWED_INDEX_FILES
+                            and not Path(m.group(1).rstrip(".,;:)")).name.endswith("_verdict.txt")
                         }
                         if not (row_cites & validated_json_artifacts) and not para_has_passing_evidence:
                             errors.append(
-                                f"marked section #{idx}: table row publishes quantitative claim "
+                                f"{doc_label} marked section #{idx}: table row publishes quantitative claim "
                                 f"without a passing committed --evidence JSON artifact: {row.strip()}"
                             )
             else:
-                # Prose paragraph: flag throughput or explicit speedup claims lacking evidence.
                 lower = stripped.lower()
                 if "retracted" in lower or "pending" in lower:
                     continue
@@ -508,16 +666,163 @@ def check_readme_provenance(
                     if not para_has_passing_evidence:
                         preview = " ".join(stripped.split())[:120]
                         errors.append(
-                            f"marked section #{idx}: paragraph publishes quantitative claim "
+                            f"{doc_label} marked section #{idx}: paragraph publishes quantitative claim "
                             f"without a passing committed --evidence JSON artifact: {preview!r}"
                         )
 
     return errors
 
 
+def _check_doc_lines(
+    root: Path,
+    doc_label: str,
+    doc_text: str,
+    imported_names: set[str],
+    claims_by_id: dict[str, dict[str, Any]],
+    verified_artifacts: dict[str, str],
+    retracted_artifacts: dict[str, str],
+    check_missing_results: bool,
+) -> list[str]:
+    """Run repo-wide provenance checks over every line of a markdown document."""
+    errors: list[str] = []
+    for lineno, line in enumerate(doc_text.splitlines(), start=1):
+        lower = line.lower()
+        is_retracted_note = "retracted" in lower or "superseded" in lower
+        line_has_verified_claim = False
+
+        # 1. Reject sibling-repo paths (SpikeTrack/, gemma-metal/).
+        for sm in SIBLING_REPO_PATH_RE.finditer(line):
+            errors.append(
+                f"{doc_label}:{lineno}: sibling-repo path {sm.group(1)!r} is not allowed in committed docs"
+            )
+
+        # 2. Validate claim:<id> references against bench/claims.json.
+        for cm in CLAIM_ID_RE.finditer(line):
+            cid = cm.group(1)
+            rec = claims_by_id.get(cid)
+            if rec is None:
+                errors.append(
+                    f"{doc_label}:{lineno}: unknown claim reference 'claim:{cid}' (not in bench/claims.json)"
+                )
+                continue
+            status = rec.get("status")
+            if status == "verified":
+                line_has_verified_claim = True
+            elif status == "retracted":
+                clean_line = CODE_SPAN_V_RE.sub("", line)
+                if not is_retracted_note and (
+                    VERIFIED_BADGE_RE.search(clean_line) or ACTIVE_SPEEDUP_RE.search(line)
+                ):
+                    errors.append(
+                        f"{doc_label}:{lineno}: retracted claim {cid!r} cited with active speedup or [V] label"
+                    )
+
+        # 3. Validate bench/results/ citations (retired, imported, retracted, missing).
+        for match in RESULT_PATH_RE.finditer(line):
+            rel = match.group(1).rstrip(".,;:)")
+            fname = Path(rel).name
+            full_rel = f"bench/results/{rel}"
+            if fname in ALLOWED_INDEX_FILES:
+                continue
+            if fname in RETIRED_ARTIFACTS:
+                errors.append(
+                    f"{doc_label}:{lineno}: cites retired artifact bench/results/{rel}"
+                )
+                continue
+            if fname in imported_names:
+                errors.append(
+                    f"{doc_label}:{lineno}: cites imported unverified artifact bench/results/{rel} "
+                    f"(listed in bench/results/PROVENANCE.md)"
+                )
+                continue
+            if full_rel in verified_artifacts:
+                line_has_verified_claim = True
+            if full_rel in retracted_artifacts and not is_retracted_note:
+                errors.append(
+                    f"{doc_label}:{lineno}: {full_rel} backs retracted claim "
+                    f"{retracted_artifacts[full_rel]!r} in bench/claims.json"
+                )
+            if check_missing_results and not _is_template_result_ref(rel):
+                if _resolve_result_artifact(root, rel) is None:
+                    errors.append(
+                        f"{doc_label}:{lineno}: cited artifact bench/results/{rel} does not exist"
+                    )
+
+        # 4. Reject unverified [V] labels unless backed by a verified manifest claim.
+        clean_line = CODE_SPAN_V_RE.sub("", line)
+        if VERIFIED_BADGE_RE.search(clean_line) and not line_has_verified_claim:
+            errors.append(
+                f"{doc_label}:{lineno}: unverified [V] label without a verified claim in bench/claims.json"
+            )
+
+    return errors
+
+
+def check_readme_provenance(
+    root: Path,
+    readme_path: Path | None = None,
+    provenance_path: Path | None = None,
+) -> list[str]:
+    """Run all provenance checks across README.md and docs/**/*.md (empty list on pass)."""
+    provenance_path = provenance_path or (root / "bench/results/PROVENANCE.md")
+
+    try:
+        imported_names = parse_imported_results(provenance_path)
+    except ValueError as exc:
+        return [str(exc)]
+
+    claims_by_id, verified_artifacts, retracted_artifacts, errors = validate_claims_manifest(
+        root, imported_names
+    )
+
+    if readme_path is not None:
+        if not readme_path.is_file():
+            return [f"README not found: {readme_path}"]
+        doc_paths = [readme_path]
+        primary_readme = readme_path
+    else:
+        primary_readme = root / "README.md"
+        if not primary_readme.is_file():
+            return [f"README not found: {primary_readme}"]
+        doc_paths = discover_docs(root)
+
+    for doc_path in doc_paths:
+        try:
+            doc_label = doc_path.relative_to(root).as_posix()
+        except ValueError:
+            doc_label = doc_path.name
+        doc_text = doc_path.read_text(encoding="utf-8")
+        is_primary_readme = doc_path.resolve() == primary_readme.resolve()
+
+        errors.extend(
+            _check_doc_lines(
+                root,
+                doc_label,
+                doc_text,
+                imported_names,
+                claims_by_id,
+                verified_artifacts,
+                retracted_artifacts,
+                check_missing_results=not is_primary_readme,
+            )
+        )
+        errors.extend(
+            _check_marked_sections(
+                root,
+                doc_label,
+                doc_text,
+                imported_names,
+                require_markers=is_primary_readme,
+                retracted_artifacts=retracted_artifacts,
+            )
+        )
+
+    return errors
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Verify README.md benchmark claims have valid --evidence provenance."
+        description="Verify README.md and docs/**/*.md benchmark claims have valid --evidence provenance."
     )
     parser.add_argument(
         "--root",
@@ -529,7 +834,7 @@ def main(argv: list[str] | None = None) -> int:
         "--readme",
         type=Path,
         default=None,
-        help="Path to README.md (default: <root>/README.md).",
+        help="Optional single markdown file to check instead of scanning README.md and docs/**/*.md.",
     )
     parser.add_argument(
         "--provenance",
@@ -539,6 +844,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
+    doc_count = 1 if args.readme is not None else len(discover_docs(args.root))
     errors = check_readme_provenance(args.root, args.readme, args.provenance)
     if errors:
         print("bench-provenance: FAILED", file=sys.stderr)
@@ -546,7 +852,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  - {err}", file=sys.stderr)
         return 1
 
-    print("bench-provenance: OK (all README.md performance sections verified)")
+    print(f"bench-provenance: OK ({doc_count} docs and bench/claims.json verified)")
     return 0
 
 

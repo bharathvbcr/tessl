@@ -168,7 +168,7 @@ Run from the repository root:
 ```sh
 cargo test --release --manifest-path Cargo.toml --lib -- --test-threads=1 --nocapture
 cargo test --release --manifest-path ../ojas/arch02/metal-native/Cargo.toml --lib -- --test-threads=1 --nocapture
-cargo test --release --manifest-path ../ojas/gemma-metal/Cargo.toml --lib -- --test-threads=1 --nocapture
+# External downstream Gemma consumer tests run in their own repository checkout.
 MTL_SHADER_VALIDATION=1 MTL_SHADER_VALIDATION_REPORT_TO_STDERR=1 MTL_SHADER_VALIDATION_ABORT_ON_FAULT=1 cargo test --release --manifest-path Cargo.toml --lib gemm::contract_tests -- --test-threads=1 --nocapture
 cargo test --release --manifest-path Cargo.toml --lib benchmark_simdgroup_zero_cost -- --ignored --test-threads=1 --nocapture
 ```
@@ -178,8 +178,8 @@ files were archived under `/tmp/mlsystems-gemma-test-artifacts`; pre-existing
 tracked reports were restored to avoid bundling unrelated test artifacts.
 Current tests do not replace tracked latest-slot files unless explicitly opted
 in, and test output remains `diagnostic_only`; retained snapshots without a
-fresh gated run are `historical_unverified`. See
-[`gemma-metal/docs/dev.md`](../../../ojas/gemma-metal/docs/dev.md#benchmark-artifact-writes).
+fresh gated run are `historical_unverified` (see the downstream Gemma consumer's
+benchmark artifact policy).
 
 ## Historical 2026-08-30 isolated performance measurement
 

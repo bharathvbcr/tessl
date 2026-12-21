@@ -1,16 +1,19 @@
 #!/usr/bin/env bash
 # Bootstrap a local tessl + sibling ojas workspace.
 #
-# Creates `.cargo/config.local.toml` from `.cargo/config.local.toml.example`
-# (never overwriting an existing user-customized file unless `--force` is
-# passed), validates that the sibling `../ojas` checkout exists, and runs
-# `./scripts/check_siblings.sh`.
+# Configures `[patch."https://github.com/bharathvbcr/ojas.git"]` overrides from
+# `.cargo/config.local.toml.example` (never overwriting an existing file unless
+# `--force` is passed), validates that the sibling `../ojas` checkout exists,
+# and runs `./scripts/check_siblings.sh`.
 #
 # Usage:
-#   ./scripts/bootstrap_workspace.sh [--force] [--network]
+#   ./scripts/bootstrap_workspace.sh [--parent | --local] [--force] [--network]
 #
 # Options:
-#   --force    Overwrite an existing `.cargo/config.local.toml` from the example template.
+#   --local    Write `.cargo/config.local.toml` for per-command `--config` use (default).
+#   --parent   Write `<parent>/.cargo/config.toml` (matching CI) so plain `cargo`
+#              commands resolve the sibling `ojas` checkout automatically.
+#   --force    Overwrite an existing target config file from the example template.
 #   --network  Pass `--network` to `./scripts/check_siblings.sh` (for cold Cargo caches).
 #   -h, --help Show this help message.
 
@@ -19,11 +22,30 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
+MODE=""
 FORCE=0
 CHECK_ARGS=()
 
 while [ $# -gt 0 ]; do
   case "$1" in
+    --local)
+      if [ "$MODE" = "parent" ]; then
+        echo "ERROR: --local and --parent are mutually exclusive" >&2
+        echo "usage: $0 [--parent | --local] [--force] [--network]" >&2
+        exit 2
+      fi
+      MODE="local"
+      shift
+      ;;
+    --parent)
+      if [ "$MODE" = "local" ]; then
+        echo "ERROR: --local and --parent are mutually exclusive" >&2
+        echo "usage: $0 [--parent | --local] [--force] [--network]" >&2
+        exit 2
+      fi
+      MODE="parent"
+      shift
+      ;;
     --force)
       FORCE=1
       shift
@@ -33,15 +55,17 @@ while [ $# -gt 0 ]; do
       shift
       ;;
     -h|--help)
-      sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *)
-      echo "usage: $0 [--force] [--network]" >&2
+      echo "usage: $0 [--parent | --local] [--force] [--network]" >&2
       exit 2
       ;;
   esac
 done
+
+MODE="${MODE:-local}"
 
 fail() {
   echo "ERROR: $*" >&2
@@ -50,7 +74,9 @@ fail() {
 
 TEMPLATE="$ROOT/.cargo/config.local.toml.example"
 LOCAL_CFG="$ROOT/.cargo/config.local.toml"
-OJAS_DIR="$ROOT/../ojas"
+PARENT_DIR="$(cd "$ROOT/.." && pwd)"
+PARENT_CFG="$PARENT_DIR/.cargo/config.toml"
+OJAS_DIR="$PARENT_DIR/ojas"
 
 [ -f "$TEMPLATE" ] || fail "missing template $TEMPLATE"
 
@@ -66,11 +92,21 @@ if [ ! -f "$OJAS_DIR/ojas-core/Cargo.toml" ] || [ ! -f "$OJAS_DIR/ojas-io/Cargo.
   exit 1
 fi
 
-if [ -f "$LOCAL_CFG" ] && [ "$FORCE" -ne 1 ]; then
-  echo "==> keeping existing .cargo/config.local.toml (pass --force to overwrite from template)"
+if [ "$MODE" = "parent" ]; then
+  if [ -f "$PARENT_CFG" ] && [ "$FORCE" -ne 1 ]; then
+    echo "==> keeping existing $PARENT_CFG (pass --force to overwrite from template)"
+  else
+    mkdir -p "$PARENT_DIR/.cargo"
+    sed 's|"\.\./ojas/|"ojas/|g' "$TEMPLATE" > "$PARENT_CFG"
+    echo "==> wrote $PARENT_CFG from .cargo/config.local.toml.example"
+  fi
 else
-  cp "$TEMPLATE" "$LOCAL_CFG"
-  echo "==> wrote .cargo/config.local.toml from .cargo/config.local.toml.example"
+  if [ -f "$LOCAL_CFG" ] && [ "$FORCE" -ne 1 ]; then
+    echo "==> keeping existing .cargo/config.local.toml (pass --force to overwrite from template)"
+  else
+    cp "$TEMPLATE" "$LOCAL_CFG"
+    echo "==> wrote .cargo/config.local.toml from .cargo/config.local.toml.example"
+  fi
 fi
 
 echo "==> running ./scripts/check_siblings.sh ${CHECK_ARGS[*]:-}"

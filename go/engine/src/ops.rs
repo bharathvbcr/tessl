@@ -8,8 +8,8 @@
 //! Gusset runs handlers on its own worker threads, so the model cannot be made
 //! on the Go side and passed in. The Go package opens one gusset handle with a
 //! pool of exactly one worker per loaded model; that worker's thread makes the
-//! runtime and the model in [`load`] and keeps them here, in this thread's
-//! slot, until [`free`] (or the thread's end) drops them. Every later call on
+//! runtime and the model in `load` and keeps them here, in this thread's
+//! slot, until `free` (or the thread's end) drops them. Every later call on
 //! that handle reaches the same worker, so the slot is the model.
 //!
 //! One worker is also the honest concurrency of the C ABI: `guarded` takes the

@@ -395,7 +395,7 @@ jobs:
           sed 's|"\.\./ojas/|"ojas/|g' .cargo/config.local.toml.example > ../.cargo/config.toml
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
-          components: clippy
+          components: clippy, llvm-tools
       - name: Sibling checkouts resolve (ojas)
         # The first thing in this job that touches cargo, and deliberately
         # ahead of rust-cache: that action's restore runs `cargo metadata`
@@ -567,7 +567,7 @@ jobs:
           sed 's|"\.\./ojas/|"ojas/|g' .cargo/config.local.toml.example > ../.cargo/config.toml
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
-          components: rustfmt
+          components: rustfmt, llvm-tools
       - name: Sibling checkouts resolve (ojas)
         # The first thing in this job that touches cargo, and deliberately
         # ahead of rust-cache: that action's restore runs `cargo metadata`
@@ -761,6 +761,9 @@ jobs:
           mkdir -p ../.cargo
           sed 's|"\.\./ojas/|"ojas/|g' .cargo/config.local.toml.example > ../.cargo/config.toml
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          # `make -C go device` strips the engine archive with rust-objcopy.
+          components: llvm-tools
       - name: Sibling checkouts resolve (ojas)
         # The first thing in this job that touches cargo, and deliberately
         # ahead of rust-cache: that action's restore runs `cargo metadata`

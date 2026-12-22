@@ -56,7 +56,8 @@ Since Go 1.27.4 the cgo flag check walks each `-L` directory and refuses any obj
 with an LTO section (`__LLVM,__bitcode`); every Rust staticlib has some, because
 the precompiled std members carry bitcode whatever the profile sets. `make engine`
 copies the archive with the bitcode removed (`engine/strip_bitcode.sh`, which needs
-Xcode's `ld` and `libtool`, as cgo does) into a directory that holds nothing else.
+an `objcopy` from LLVM: `rustup component add llvm-tools`) into a directory that
+holds nothing else.
 
 `ld: warning` lines about a duplicate `-lgusset` and about gusset's own
 `target/release` search paths are gusset's cgo flags meeting the archive's, and

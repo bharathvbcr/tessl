@@ -39,6 +39,18 @@ All notable changes to `tessl` are recorded here. The format follows
   kernels, under `Numerics::Fast` as well as `Numerics::Exact`. The caveat is
   now the same text in both modes.
 
+### Fixed
+
+- **The Go engine archive is stripped with `llvm-objcopy`, not `ld -r`**
+  (`go/engine/strip_bitcode.sh`). The script relied on Apple's linker dropping the
+  `__LLVM` segment; the one on GitHub's macos-26 image keeps it, so `make -C go unit`
+  failed there. Building the Go binding now needs an LLVM `objcopy`
+  (`rustup component add llvm-tools`). The check also covers `__LLVM,__cmdline`, which
+  Go refuses too.
+- **Eight counts in `scripts/hosted_tests.txt` were wrong**, and the hosted job stops at
+  the first mismatch. Six included `#[ignore]`d tests, which the runner does not count;
+  `ci_workflow_gates` and `gemm_parity` had gained tests since theirs were written.
+
 ## [0.3.0] — 2026-12-13
 
 Breaking Rust API, C-ABI, and toolchain release: `TESSL_ABI_VERSION` moves from

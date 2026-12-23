@@ -264,3 +264,75 @@ fn two_members_with_the_same_name_fail_instead_of_losing_one() {
     assert!(err.contains("more than once: one.o"), "stderr: {err}");
     assert!(!dir.join("stage/dup.a").exists());
 }
+
+/// The bitcode must go whatever Apple's linker does with it. The script used to
+/// relink each member with `ld -r`, and the ld on GitHub's macos-26 image kept the
+/// section. A stand-in `ld` that always fails shows the script no longer asks it.
+#[test]
+fn stripping_does_not_depend_on_the_linker() {
+    let dir = fixture("no_ld");
+    let out = run_with_shim(
+        &dir,
+        "ld",
+        "echo 'ld must not run' >&2; exit 1",
+        &["in/libfix.a", "stage/libfix.a"],
+    );
+    ok(out, "strip_bitcode.sh with a failing ld");
+    let listing = ok(run(&dir, "otool", &["-l", "stage/libfix.a"]), "otool -l");
+    // Go refuses the whole __LLVM segment, __cmdline included.
+    assert!(!listing.contains("__LLVM"), "an __LLVM section survived");
+    // The code is still there: a program that calls both members links and runs.
+    fs::write(
+        dir.join("main.c"),
+        "int one(void); int two(void); int main(void){return one()+two()-3;}\n",
+    )
+    .expect("write main.c");
+    ok(
+        run(
+            &dir,
+            "clang",
+            &["-arch", "arm64", "main.c", "stage/libfix.a", "-o", "main"],
+        ),
+        "linking the stripped archive",
+    );
+    ok(run(&dir, dir.join("main"), &[]), "running the linked program");
+}
+
+/// An objcopy that leaves the section in place is caught, not staged.
+#[test]
+fn an_objcopy_that_keeps_the_bitcode_fails_the_run() {
+    let dir = fixture("objcopy_keeps");
+    let tool = dir.join("keeps");
+    fs::write(
+        &tool,
+        "#!/bin/bash\n[ \"$1\" = --version ] && exit 0\ncp \"${@: -2:1}\" \"${@: -1}\"\n",
+    )
+    .expect("write stand-in objcopy");
+    ok(run(&dir, "chmod", &["+x", "keeps"]), "chmod");
+    let out = Command::new(script())
+        .args(["in/libfix.a", "stage/libfix.a"])
+        .current_dir(&dir)
+        .env("OBJCOPY", &tool)
+        .output()
+        .expect("run strip_bitcode.sh");
+    assert!(!out.status.success(), "surviving bitcode must fail the run");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("still has a bitcode section"), "stderr: {err}");
+    assert!(!dir.join("stage/libfix.a").exists());
+    assert!(leftovers(&dir.join("stage")).is_empty(), "work directory left behind");
+}
+
+#[test]
+fn an_objcopy_that_does_not_run_is_named() {
+    let dir = fixture("objcopy_missing");
+    let out = Command::new(script())
+        .args(["in/libfix.a", "stage/libfix.a"])
+        .current_dir(&dir)
+        .env("OBJCOPY", dir.join("nope"))
+        .output()
+        .expect("run strip_bitcode.sh");
+    assert!(!out.status.success(), "a missing $OBJCOPY must fail the run");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("does not run"), "stderr: {err}");
+    assert!(!dir.join("stage/libfix.a").exists());
+}

@@ -25,6 +25,19 @@ All notable changes to `tessl` are recorded here. The format follows
 
 ### Changed
 
+- **One barrier less per GDN chunk; idle scoring threads stop early**
+  (`kernels/qwen35_gdn.metal`, `kernels/qwen35_score.metal`). The chunked
+  GDN scan no longer ends each 64-token chunk with a threadgroup barrier:
+  the next chunk's first barrier already orders the state update before
+  anything reads it, and until then a thread writes only `Gc`/`Bc`, which
+  nothing reads after the chunk's last barrier. The state read-back takes
+  its own barrier unconditionally. In `qwen35_score_rows_*`, threads at or
+  past `n_ans` return after the last barrier instead of folding every
+  answer's logit for nothing. Both are bit-identical in the CPU emulator
+  (output hashes in every threadgroup order, AddressSanitizer and
+  ThreadSanitizer clean; removing the read-back barrier as well makes
+  ThreadSanitizer report a race). Not yet timed on device.
+
 - **`ojas-metal` strict `Numerics::Exact` refuses `rms_norm_forward` and
   `rms_norm_backward`** (`ojas-metal/src/backend.rs`,
   `ojas-metal/tests/core_exact_parity.rs`). Their `exact_rms_norm_*` kernels

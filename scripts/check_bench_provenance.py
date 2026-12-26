@@ -12,8 +12,8 @@ Validates that:
    passing bench_paired --evidence JSON artifact with valid provenance,
    methodology, even rounds >= 4, and ratio spreads <= 1.25x.
 4. No marked-section table row or prose paragraph publishes quantitative
-   throughput (GFLOP/s) or speedup claims without citing a passing committed
-   --evidence JSON artifact.
+   throughput (GFLOP/s), speedup, or bandwidth claims without citing a passing
+   committed --evidence JSON artifact. STRICT_DOCS are held to this throughout.
 
 Runs on hosted Linux and macOS CI runners using Python 3 stdlib only (no GPU,
 no PyTorch, no MLX).
@@ -41,6 +41,10 @@ ALLOWED_INDEX_FILES = {
     "PROVENANCE.md",
 }
 
+# Docs whose whole body is held to the marked-section rules, not only the text
+# between bench-provenance markers.
+STRICT_DOCS = ("docs/apple-silicon/fusion_and_placement.md",)
+
 TEMPLATE_RESULT_NAMES = {
     "RESULT.json",
     "gemm_paired_head",
@@ -52,8 +56,9 @@ IMPORTED_ITEM_RE = re.compile(r"^\s*-\s*`([^`]+)`\s*$")
 HEX64_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 SIBLING_REPO_PATH_RE = re.compile(r"(?:^|[\s\"'`(>./])((?:SpikeTrack|gemma-metal)/[^\s\"'`)>]*)")
 CLAIM_ID_RE = re.compile(r"\bclaim:([a-z0-9][a-z0-9._-]*)\b")
-VERIFIED_BADGE_RE = re.compile(r"\[V\]")
-CODE_SPAN_V_RE = re.compile(r"`[^`]*\[V\][^`]*`")
+PARENT_PATH_RE = re.compile(r"(?:^|[\s\"'`(>])((?:\.\./)+[A-Za-z0-9._/-]*)")
+VERIFIED_BADGE_RE = re.compile(r"\[V(?:\b[^\]]*)?\]")
+CODE_SPAN_V_RE = re.compile(r"`[^`]*\[V(?:\b[^\]]*)?\][^`]*`")
 ACTIVE_SPEEDUP_RE = re.compile(
     r"(?:\b\d+(?:\.\d+)?\s*[×x]\b|\b\d[\d,]*(?:\.\d+)?\s*GFLOP/s\b|\b\d+(?:\.\d+)?%\s+of\s+(?:the\s+)?(?:bandwidth|peak))",
     re.IGNORECASE,
@@ -61,8 +66,14 @@ ACTIVE_SPEEDUP_RE = re.compile(
 
 GFLOPS_CLAIM_RE = re.compile(r"\b\d[\d,]*(?:\.\d+)?\s*GFLOP/s\b", re.IGNORECASE)
 SPEEDUP_ROW_RE = re.compile(r"(?:\b\d+(?:\.\d+)?\s*[×x]\b|\+\d+(?:\.\d+)?%)")
+BANDWIDTH_CLAIM_RE = re.compile(
+    r"(?:\b\d+(?:\.\d+)?(?:\s*[-–]\s*\d+(?:\.\d+)?)?\s*%\s+of\s+(?:the\s+)?(?:\d[\d,.-]*\s*GB/s\s+)?(?:read\s+|memory\s+)?(?:bandwidth|ceiling)"
+    r"|\b\d+(?:\.\d+)?(?:\s*[-–]\s*\d+(?:\.\d+)?)?\s*GB/s\b)",
+    re.IGNORECASE,
+)
 SPEEDUP_PROSE_RE = re.compile(
-    r"\b\d+(?:\.\d+)?\s*[×x]\s+(?:faster|slower|of\s+tessl|the\s+exact|speedup)\b",
+    r"(?:\b\d+(?:\.\d+)?(?:\s*[-–]\s*\d+(?:\.\d+)?)?\s*[×x]\s+(?:faster|slower|of\s+(?:tessl|the\s+fp\d+|the\s+exact)|the\s+exact|the\s+frame|speedup)\b"
+    r"|\b(?:frame|necks?|trunk|seghead|head)\s+\d+(?:\.\d+)?(?:\s*[-–]\s*\d+(?:\.\d+)?)?\s*[×x](?!\w))",
     re.IGNORECASE,
 )
 
@@ -541,6 +552,133 @@ def validate_claims_manifest(
     return claims_by_id, verified_artifacts, retracted_artifacts, errors
 
 
+def _check_section(
+    root: Path,
+    section_label: str,
+    section: str,
+    imported_names: set[str],
+    retracted_artifacts: dict[str, str],
+) -> list[str]:
+    """Validate the artifact citations and quantitative claims of one block of text."""
+    errors: list[str] = []
+    validated_json_artifacts: set[str] = set()
+
+    for match in RESULT_PATH_RE.finditer(section):
+        rel = match.group(1).rstrip(".,;:)")
+        fname = Path(rel).name
+        if fname in ALLOWED_INDEX_FILES:
+            continue
+        if fname in RETIRED_ARTIFACTS or fname in imported_names:
+            continue
+
+        full_rel = f"bench/results/{rel}"
+        if full_rel in retracted_artifacts:
+            errors.append(
+                f"{section_label}: {full_rel} backs retracted claim "
+                f"{retracted_artifacts[full_rel]!r} in bench/claims.json"
+            )
+            continue
+
+        artifact_path = root / "bench" / "results" / rel
+        if not artifact_path.is_file():
+            errors.append(
+                f"{section_label}: cited artifact bench/results/{rel} does not exist"
+            )
+            continue
+
+        line_start = section.rfind("\n", 0, match.start()) + 1
+        line_end = section.find("\n", match.end())
+        if line_end == -1:
+            line_end = len(section)
+        surrounding = section[line_start:line_end]
+
+        if _is_refusal_verdict_file(artifact_path, surrounding):
+            continue
+
+        if artifact_path.suffix == ".json":
+            json_target = artifact_path
+            json_label = f"bench/results/{rel}"
+        elif artifact_path.suffix == ".txt":
+            candidate = artifact_path.with_suffix(".json")
+            if not candidate.is_file():
+                errors.append(
+                    f"{section_label}: bench/results/{rel} has no sibling "
+                    f"bench_paired --evidence JSON artifact ({candidate.name})"
+                )
+                continue
+            json_target = candidate
+            json_label = f"bench/results/{Path(rel).with_suffix('.json')}"
+        else:
+            errors.append(
+                f"{section_label}: unsupported artifact type bench/results/{rel} "
+                f"(expected .json evidence artifact)"
+            )
+            continue
+
+        if json_label not in validated_json_artifacts:
+            art_errors = validate_evidence_json(json_target, imported_names, json_label)
+            if art_errors:
+                errors.extend(art_errors)
+            else:
+                validated_json_artifacts.add(json_label)
+
+    paragraphs = re.split(r"\n\s*\n", section)
+    for para in paragraphs:
+        stripped = para.strip()
+        if not stripped:
+            continue
+        para_cites = {
+            f"bench/results/{Path(m.group(1).rstrip('.,;:)')).with_suffix('.json')}"
+            for m in RESULT_PATH_RE.finditer(para)
+            if Path(m.group(1).rstrip(".,;:)")).name not in ALLOWED_INDEX_FILES
+            and not Path(m.group(1).rstrip(".,;:)")).name.endswith("_verdict.txt")
+        }
+        para_has_passing_evidence = bool(para_cites & validated_json_artifacts)
+
+        lines = stripped.splitlines()
+        if lines[0].lstrip().startswith("|"):
+            for row_idx, row in enumerate(lines):
+                if row_idx == 0 or _is_table_separator(row):
+                    continue
+                if not row.lstrip().startswith("|"):
+                    continue
+                if _is_non_claim_table_row(row):
+                    continue
+                if (
+                    GFLOPS_CLAIM_RE.search(row)
+                    or SPEEDUP_ROW_RE.search(row)
+                    or BANDWIDTH_CLAIM_RE.search(row)
+                ):
+                    row_cites = {
+                        f"bench/results/{Path(m.group(1).rstrip('.,;:)')).with_suffix('.json')}"
+                        for m in RESULT_PATH_RE.finditer(row)
+                        if Path(m.group(1).rstrip(".,;:)")).name not in ALLOWED_INDEX_FILES
+                        and not Path(m.group(1).rstrip(".,;:)")).name.endswith("_verdict.txt")
+                    }
+                    if not (row_cites & validated_json_artifacts) and not para_has_passing_evidence:
+                        errors.append(
+                            f"{section_label}: table row publishes quantitative claim "
+                            f"without a passing committed --evidence JSON artifact: {row.strip()}"
+                        )
+        else:
+            lower = stripped.lower()
+            if "retracted" in lower or "pending" in lower:
+                continue
+            if (
+                GFLOPS_CLAIM_RE.search(stripped)
+                or SPEEDUP_PROSE_RE.search(stripped)
+                or BANDWIDTH_CLAIM_RE.search(stripped)
+            ):
+                if not para_has_passing_evidence:
+                    preview = " ".join(stripped.split())[:120]
+                    errors.append(
+                        f"{section_label}: paragraph publishes quantitative claim "
+                        f"without a passing committed --evidence JSON artifact: {preview!r}"
+                    )
+
+    return errors
+
+
 def _check_marked_sections(
     root: Path,
     doc_label: str,
@@ -548,9 +686,17 @@ def _check_marked_sections(
     imported_names: set[str],
     require_markers: bool,
     retracted_artifacts: dict[str, str],
+    strict: bool = False,
 ) -> list[str]:
-    """Validate <!-- bench-provenance:begin --> ... <!-- bench-provenance:end --> blocks."""
+    """Validate <!-- bench-provenance:begin --> ... <!-- bench-provenance:end --> blocks.
+
+    A strict doc is validated as one section covering its whole text.
+    """
     errors: list[str] = []
+    if strict:
+        return _check_section(
+            root, doc_label, doc_text, imported_names, retracted_artifacts
+        )
     if not require_markers and BEGIN_MARKER not in doc_text and END_MARKER not in doc_text:
         return errors
 
@@ -563,112 +709,15 @@ def _check_marked_sections(
         return errors
 
     for idx, section in enumerate(sections, start=1):
-        validated_json_artifacts: set[str] = set()
-
-        for match in RESULT_PATH_RE.finditer(section):
-            rel = match.group(1).rstrip(".,;:)")
-            fname = Path(rel).name
-            if fname in ALLOWED_INDEX_FILES:
-                continue
-            if fname in RETIRED_ARTIFACTS or fname in imported_names:
-                continue
-
-            full_rel = f"bench/results/{rel}"
-            if full_rel in retracted_artifacts:
-                errors.append(
-                    f"{doc_label} marked section #{idx}: {full_rel} backs retracted claim "
-                    f"{retracted_artifacts[full_rel]!r} in bench/claims.json"
-                )
-                continue
-
-            artifact_path = root / "bench" / "results" / rel
-            if not artifact_path.is_file():
-                errors.append(
-                    f"{doc_label} marked section #{idx}: cited artifact bench/results/{rel} does not exist"
-                )
-                continue
-
-            line_start = section.rfind("\n", 0, match.start()) + 1
-            line_end = section.find("\n", match.end())
-            if line_end == -1:
-                line_end = len(section)
-            surrounding = section[line_start:line_end]
-
-            if _is_refusal_verdict_file(artifact_path, surrounding):
-                continue
-
-            if artifact_path.suffix == ".json":
-                json_target = artifact_path
-                json_label = f"bench/results/{rel}"
-            elif artifact_path.suffix == ".txt":
-                candidate = artifact_path.with_suffix(".json")
-                if not candidate.is_file():
-                    errors.append(
-                        f"{doc_label} marked section #{idx}: bench/results/{rel} has no sibling "
-                        f"bench_paired --evidence JSON artifact ({candidate.name})"
-                    )
-                    continue
-                json_target = candidate
-                json_label = f"bench/results/{Path(rel).with_suffix('.json')}"
-            else:
-                errors.append(
-                    f"{doc_label} marked section #{idx}: unsupported artifact type bench/results/{rel} "
-                    f"(expected .json evidence artifact)"
-                )
-                continue
-
-            if json_label not in validated_json_artifacts:
-                art_errors = validate_evidence_json(json_target, imported_names, json_label)
-                if art_errors:
-                    errors.extend(art_errors)
-                else:
-                    validated_json_artifacts.add(json_label)
-
-        paragraphs = re.split(r"\n\s*\n", section)
-        for para in paragraphs:
-            stripped = para.strip()
-            if not stripped:
-                continue
-            para_cites = {
-                f"bench/results/{Path(m.group(1).rstrip('.,;:)')).with_suffix('.json')}"
-                for m in RESULT_PATH_RE.finditer(para)
-                if Path(m.group(1).rstrip(".,;:)")).name not in ALLOWED_INDEX_FILES
-                and not Path(m.group(1).rstrip(".,;:)")).name.endswith("_verdict.txt")
-            }
-            para_has_passing_evidence = bool(para_cites & validated_json_artifacts)
-
-            lines = stripped.splitlines()
-            if lines[0].lstrip().startswith("|"):
-                for row_idx, row in enumerate(lines):
-                    if row_idx == 0 or _is_table_separator(row):
-                        continue
-                    if not row.lstrip().startswith("|"):
-                        continue
-                    if _is_non_claim_table_row(row):
-                        continue
-                    if GFLOPS_CLAIM_RE.search(row) or SPEEDUP_ROW_RE.search(row):
-                        row_cites = {
-                            f"bench/results/{Path(m.group(1).rstrip('.,;:)')).with_suffix('.json')}"
-                            for m in RESULT_PATH_RE.finditer(row)
-                            if Path(m.group(1).rstrip(".,;:)")).name not in ALLOWED_INDEX_FILES
-                            and not Path(m.group(1).rstrip(".,;:)")).name.endswith("_verdict.txt")
-                        }
-                        if not (row_cites & validated_json_artifacts) and not para_has_passing_evidence:
-                            errors.append(
-                                f"{doc_label} marked section #{idx}: table row publishes quantitative claim "
-                                f"without a passing committed --evidence JSON artifact: {row.strip()}"
-                            )
-            else:
-                lower = stripped.lower()
-                if "retracted" in lower or "pending" in lower:
-                    continue
-                if GFLOPS_CLAIM_RE.search(stripped) or SPEEDUP_PROSE_RE.search(stripped):
-                    if not para_has_passing_evidence:
-                        preview = " ".join(stripped.split())[:120]
-                        errors.append(
-                            f"{doc_label} marked section #{idx}: paragraph publishes quantitative claim "
-                            f"without a passing committed --evidence JSON artifact: {preview!r}"
-                        )
+        errors.extend(
+            _check_section(
+                root,
+                f"{doc_label} marked section #{idx}",
+                section,
+                imported_names,
+                retracted_artifacts,
+            )
+        )
 
     return errors
 
@@ -695,6 +744,13 @@ def _check_doc_lines(
             errors.append(
                 f"{doc_label}:{lineno}: sibling-repo path {sm.group(1)!r} is not allowed in committed docs"
             )
+
+        # A strict doc may not link out of this repository either.
+        for pm in PARENT_PATH_RE.finditer(line) if doc_label in STRICT_DOCS else ():
+            if pm.group(1).count("../") > doc_label.count("/"):
+                errors.append(
+                    f"{doc_label}:{lineno}: sibling-repo path {pm.group(1)!r} leaves this repository"
+                )
 
         # 2. Validate claim:<id> references against bench/claims.json.
         for cm in CLAIM_ID_RE.finditer(line):
@@ -814,6 +870,7 @@ def check_readme_provenance(
                 imported_names,
                 require_markers=is_primary_readme,
                 retracted_artifacts=retracted_artifacts,
+                strict=doc_label in STRICT_DOCS,
             )
         )
 

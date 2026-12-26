@@ -347,6 +347,126 @@ class ProvenanceCheckerTests(unittest.TestCase):
             errors = cbp.check_readme_provenance(tmp)
             self.assertTrue(any("unknown claim reference" in e for e in errors), errors)
 
+    def test_rejects_sibling_paths_in_fusion_and_placement(self) -> None:
+        cases = [
+            "See `../../../ojas/gemma-metal/DECISIONS.md` (D20).\n",
+            "Source: `SpikeTrack/bench/results/coreml-trunk/README.md`.\n",
+            "Measured in `ojas/gemma-metal/bench/results/gemv_fraction_of_peak_20261104/`.\n",
+        ]
+        for body in cases:
+            with tempfile.TemporaryDirectory() as td:
+                tmp = Path(td)
+                (tmp / "bench/results").mkdir(parents=True)
+                (tmp / "docs/apple-silicon").mkdir(parents=True)
+                (tmp / "bench/results/PROVENANCE.md").write_text(
+                    "# Imported\n- `gemv_q4_simd_m5pro.txt`\n", encoding="utf-8"
+                )
+                (tmp / "README.md").write_text(
+                    "<!-- bench-provenance:begin -->\nNo claims.\n<!-- bench-provenance:end -->\n",
+                    encoding="utf-8",
+                )
+                (tmp / "docs/apple-silicon/fusion_and_placement.md").write_text(body, encoding="utf-8")
+                errors = cbp.check_readme_provenance(tmp)
+                self.assertTrue(
+                    any("sibling" in e.lower() for e in errors),
+                    f"Expected sibling-path error for {body!r}, got: {errors}",
+                )
+
+    def test_rejects_verified_tag_without_passing_evidence_json(self) -> None:
+        cases = [
+            "### Where a compiled graph won [V]\n\nRetracted.\n",
+            "Retracted note [V] without any evidence artifact.\n",
+            "The segmentation head [V numbers, I cause] was faster.\n",
+        ]
+        for body in cases:
+            with tempfile.TemporaryDirectory() as td:
+                tmp = Path(td)
+                (tmp / "bench/results").mkdir(parents=True)
+                (tmp / "docs/apple-silicon").mkdir(parents=True)
+                (tmp / "bench/results/PROVENANCE.md").write_text(
+                    "# Imported\n- `gemv_q4_simd_m5pro.txt`\n", encoding="utf-8"
+                )
+                (tmp / "README.md").write_text(
+                    "<!-- bench-provenance:begin -->\nNo claims.\n<!-- bench-provenance:end -->\n",
+                    encoding="utf-8",
+                )
+                (tmp / "docs/apple-silicon/fusion_and_placement.md").write_text(body, encoding="utf-8")
+                errors = cbp.check_readme_provenance(tmp)
+                self.assertTrue(
+                    any("[V]" in e for e in errors),
+                    f"Expected [V] error for {body!r}, got: {errors}",
+                )
+
+    def test_rejects_imported_gemv_q4_snapshot_in_fusion_doc(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            (tmp / "bench/results").mkdir(parents=True)
+            (tmp / "docs/apple-silicon").mkdir(parents=True)
+            (tmp / "bench/results/PROVENANCE.md").write_text(
+                "# Imported\n- `gemv_q4_simd_m5pro.txt`\n", encoding="utf-8"
+            )
+            (tmp / "bench/results/gemv_q4_simd_m5pro.txt").write_text("imported", encoding="utf-8")
+            (tmp / "README.md").write_text(
+                "<!-- bench-provenance:begin -->\nNo claims.\n<!-- bench-provenance:end -->\n",
+                encoding="utf-8",
+            )
+            (tmp / "docs/apple-silicon/fusion_and_placement.md").write_text(
+                "Q4 GEMV streams at 83-89% of bandwidth ceiling (`bench/results/gemv_q4_simd_m5pro.txt`).\n",
+                encoding="utf-8",
+            )
+            errors = cbp.check_readme_provenance(tmp)
+            self.assertTrue(any("imported" in e.lower() for e in errors), errors)
+            self.assertTrue(any("quantitative claim" in e.lower() for e in errors), errors)
+
+    def test_rejects_unbacked_bandwidth_and_speedup_claims_in_fusion_doc(self) -> None:
+        cases = [
+            "Q4 GEMV streams 83-89% of the 275-281 GB/s read ceiling.\n",
+            "The necks and segmentation head are 2-4x faster as Core ML programs.\n",
+            "Running the trunk program takes frame 0.80x in fp32.\n",
+        ]
+        for body in cases:
+            with tempfile.TemporaryDirectory() as td:
+                tmp = Path(td)
+                (tmp / "bench/results").mkdir(parents=True)
+                (tmp / "docs/apple-silicon").mkdir(parents=True)
+                (tmp / "bench/results/PROVENANCE.md").write_text(
+                    "# Imported\n- `gemv_q4_simd_m5pro.txt`\n", encoding="utf-8"
+                )
+                (tmp / "README.md").write_text(
+                    "<!-- bench-provenance:begin -->\nNo claims.\n<!-- bench-provenance:end -->\n",
+                    encoding="utf-8",
+                )
+                (tmp / "docs/apple-silicon/fusion_and_placement.md").write_text(body, encoding="utf-8")
+                errors = cbp.check_readme_provenance(tmp)
+                self.assertTrue(
+                    any("quantitative claim" in e.lower() for e in errors),
+                    f"Expected quantitative claim error for {body!r}, got: {errors}",
+                )
+
+    def test_allows_retracted_wording_in_fusion_doc(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            (tmp / "bench/results").mkdir(parents=True)
+            (tmp / "docs/apple-silicon").mkdir(parents=True)
+            (tmp / "bench/results/PROVENANCE.md").write_text(
+                "# Imported\n- `gemv_q4_simd_m5pro.txt`\n", encoding="utf-8"
+            )
+            (tmp / "README.md").write_text(
+                "<!-- bench-provenance:begin -->\nNo claims.\n<!-- bench-provenance:end -->\n",
+                encoding="utf-8",
+            )
+            (tmp / "docs/apple-silicon/fusion_and_placement.md").write_text(
+                "# Fusion and placement\n\n"
+                "Earlier external SpikeTrack and gemma-metal figures are **retracted** pending quiet in-tree paired runs.\n\n"
+                "| region | status |\n"
+                "|---|---|\n"
+                "| ViT trunk | **Retracted** pending quiet in-tree paired run |\n\n"
+                "Imported snapshots in `bench/results/PROVENANCE.md` remain unverified.\n",
+                encoding="utf-8",
+            )
+            errors = cbp.check_readme_provenance(tmp)
+            self.assertEqual(errors, [], f"Expected clean retracted doc to pass, got: {errors}")
+
 
 class GemmPairedContractTests(unittest.TestCase):
     def test_help_and_syntax(self) -> None:

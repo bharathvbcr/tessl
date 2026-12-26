@@ -94,8 +94,13 @@ inline void score_rows_impl(
         }
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
+    // Only threads below n_ans store anything, and nothing below synchronises,
+    // so the rest stop here instead of folding the logits for nothing.
+    if (lid >= n_ans) {
+        return;
+    }
 
-    // n_ans is small (the host caps it); every thread folds it serially rather
+    // n_ans is small (the host caps it); every storing thread folds it serially rather
     // than paying two more reductions for a few dozen elements.
     // Seeded from the first valid logit rather than -INFINITY, which fast
     // math may treat as undefined. No valid answer leaves `any` false.

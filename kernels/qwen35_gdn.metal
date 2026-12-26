@@ -677,18 +677,17 @@ inline void gdn_scan_body(
                 simdgroup_store(acc[ct], S + kt * 8u * TLD + ct * 8u, TLD);
             }
         }
-        threadgroup_barrier(mem_flags::mem_threadgroup);
+        // No barrier here. Until the next chunk's barrier a thread only
+        // writes Gc/Bc, which nothing reads after this chunk's last barrier,
+        // and that barrier orders this update before the next chunk reads S.
     }
 
     if ((flags & 2u) != 0u) {
-        // With no chunks this reads the initialisation above. The init loop
-        // and this one use the same idx -> (kk, v) mapping, so each thread
-        // reads back only what it wrote and the barrier is not needed today;
-        // it is kept so this loop does not silently depend on the two
-        // mappings staying identical. It is uniform (nc is).
-        if (nc == 0u) {
-            threadgroup_barrier(mem_flags::mem_threadgroup);
-        }
+        // Orders the last chunk's S update (stored by other simdgroups)
+        // before this read-back. With no chunks it orders the initialisation
+        // above, whose idx -> (kk, v) mapping happens to match this loop's;
+        // kept so the read-back does not depend on that. Uniform (flags is).
+        threadgroup_barrier(mem_flags::mem_threadgroup);
         for (uint idx = lid; idx < GDN_DK * BV; idx += GDN_SCAN_THREADS) {
             const uint kk = idx / BV;
             const uint v = idx % BV;

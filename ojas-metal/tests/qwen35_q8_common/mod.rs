@@ -23,9 +23,68 @@ use ojas_model::qwen35::{
 };
 use ojas_model::{ActivationCheckpoint, DEFAULT_CE_CHUNK};
 
-use crate::common::Probe;
 use crate::qwen35_common::lora::{fixture_sites, FQ8};
 use crate::qwen35_common::{budget, spec, IGNORE, PREFIX};
+
+pub struct Probe<B: Backend> {
+    inner: B,
+    counts: std::sync::Mutex<std::collections::BTreeMap<&'static str, usize>>,
+}
+
+impl<B: Backend> Probe<B> {
+    pub fn new(inner: B) -> Self {
+        Self {
+            inner,
+            counts: std::sync::Mutex::new(std::collections::BTreeMap::new()),
+        }
+    }
+
+    pub fn count(&self, op: &'static str) -> usize {
+        self.counts.lock().unwrap().get(op).copied().unwrap_or(0)
+    }
+
+    fn gate(&self, op: &'static str) -> Result<(), ojas_core::OjasError> {
+        *self.counts.lock().unwrap().entry(op).or_insert(0) += 1;
+        Ok(())
+    }
+}
+
+use ojas_core::{forward_backend_keep, forward_backend_methods};
+
+impl<B: Backend> ojas_core::BackendCore for Probe<B> {
+    ojas_core::with_backend_methods!(
+        forward_backend_methods,
+        { self, self.inner, gate, forward_backend_keep, core }
+    );
+}
+
+impl<B: Backend> ojas_core::BackendFloat for Probe<B> {
+    ojas_core::with_backend_methods!(
+        forward_backend_methods,
+        { self, self.inner, gate, forward_backend_keep, float }
+    );
+}
+
+impl<B: Backend> ojas_core::BackendInt for Probe<B> {
+    ojas_core::with_backend_methods!(
+        forward_backend_methods,
+        { self, self.inner, gate, forward_backend_keep, int }
+    );
+}
+
+impl<B: Backend> ojas_core::BackendModule for Probe<B> {
+    ojas_core::with_backend_methods!(
+        forward_backend_methods,
+        { self, self.inner, gate, forward_backend_keep, module }
+    );
+}
+
+impl<B: Backend> ojas_core::BackendOptim for Probe<B> {
+    ojas_core::with_backend_methods!(
+        forward_backend_methods,
+        { self, self.inner, gate, forward_backend_keep, optim }
+    );
+}
 
 pub const Q8_DIR: &str = "qwen35_tiny_q8";
 pub const FQ8_DIR: &str = "qwen35_tiny_fq8";
@@ -87,12 +146,11 @@ pub fn q8_record() -> QuantizerRecord {
 
 /// The base file at `path` as an identity: its own name, its sha256 and `record`.
 pub fn identity_of(path: &Path, record: Option<QuantizerRecord>) -> BaseIdentity {
-    BaseIdentity {
-        file_name: path.file_name().unwrap().to_str().unwrap().to_string(),
-        sha256: file_sha256_hex(path).unwrap(),
-        shards: Vec::new(),
-        quantizer: record,
-    }
+    BaseIdentity::single(
+        path.file_name().unwrap().to_str().unwrap().to_string(),
+        file_sha256_hex(path).unwrap(),
+        record,
+    )
 }
 
 pub fn q8_identity() -> BaseIdentity {
@@ -214,7 +272,9 @@ pub fn wrapped_fields<V, W>(p: &Qwen35Params<V, W>) -> Vec<(String, &W)> {
             }
             MixerParams::Attention(m) => {
                 out.push((format!("layer{i}.attn.wq"), &m.wq));
-                out.push((format!("layer{i}.attn.wgate"), &m.wgate));
+                if let Some(wgate) = &m.wgate {
+                    out.push((format!("layer{i}.attn.wgate"), wgate));
+                }
                 out.push((format!("layer{i}.attn.wk"), &m.wk));
                 out.push((format!("layer{i}.attn.wv"), &m.wv));
                 out.push((format!("layer{i}.attn.wo"), &m.wo));
@@ -252,7 +312,7 @@ pub fn map_wrapped<V: Clone, W, X>(p: &Qwen35Params<V, W>, f: &mut impl FnMut(&W
                 }),
                 MixerParams::Attention(m) => MixerParams::Attention(AttnParams {
                     wq: f(&m.wq),
-                    wgate: f(&m.wgate),
+                    wgate: m.wgate.as_ref().map(&mut *f),
                     wk: f(&m.wk),
                     wv: f(&m.wv),
                     q_norm: m.q_norm.clone(),
@@ -268,6 +328,7 @@ pub fn map_wrapped<V: Clone, W, X>(p: &Qwen35Params<V, W>, f: &mut impl FnMut(&W
         .collect();
     Qwen35Params {
         embed: p.embed.clone(),
+        lm_head: p.lm_head.clone(),
         layers,
         norm: p.norm.clone(),
     }

@@ -8,8 +8,8 @@
 //! Gusset runs handlers on its own worker threads, so the model cannot be made
 //! on the Go side and passed in. The Go package opens one gusset handle with a
 //! pool of exactly one worker per loaded model; that worker's thread makes the
-//! runtime and the model in [`load`] and keeps them here, in this thread's
-//! slot, until [`free`] (or the thread's end) drops them. Every later call on
+//! runtime and the model in `load` and keeps them here, in this thread's
+//! slot, until `free` (or the thread's end) drops them. Every later call on
 //! that handle reaches the same worker, so the slot is the model.
 //!
 //! One worker is also the honest concurrency of the C ABI: `guarded` takes the
@@ -54,7 +54,12 @@ pub enum Fail {
     /// out through gusset's error path, not as a reply.
     Frame(String),
     /// tessl's refusal, with its status and message.
-    Tessl { status: i32, message: String },
+    Tessl {
+        /// Numeric status code returned by tessl's C ABI.
+        status: i32,
+        /// Human-readable error message from tessl.
+        message: String,
+    },
 }
 
 impl From<String> for Fail {

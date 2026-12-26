@@ -100,15 +100,18 @@ fn check_eps(eps: f32, what: &str) -> Result<(), String> {
 pub struct EmbedTables<'a> {
     /// `[vocab, dim]` f32.
     pub word: &'a GpuBuffer,
+    /// Vocabulary size (number of rows in `word`).
     pub vocab: u32,
     /// `[positions, dim]` f32; row `t` is added to token `t` of each sequence.
     pub pos: &'a GpuBuffer,
+    /// Maximum supported position index count (number of rows in `pos`).
     pub positions: u32,
     /// `[dim]` f32 added to every token: token type 0's row, or zeros for a
     /// model with no token types.
     pub type_row: &'a GpuBuffer,
     /// LayerNorm weight and bias, `[dim]` each.
     pub ln_w: &'a GpuBuffer,
+    /// Embedding LayerNorm bias buffer (`[dim]` `f32`).
     pub ln_b: &'a GpuBuffer,
 }
 
@@ -425,15 +428,23 @@ pub const MAX_LAYERS: u32 = 1024;
 /// The encoder's shapes, read from `config.json`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BertConfig {
+    /// Encoder architecture variant (BERT, RoBERTa, or DistilBERT).
     pub family: BertFamily,
+    /// Hidden representation width (`hidden_size`).
     pub hidden: u32,
+    /// Number of transformer encoder layers (`num_hidden_layers`).
     pub layers: u32,
+    /// Number of self-attention heads per layer (`num_attention_heads`).
     pub heads: u32,
+    /// Feed-forward intermediate width (`intermediate_size`).
     pub intermediate: u32,
+    /// Vocabulary size (`vocab_size`).
     pub vocab: u32,
+    /// Maximum position embedding table length (`max_position_embeddings`).
     pub max_positions: u32,
     /// Token-type rows (BERT's `type_vocab_size`); 0 for DistilBERT.
     pub type_vocab: u32,
+    /// Epsilon constant added to LayerNorm variance (`layer_norm_eps`).
     pub layer_norm_eps: f32,
 }
 
@@ -553,6 +564,7 @@ impl BertConfig {
         Ok(())
     }
 
+    /// Read and parse a `BertConfig` from a `config.json` file on disk.
     pub fn from_config_file(path: &std::path::Path) -> Result<Self, String> {
         let text = config_json::read_file(path)?;
         Self::from_config_json(&text).map_err(|e| format!("{}: {e}", path.display()))
@@ -824,6 +836,7 @@ impl BertSparseModel {
         })
     }
 
+    /// Parsed model architecture configuration.
     pub fn config(&self) -> &BertConfig {
         &self.cfg
     }

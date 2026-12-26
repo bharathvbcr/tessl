@@ -1,14 +1,15 @@
-//! The causal attention forward at head dim 512 (`ojas_attn_fwd_d512`, eight
+//! The attention forward at head dim 512 (`ojas_attn_fwd_d512`, eight
 //! simdgroups) and at 257 to 511, which pad onto it, against the CPU
 //! reference; and the paths that stay at 256, which refuse and name it.
 //!
 //! The 512 kernel is observed through `MetalBackend::kernel_dispatches` (read
 //! after `sync`, bf16 accumulation off): a forward at 512 or 320 dispatches it
-//! exactly once, and no other width's. Only `causal_sdpa_forward` reaches it.
-//! The backward, cached attention and general attention (`attention_forward`,
-//! `attention_forward_saving`, `attention_backward`) stop at
-//! `METAL_MAX_GENERAL_HEAD_DIM`; a non-causal 512 `attention_forward` runs on
-//! tessl's `encoder_attn` (`attention_general.rs`), not on this kernel.
+//! exactly once, and no other width's. `causal_sdpa_forward` reaches it, and
+//! since ojas `05a0bf6f` so does the general forward, `attention_forward`, up
+//! to `METAL_MAX_HEAD_DIM` (`general_forward_257_to_512_matches_cpu`). The
+//! backward, cached attention, `attention_forward_saving`,
+//! `attention_backward` and bf16 accumulation stop at
+//! `METAL_MAX_GENERAL_HEAD_DIM`.
 //!
 //! ## The tolerance
 //!
@@ -205,6 +206,100 @@ fn bf16_accumulation_above_256_is_refused() {
     assert_eq!(
         (m.kernel_dispatches(WIDE), m.kernel_dispatches("ojas_attn_fwd_bf16")),
         before
+    );
+}
+
+/// The general (bidirectional) forward, `attention_forward`, past 256: ojas
+/// `05a0bf6f` lets it take head dims up to 512 on the unified TensorOps
+/// forward. At 256, 257, 320 and 512, with `Tq != Tk`, plain, with key lengths
+/// and with an additive bias, it matches the CPU within this file's derived
+/// bound. A bias adds one rounding to each score (`s + b`), so the score term
+/// gains `u * (S + max|b|)` per implementation; key lengths only shorten the
+/// sums, so `T` stays the key count. Past 256 the call runs the 512 entry.
+/// What stays at 256 still refuses naming it: 513 names 512,
+/// `attention_forward_saving` at 257 names 256, and so does bf16 accumulation.
+#[test]
+fn general_forward_257_to_512_matches_cpu() {
+    let m = metal();
+    assert!(
+        m.has_tensorops(),
+        "the general forward past 256 runs on the TensorOps forward"
+    );
+    assert!(!m.bf16_accumulation());
+    let (b, h, tq, tk) = (2usize, 2usize, 17usize, 40usize);
+    let mut seed = 500;
+    for d in [256usize, 257, 320, 512] {
+        for variant in ["plain", "lens", "bias"] {
+            seed += 11;
+            let tag = format!("general d{d} {variant} Tq {tq} Tk {tk}");
+            let q = rand(&[b, h, tq, d], seed, 1.0);
+            let k = rand(&[b, h, tk, d], seed + 1, 1.0);
+            let v = rand(&[b, h, tk, d], seed + 2, 1.0);
+            let lens = (variant == "lens").then(|| host_u32(&[40, 9], &[2]));
+            let bias = (variant == "bias").then(|| rand(&[b, h, tq, tk], seed + 3, 0.5));
+            fn opts<'a>(bias: Option<&'a ojas_core::Tensor>, lens: Option<&'a ojas_core::Tensor>) -> AttentionOpts<'a> {
+                AttentionOpts {
+                    causal: false,
+                    bias,
+                    key_lens: lens,
+                    ..Default::default()
+                }
+            }
+            let want = ok(
+                &tag,
+                cpu().attention_forward(&q, &k, &v, opts(bias.as_ref(), lens.as_ref())),
+            );
+            let (dq, dk, dv) = (up(&m, &q), up(&m, &k), up(&m, &v));
+            let dlens = lens.as_ref().map(|t| up(&m, t));
+            let dbias = bias.as_ref().map(|t| up(&m, t));
+            ok("sync", m.sync());
+            let width = if d > 256 { WIDE } else { "ojas_attn_fwd_d256" };
+            let before = m.kernel_dispatches(width);
+            let got = ok(
+                &tag,
+                m.attention_forward(&dq, &dk, &dv, opts(dbias.as_ref(), dlens.as_ref())),
+            );
+            ok(&tag, m.sync());
+            assert!(m.kernel_dispatches(width) > before, "{tag}: {width} did not run");
+            let (mut atol, _) = bounds(&down(&q), &down(&k), &down(&v), tk, d);
+            if let Some(bt) = &bias {
+                let s = max_row_norm(&down(&q), d) * max_row_norm(&down(&k), d) / (d as f64).sqrt();
+                let b_max = down(bt).iter().map(|&x| f64::from(x).abs()).fold(0.0, f64::max);
+                let v_max = down(&v).iter().map(|&x| f64::from(x).abs()).fold(0.0, f64::max);
+                // One more rounding per score in each implementation, carried
+                // through p twice (shift and normalisation) as the score term is.
+                atol += 2.0 * v_max * 2.0 * U * (s + b_max);
+            }
+            println!("MAXERR {tag} of bound {atol:.3e}");
+            same_tensor(&tag, &got, &want, atol as f32, 0.0);
+        }
+    }
+    let wide = |d: usize| up(&m, &rand(&[1, 1, 4, d], d as u64, 1.0));
+    let general = || AttentionOpts {
+        causal: false,
+        ..Default::default()
+    };
+    let x513 = wide(513);
+    unsupported(
+        "general forward 513",
+        m.attention_forward(&x513, &x513, &x513, general()),
+        513,
+        512,
+    );
+    let x257 = wide(257);
+    unsupported(
+        "general saving forward 257",
+        m.attention_forward_saving(&x257, &x257, &x257, general()),
+        257,
+        256,
+    );
+    let bf16 = m.with_bf16_accumulation(true);
+    let y257 = up(&bf16, &rand(&[1, 1, 4, 257], 257, 1.0));
+    unsupported(
+        "bf16 general forward 257",
+        bf16.attention_forward(&y257, &y257, &y257, general()),
+        257,
+        256,
     );
 }
 

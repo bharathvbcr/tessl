@@ -504,21 +504,19 @@ fn test_empty_and_noncontiguous_tensor_rejections() {
         "upload of empty tensor must refuse: {upload_empty_err:?}"
     );
 
-    // Non-contiguous tensor upload
+    // Non-contiguous host tensor upload: since acef3d2 (#75) `upload`
+    // materializes a strided host view into a contiguous copy instead of
+    // refusing it (only a non-contiguous *mapped* view is refused, as
+    // Unsupported). The device tensor must hold the view's logical values.
     let t_2d = host(&[1.0, 2.0, 3.0, 4.0], &[2, 2]);
     let t_strided = t_2d.view(&[2, 2], &[1, 2], 0).expect("strided view");
     assert!(!t_strided.is_contiguous().expect("is_contiguous"));
-    let upload_strided_err = m.upload(&t_strided);
-    assert!(
-        matches!(
-            upload_strided_err,
-            Err(OjasError::Shape {
-                op: "MetalBackend::upload",
-                ..
-            })
-        ),
-        "upload of non-contiguous tensor must refuse: {upload_strided_err:?}"
-    );
+    let uploaded = m
+        .upload(&t_strided)
+        .unwrap_or_else(|e| panic!("upload of a non-contiguous host view must materialize: {e:?}"));
+    assert!(uploaded.is_contiguous().expect("is_contiguous"));
+    assert_eq!(uploaded.shape(), &[2, 2]);
+    assert_eq!(down(&uploaded), vec![1.0, 3.0, 2.0, 4.0], "transposed view values");
 
     // l2_normalize_forward unsupported epsilon
     let dev_x = up(&m, &host(&[1.0, 2.0, 3.0, 4.0], &[1, 4]));
@@ -712,7 +710,8 @@ fn test_budget_ledger_unmatched_release_and_capacity_error_parsing() {
             Some(OjasError::CapacityExceeded {
                 requested: 4096,
                 cap: 16384,
-                live: 16384
+                live: 16384,
+                ..
             })
         ),
         "capacity_error must parse LedgerRefused string into OjasError::CapacityExceeded: {parsed:?}"

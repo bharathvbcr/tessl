@@ -145,10 +145,13 @@ pub const MAX_TIMESTAMP_SECONDS: f64 = 1.0e9;
 /// Shape and masking rule of one [`encoder_attn`] call.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EncoderAttnDims {
+    /// Number of sequences in the batch.
     pub batch: u32,
     /// Padded sequence length: every row of Q/K/V/O holds `seq` positions.
     pub seq: u32,
+    /// Number of query attention heads.
     pub heads: u32,
+    /// Number of key/value attention heads (GQA).
     pub heads_kv: u32,
     /// 32, 64, 256 or 512 (the instantiated head dims).
     pub head_dim: u32,
@@ -776,22 +779,34 @@ fn elems(dims: &[u32], what: &str) -> Result<usize, String> {
 pub struct LayerSpec {
     /// `true`: the symmetric sliding window; `false`: every key.
     pub sliding: bool,
+    /// Per-head attention dimension for this layer.
     pub head_dim: u32,
+    /// Number of key/value heads for this layer.
     pub kv_heads: u32,
+    /// Rotary position embedding base frequency (`theta`) for this layer.
     pub rope_theta: f32,
 }
 
 /// The text encoder's shapes, read from `config.json` (`text_config`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct EmbedGemma2Config {
+    /// Transformer hidden dimension (`hidden_size`).
     pub hidden: u32,
+    /// Per-layer embedding dimension (`hidden_size_per_layer_input`).
     pub ple_dim: u32,
+    /// Feed-forward intermediate projection dimension (`intermediate_size`).
     pub intermediate: u32,
+    /// Token vocabulary size (`vocab_size`).
     pub vocab: u32,
+    /// Output sentence/document embedding dimension.
     pub embedding_dim: u32,
+    /// Number of query attention heads (`num_attention_heads`).
     pub q_heads: u32,
+    /// Sliding-window attention span in tokens.
     pub sliding_window: u32,
+    /// Epsilon added inside RMSNorm denominators.
     pub rms_norm_eps: f32,
+    /// Per-layer attention and RoPE specifications.
     pub layers: Vec<LayerSpec>,
     /// The special token ids the multimodal entry needs; each is `None` when
     /// `config.json` does not carry it (a text-only config).
@@ -809,18 +824,24 @@ pub struct SpecialTokens {
     pub pad: Option<u32>,
     /// `text_config.bos_token_id` and `eos_token_id`: the ends of a sequence.
     pub bos: Option<u32>,
+    /// End-of-sequence token ID (`eos_token_id`), if configured.
     pub eos: Option<u32>,
     /// Top-level `image_token_id`, `video_token_id` and `audio_token_id`: the
     /// placeholders that soft tokens replace.
     pub image: Option<u32>,
+    /// Placeholder token ID replaced by video soft tokens.
     pub video: Option<u32>,
+    /// Placeholder token ID replaced by audio soft tokens.
     pub audio: Option<u32>,
     /// `boi_token_id`, `eoi_token_id`, `boa_token_id` and `eoa_token_index`
     /// (spelled so in the checkpoint's config): the markers around an image's
     /// and an audio clip's placeholders.
     pub boi: Option<u32>,
+    /// End-of-image delimiter token ID (`eoi_token_id`).
     pub eoi: Option<u32>,
+    /// Beginning-of-audio delimiter token ID (`boa_token_id`).
     pub boa: Option<u32>,
+    /// End-of-audio delimiter token ID (`eoa_token_index`).
     pub eoa: Option<u32>,
 }
 
@@ -832,14 +853,22 @@ pub enum LayoutSegment<'a> {
     /// Text, tokenized together with the text next to it.
     Text(&'a str),
     /// An image of `soft` soft tokens.
-    Image { soft: usize },
+    Image {
+        /// Number of soft vision tokens produced for the image.
+        soft: usize,
+    },
     /// A clip of `soft` soft tokens.
-    Audio { soft: usize },
+    Audio {
+        /// Number of soft audio tokens produced for the clip.
+        soft: usize,
+    },
     /// A video: the soft tokens of each of its frames, and with `timestamps`
     /// (one time in seconds per frame) the `mm:ss` labels the processor writes
     /// under `add_timestamps = true`.
     Video {
+        /// Soft token count for each sampled video frame.
         soft_per_frame: &'a [usize],
+        /// Optional per-frame presentation timestamps in seconds.
         timestamps: Option<&'a [f64]>,
     },
 }
@@ -847,9 +876,13 @@ pub enum LayoutSegment<'a> {
 /// The ids [`EmbedGemma2Model::encode_multimodal`] works with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MmTokens {
+    /// Padding token ID.
     pub pad: u32,
+    /// Image placeholder token ID.
     pub image: u32,
+    /// Video placeholder token ID.
     pub video: u32,
+    /// Audio placeholder token ID.
     pub audio: u32,
 }
 
@@ -1452,6 +1485,7 @@ impl EmbedGemma2Config {
         Ok(())
     }
 
+    /// Reads and parses an [`EmbedGemma2Config`] from a `config.json` file on disk.
     pub fn from_config_file(path: &std::path::Path) -> Result<Self, String> {
         let text = config_json::read_file(path)?;
         Self::from_config_json(&text).map_err(|e| format!("{}: {e}", path.display()))
@@ -2034,6 +2068,7 @@ impl EmbedGemma2Model {
         })
     }
 
+    /// Returns the loaded model configuration.
     pub fn config(&self) -> &EmbedGemma2Config {
         &self.cfg
     }
@@ -2078,6 +2113,7 @@ impl EmbedGemma2Model {
         t(&self.embed) + t(&self.ple_w) + t(&self.projection) + self.ple_norm.nbytes() + self.final_norm.nbytes() + l
     }
 
+    /// Returns the maximum padded token capacity allocated for this model instance.
     pub fn max_tokens(&self) -> u32 {
         self.max_tokens
     }

@@ -26,14 +26,17 @@ static HOST_ZEROS: AtomicU64 = AtomicU64::new(0);
 static HOST_ZERO_BYTES: AtomicU64 = AtomicU64::new(0);
 static RESIDENCY_FLUSHES: AtomicU64 = AtomicU64::new(0);
 
+/// Enables or disables global inference trace counter recording.
 pub fn set_enabled(on: bool) {
     ENABLED.store(on, Ordering::Relaxed);
 }
 
+/// Returns true if inference trace counter recording is currently enabled.
 pub fn enabled() -> bool {
     ENABLED.load(Ordering::Relaxed)
 }
 
+/// Resets all per-token inference trace counters to zero.
 pub fn reset_token_counters() {
     DISPATCHES.store(0, Ordering::Relaxed);
     BARRIERS.store(0, Ordering::Relaxed);
@@ -46,18 +49,26 @@ pub fn reset_token_counters() {
     RESIDENCY_FLUSHES.store(0, Ordering::Relaxed);
 }
 
+/// Point-in-time snapshot of all inference trace counters.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Snapshot {
+    /// Number of compute kernel dispatches recorded.
     pub dispatches: u64,
+    /// Number of GPU memory barriers encoded.
     pub barriers: u64,
+    /// Number of command-buffer commits submitted.
     pub commits: u64,
+    /// Number of cold (cache-miss) GPU buffer allocations.
     pub cold_allocs: u64,
+    /// Cumulative host wall-clock time spent waiting on GPU synchronization, in microseconds.
     pub sync_wait_us: u64,
     /// Host waits on the GPU (waited commits and allocator catch-ups).
     pub sync_waits: u64,
     /// Tensor allocations zeroed on the host, and their bytes.
     pub host_zeros: u64,
+    /// Cumulative bytes zeroed on the host across `host_zeros` allocations.
     pub host_zero_bytes: u64,
+    /// Number of Metal residency set flushes performed.
     pub residency_flushes: u64,
 }
 
@@ -78,6 +89,7 @@ impl Snapshot {
     }
 }
 
+/// Captures a relaxed atomic snapshot of all inference trace counters.
 pub fn snapshot() -> Snapshot {
     Snapshot {
         dispatches: DISPATCHES.load(Ordering::Relaxed),
@@ -92,6 +104,7 @@ pub fn snapshot() -> Snapshot {
     }
 }
 
+/// Increments the compute dispatch counter when tracing is enabled.
 #[inline]
 pub fn on_dispatch() {
     if enabled() {
@@ -99,6 +112,7 @@ pub fn on_dispatch() {
     }
 }
 
+/// Increments the GPU barrier counter when tracing is enabled.
 #[inline]
 pub fn on_barrier() {
     if enabled() {
@@ -106,6 +120,7 @@ pub fn on_barrier() {
     }
 }
 
+/// Increments the command-buffer commit counter when tracing is enabled.
 #[inline]
 pub fn on_commit() {
     if enabled() {
@@ -113,6 +128,7 @@ pub fn on_commit() {
     }
 }
 
+/// Increments the cold GPU allocation counter when tracing is enabled.
 #[inline]
 pub fn on_cold_alloc() {
     if enabled() {
@@ -120,6 +136,7 @@ pub fn on_cold_alloc() {
     }
 }
 
+/// Records a host-side buffer zero-fill of `bytes` length when tracing is enabled.
 #[inline]
 pub fn on_host_zero(bytes: usize) {
     if enabled() {
@@ -128,6 +145,7 @@ pub fn on_host_zero(bytes: usize) {
     }
 }
 
+/// Increments the residency-set flush counter when tracing is enabled.
 #[inline]
 pub fn on_residency_flush() {
     if enabled() {

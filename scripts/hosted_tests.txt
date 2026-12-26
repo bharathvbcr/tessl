@@ -18,9 +18,9 @@ bin bench_attn_cli 1
 bin build_artifact_contract 3
 bin capi_contract 81
 bin ce_collapse_host 7
-bin check_kernel_ir_planted 6
+bin check_kernel_ir_planted 10
 # Runs scripts/check_release_ready.sh in fixture git repos with a fake cargo and rustc.
-bin check_release_ready_script 55
+bin check_release_ready_script 57
 # Runs scripts/check_siblings.sh against fixture trees. Device-free, but slower
 # than its neighbours (~2 min): one case runs the real script over the real
 # checkout, which resolves two lockfiles with `cargo metadata`.
@@ -31,7 +31,7 @@ bin config_json_parsers 33
 bin dialect_lint_script 12
 bin docs_name_real_tools 7
 bin embedgemma2_audio_fixtures 2
-bin embedgemma2_pre 8
+bin embedgemma2_pre 5
 bin embedgemma2_tok_tiny 13
 bin embedgemma2_tok_batch 8
 bin gdn_fixtures 12
@@ -40,19 +40,19 @@ bin gdn_gates 22
 bin gdn_state 10
 bin go_link_frameworks 2
 bin host_access_ban 6
-bin hosted_selection 26
+bin hosted_selection 25
 bin hosted_tests_script 9
 bin i8_tile_walk_pin 12
-bin kernel_fast_math 16
+bin kernel_fast_math 17
 bin media_decode 21
-bin media_jpeg 14
+bin media_jpeg 13
 bin media_leaks 1
 bin adv_readers_attack 4
 bin media_open_regular 5
 bin media_resample 17
-bin media_yuv_exact 6
+bin media_yuv_exact 5
 bin media_resample_cr 10
-bin media_yuv_formats 9
+bin media_yuv_formats 5
 bin metallib_clean_time_script 18
 bin npy_hardening 4
 bin parser_mutation 13
@@ -65,18 +65,18 @@ bin qwen35_mlx_q4_layout 15
 bin qwen35_mlx_q4_adversarial 15
 bin relaxed_predicate 1
 bin results_report 24
-bin release_check 15
-bin safetensors 13
+bin release_check 18
+bin safetensors 12
 bin timesfm3_host 7
 bin timesfm3_forecast_host 10
-bin shader_index_arithmetic 39
-# Runs go/engine/strip_bitcode.sh on archives built with clang -fembed-bitcode (needs Xcode's clang, ld, otool, libtool).
-bin strip_bitcode_script 9
+bin shader_index_arithmetic 40
+# Runs go/engine/strip_bitcode.sh on archives built with clang -fembed-bitcode (needs Xcode's clang, otool and libtool, and the llvm-tools rustup component).
+bin strip_bitcode_script 12
 bin icb_flag_env 4
 bin bench_gemm_sweep_metallib 5
-bin ci_workflow_gates 12
+bin ci_workflow_gates 16
 bin bench_gemm_sweep_cli 6
-bin gemm_parity 43
+bin gemm_parity 58
 bin kernel_coverage 64
 bin attn_tune 26
 bin scratch_guard 5
@@ -121,7 +121,7 @@ exact empirical_challenge_m2 challenge_adamw_scalar_bit_identity_across_boundary
 
 # Unit tests of the src/bin targets (bench drivers, probes, and bench common::tests):
 # every one of them is device-free. One cargo invocation, counted as a total.
-bins 561
+bins 695
 
 # Library tests.
 lib ab_flags::tests:: 15
@@ -131,6 +131,7 @@ lib embedgemma2_audio::tests:: 9
 lib embedgemma2_pre::tests:: 24
 lib embedgemma2_tok::tests:: 7
 lib emeans::tests:: 7
+lib exact_ops::tests:: 5
 lib gemm::coop_tile_select:: 5
 lib gemm::fuzz_gate_tests:: 4
 lib gemm::small_m_select:: 4

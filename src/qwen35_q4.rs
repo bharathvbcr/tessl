@@ -71,30 +71,63 @@ pub enum MlxQ4Error {
     /// The config has no `quantization` (or `quantization_config`) object.
     NotQuantized,
     /// The config's `quantization` is not what mlx-lm writes: the key and why.
-    MalformedConfig { key: String, why: String },
+    MalformedConfig {
+        /// Config key that failed validation.
+        key: String,
+        /// Human-readable reason the key or value is malformed.
+        why: String,
+    },
     /// `bits` is not 4.
-    Bits { bits: u32 },
+    Bits {
+        /// Unsupported quantization bit width encountered in the checkpoint.
+        bits: u32,
+    },
     /// `group_size` is not 64.
-    GroupSize { group_size: u32 },
+    GroupSize {
+        /// Unsupported quantization group size encountered in the checkpoint.
+        group_size: u32,
+    },
     /// `mode` is not `"affine"` (`mxfp4`, `nvfp4`, `mxfp8` are other formats).
-    Mode { mode: String },
+    Mode {
+        /// Unsupported quantization mode string encountered in the checkpoint.
+        mode: String,
+    },
     /// `quantization` carries per-layer entries: a mixed checkpoint.
-    Mixed { overrides: Vec<String> },
+    Mixed {
+        /// Per-layer override keys found in the quantization config.
+        overrides: Vec<String>,
+    },
     /// A projection or table whose weight is not packed (it is a dense tensor
     /// in a quantized checkpoint).
-    DenseWeight { tensor: String, dtype: String },
+    DenseWeight {
+        /// Name of the unexpected dense tensor.
+        tensor: String,
+        /// Data type of the dense tensor.
+        dtype: String,
+    },
     /// A packed weight with no `.scales` or no `.biases`.
-    MissingSidecar { tensor: String, missing: &'static str },
+    MissingSidecar {
+        /// Base tensor name of the packed weight.
+        tensor: String,
+        /// Suffix of the missing sidecar tensor (`".scales"` or `".biases"`).
+        missing: &'static str,
+    },
     /// A tensor of the wrong dtype.
     Dtype {
+        /// Name of the tensor with an unexpected dtype.
         tensor: String,
+        /// Dtype present in the checkpoint.
         found: String,
+        /// Expected dtype required by the loader.
         want: &'static str,
     },
     /// A tensor of the wrong shape (including a `cols` the group does not divide).
     Shape {
+        /// Name of the tensor with an unexpected shape.
         tensor: String,
+        /// Shape present in the checkpoint.
         found: Vec<usize>,
+        /// Expected shape required by the loader.
         want: Vec<usize>,
     },
     /// The device has no TensorOps, which every prefill of more than one row
@@ -103,17 +136,37 @@ pub enum MlxQ4Error {
     NoTensorOps,
     /// A matrix with no rows or no columns: nothing to load, so a config that
     /// asks for one is wrong.
-    Empty { tensor: String, rows: usize, cols: usize },
+    Empty {
+        /// Name of the empty tensor.
+        tensor: String,
+        /// Row count of the empty tensor.
+        rows: usize,
+        /// Column count of the empty tensor.
+        cols: usize,
+    },
     /// `cols` is not a multiple of the group size, so no group layout exists.
-    Cols { tensor: String, cols: usize },
+    Cols {
+        /// Name of the tensor whose column count is indivisible by the group size.
+        tensor: String,
+        /// Invalid column count encountered.
+        cols: usize,
+    },
     /// The checkpoint's conv and norm conventions disagree between layers, or
     /// cannot be told (no GDN layer to read them from).
-    Convention { why: String },
+    Convention {
+        /// Explanation of the convention mismatch or ambiguity.
+        why: String,
+    },
     /// The checkpoint has no tower under either known key prefix.
     NoTower,
     /// Tensors outside the tower's prefix that are neither the head nor a
     /// group this loader knows to skip.
-    Unexpected { count: usize, first: Vec<String> },
+    Unexpected {
+        /// Total number of unexpected tensors in the checkpoint.
+        count: usize,
+        /// Sample of the first few unexpected tensor names.
+        first: Vec<String>,
+    },
 }
 
 impl fmt::Display for MlxQ4Error {
@@ -193,7 +246,9 @@ impl From<MlxQ4Error> for String {
 /// A checkpoint's quantization, once it is the one supported kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MlxQuant {
+    /// Quantization bit width per weight element (currently 4).
     pub bits: u32,
+    /// Number of consecutive weights sharing a scale and bias (currently 64).
     pub group_size: u32,
 }
 

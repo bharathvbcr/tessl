@@ -28,13 +28,21 @@
 /// The model constants the host steps need (from `config.json`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct HostConfig {
+    /// Number of time steps per input patch.
     pub input_patch_len: usize,
+    /// Number of time steps predicted per output patch.
     pub output_patch_len: usize,
+    /// Number of forecast quantiles produced per horizon step.
     pub num_quantiles: usize,
+    /// Symmetric magnitude ceiling applied to normalized values before inference.
     pub value_clip: f32,
+    /// Whether to stitch overlapping quantile predictions across horizon steps.
     pub use_stitching: bool,
+    /// Whether to fit and remove a linear trend from context series before inference.
     pub use_linear_detrending: bool,
+    /// Minimum correlation/slope threshold required to activate linear detrending.
     pub linear_detrending_threshold: f32,
+    /// Whether to use iterative cumulative-patch-mean RevIN normalization.
     pub use_iterative_cpm_revin: bool,
 }
 
@@ -108,17 +116,29 @@ impl HostConfig {
 /// and a masked point is zeroed anyway).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DecodeInput {
+    /// Number of series groups in the batch (`B`).
     pub batch: usize,
+    /// History context length in time steps.
     pub context: usize,
+    /// Requested forecast horizon length in time steps.
     pub horizon: usize,
+    /// Number of target variates per batch element.
     pub num_target: usize,
+    /// Flattened target history values of shape `[batch, num_target, context]`.
     pub target: Vec<f32>,
+    /// Optional binary missingness mask (`1` = missing) aligned with `target`.
     pub target_mask: Option<Vec<u8>>,
+    /// Number of past-only dynamic covariate variates per batch element.
     pub num_past_only: usize,
+    /// Optional flattened past-only covariates of shape `[batch, num_past_only, context]`.
     pub past_only: Option<Vec<f32>>,
+    /// Optional binary missingness mask aligned with `past_only`.
     pub past_only_mask: Option<Vec<u8>>,
+    /// Number of past-and-future dynamic covariate variates per batch element.
     pub num_past_future: usize,
+    /// Optional flattened past+future covariates of shape `[batch, num_past_future, context + horizon]`.
     pub past_future: Option<Vec<f32>>,
+    /// Optional binary missingness mask aligned with `past_future`.
     pub past_future_mask: Option<Vec<u8>>,
 }
 
@@ -272,13 +292,17 @@ impl DecodeInput {
 /// [`postprocess`] needs to turn its logits back into a forecast.
 #[derive(Clone, Debug)]
 pub struct Prepared {
+    /// Batch size (`B`).
     pub batch: usize,
+    /// Total variates per batch element (targets + covariates).
     pub variates: usize,
+    /// Total number of patches (context patches + future covariate patches).
     pub patches: usize,
     /// Context patches (the context left-padded to a whole patch).
     pub context_patches: usize,
     /// The padded context length, `context_patches * p`.
     pub context: usize,
+    /// Requested forecast horizon length in time steps.
     pub horizon: usize,
     /// `[b, v, n, p]`.
     pub values: Vec<f32>,
@@ -290,7 +314,9 @@ pub struct Prepared {
     pub cpm: Vec<u8>,
     /// `[b, v]` linear trend slope, intercept and whether it was removed.
     pub trend_m: Vec<f32>,
+    /// Linear detrending intercept `c` per `[b, v]` row.
     pub trend_c: Vec<f32>,
+    /// Per-row flag (`1` if linear detrending was applied, `0` otherwise).
     pub detrended: Vec<u8>,
 }
 
@@ -301,7 +327,9 @@ pub struct Preprocessed {
     pub resblock_input: Vec<f32>,
     /// `[b, v, n]` running count, mean and standard deviation.
     pub running_n: Vec<f32>,
+    /// Cumulative running mean per `[b, v, n]` patch for RevIN.
     pub running_mean: Vec<f32>,
+    /// Cumulative running standard deviation per `[b, v, n]` patch for RevIN.
     pub running_std: Vec<f32>,
     /// `[b * v]`: leading fully-masked patches per row. Sequence attention
     /// masks those keys (upstream's `cumprod` of the all-masked flag).

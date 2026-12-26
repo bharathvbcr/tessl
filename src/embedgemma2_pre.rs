@@ -131,7 +131,9 @@ pub const AUDIO_PAD_MULTIPLE: usize = 128;
 /// `processor_config.json`, or `video_processor`'s per-frame part).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ImageConfig {
+    /// Side length of each square vision patch in pixels.
     pub patch_size: u32,
+    /// Spatial pooling kernel side length applied over vision patches.
     pub pooling_kernel: u32,
     /// One of [`SUPPORTED_SOFT_TOKENS`].
     pub max_soft_tokens: u32,
@@ -194,13 +196,21 @@ impl ImageConfig {
 /// The audio feature extractor's parameters (`feature_extractor`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct AudioFeatureConfig {
+    /// Expected input audio sample rate in Hz.
     pub sampling_rate: u32,
+    /// STFT analysis window length in samples.
     pub frame_length: usize,
+    /// STFT hop stride between consecutive frames in samples.
     pub hop_length: usize,
+    /// FFT size in samples (zero-padded if larger than `frame_length`).
     pub fft_length: usize,
+    /// Number of triangular mel filterbank bins.
     pub mel_bins: usize,
+    /// Lower frequency bound of the mel filterbank in Hz.
     pub min_frequency: f64,
+    /// Upper frequency bound of the mel filterbank in Hz.
     pub max_frequency: f64,
+    /// Minimum energy floor clamped before taking the logarithm.
     pub mel_floor: f64,
     /// The extractor's `max_length` ([`DEFAULT_MAX_AUDIO_SAMPLES`]). Longer clips
     /// are cut to it rounded up to a multiple of [`AUDIO_PAD_MULTIPLE`] (the
@@ -287,7 +297,9 @@ pub struct VideoConfig {
     pub image: ImageConfig,
     /// Target frames per second; `None` keeps every frame before the cap.
     pub fps: Option<f64>,
+    /// Maximum number of frames retained per video clip.
     pub max_frames: usize,
+    /// Policy applied when the sampled frame count exceeds `max_frames`.
     pub overflow: Overflow,
     /// `do_sample_frames`: when false every given frame is processed.
     pub do_sample_frames: bool,
@@ -302,8 +314,11 @@ pub struct VideoConfig {
 /// Everything `processor_config.json` configures.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PreConfig {
+    /// Image resizing and patch-grid configuration.
     pub image: ImageConfig,
+    /// Audio mel-spectrogram extraction configuration.
     pub audio: AudioFeatureConfig,
+    /// Video frame sampling configuration.
     pub video: VideoConfig,
 }
 
@@ -867,10 +882,13 @@ fn resize_with(
 /// samples (row-major HWC).
 #[derive(Clone, Copy, Debug)]
 pub struct RawImage<'a> {
+    /// Image width in pixels.
     pub width: usize,
+    /// Image height in pixels.
     pub height: usize,
     /// 1 (gray), 2 (gray, alpha), 3 (RGB) or 4 (RGBA).
     pub channels: usize,
+    /// Borrowed row-major HWC pixel bytes (`height * width * channels`).
     pub data: &'a [u8],
 }
 
@@ -1212,6 +1230,7 @@ pub struct AudioFrontEnd {
 }
 
 impl AudioFrontEnd {
+    /// Validates `cfg` and constructs a reusable mel-spectrogram front-end.
     pub fn new(cfg: &AudioFeatureConfig) -> Result<Self, String> {
         cfg.validate("AudioFrontEnd::new")?;
         let dense = htk_mel_filters(cfg);
@@ -1236,6 +1255,7 @@ impl AudioFrontEnd {
         })
     }
 
+    /// Returns the audio feature configuration used by this front-end.
     pub fn config(&self) -> &AudioFeatureConfig {
         &self.cfg
     }

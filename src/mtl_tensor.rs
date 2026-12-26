@@ -49,6 +49,7 @@ impl QuantDType {
         }
     }
 
+    /// Nominal storage size in bytes per element for capacity estimation (`1.0` for `Int8`).
     pub fn bytes_per_elem_hint(self) -> f32 {
         match self {
             QuantDType::Int8 => 1.0,
@@ -70,10 +71,15 @@ impl QuantDType {
 /// 512, 1024, 2048}. No speedup is claimed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NaxVerifyReadiness {
+    /// `true` if `Int8` TensorOps `MTLTensor` dtype bindings are available.
     pub int8_tensorops_dtype: bool,
+    /// `true` if `Int4` TensorOps `MTLTensor` dtype bindings are available.
     pub int4_tensorops_dtype: bool,
+    /// `true` if `FP8` (E8M0 scale) TensorOps `MTLTensor` dtype bindings are available.
     pub fp8_e8m0_tensorops_dtype: bool,
+    /// `true` if quantized prefill GEMM is wired into the active dispatch path.
     pub quant_prefill_gemm_wired: bool,
+    /// Human-readable summary of current quantized `MTLTensor` readiness.
     pub note: &'static str,
 }
 
@@ -187,10 +193,12 @@ impl GpuTensor {
         &self.dims
     }
 
+    /// Metal GPU resource identifier used when binding this `MTLTensor` to an argument table.
     pub fn gpu_resource_id(&self) -> MTLResourceID {
         self.tensor.gpuResourceID()
     }
 
+    /// Underlying Metal `MTLTensorDataType` of this tensor.
     pub fn data_type(&self) -> MTLTensorDataType {
         self.tensor.dataType()
     }

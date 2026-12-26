@@ -14,8 +14,8 @@
 //! structural problem is an `Err`; the only numbers that come out are for lanes
 //! that were scored in full.
 //!
-//! Included with `#[path]` by `gemm_parity` and by `tests/gemm_parity.rs`, next
-//! to `crate::json` (the strict parser) and `crate::pyjson` (the writer).
+//! Mounted under `common` (`src/bin/common/mod.rs`) alongside `super::json`
+//! (the strict parser) and `super::pyjson` (the writer).
 
 #![allow(dead_code)] // The binary and the tests each use a subset.
 
@@ -23,8 +23,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use crate::json::{self, Json, NumForm, Syntax};
-use crate::pyjson::{float_str, fmt_e, median, obj, quote, quote_list, Doc};
+use super::json::{self, Json, NumForm, Syntax};
+use super::pyjson::{float_str, fmt_e, median, obj, quote, quote_list, Doc};
 
 // ------------------------------------------------------------------ precision
 
@@ -409,6 +409,78 @@ pub fn reference_gemm(a: &[f64], b: &[f64], m: usize, k: usize, n: usize) -> (Ve
         }
     });
     (c, s)
+}
+
+/// Float32-operand convenience wrapper over [`reference_gemm`]: widens `a` and
+/// `b` to float64 and returns `(C = A @ B, S = |A| @ |B|)`.
+pub fn reference_gemm_f32(a: &[f32], b: &[f32], m: usize, k: usize, n: usize) -> (Vec<f64>, Vec<f64>) {
+    let a64: Vec<f64> = a.iter().map(|&v| f64::from(v)).collect();
+    let b64: Vec<f64> = b.iter().map(|&v| f64::from(v)).collect();
+    reference_gemm(&a64, &b64, m, k, n)
+}
+
+/// Verify a timed lane's read-back `C` (`&[f32]`) against a float64 reference
+/// using the Higham per-element error budget
+/// (`err / ((gamma_{K+8} + 2*u_in) * sum|a*b| + u_out * |ref|)`).
+///
+/// Returns the worst per-element budget ratio (`<= 1.0`) on success, or an error
+/// on any non-finite element, length mismatch, unknown lane, or budget breach.
+#[allow(clippy::too_many_arguments)]
+pub fn verify_inline_parity(
+    label: &str,
+    lane: &str,
+    out: &[f32],
+    m: usize,
+    n: usize,
+    k: usize,
+    ref_c: &[f64],
+    ref_mag: &[f64],
+) -> Result<f64, String> {
+    let expected = m * n;
+    if expected == 0 || out.len() != expected || ref_c.len() != expected || ref_mag.len() != expected {
+        return Err(format!(
+            "{label}/{lane}: inline f64 parity shape mismatch (got {} elements, expected {expected})",
+            out.len()
+        ));
+    }
+    let Some((operand_u, out_u)) = LANE_PRECISION.iter().find(|(l, _)| *l == lane).map(|(_, p)| *p) else {
+        return Err(format!(
+            "lane {lane:?} has no inline f64 parity precision budget; refusing to report GFLOP/s"
+        ));
+    };
+    let bound = gamma(k + 8, U_F32)? + 2.0 * operand_u;
+    let mut worst = 0.0f64;
+    let mut breach: Option<(usize, f64, f64, f64)> = None;
+    for (i, ((&got_f32, &rv), &mv)) in out.iter().zip(ref_c).zip(ref_mag).enumerate() {
+        if !got_f32.is_finite() {
+            return Err(format!(
+                "{label}/{lane}: inline f64 parity failed: non-finite output {got_f32} at element {i}"
+            ));
+        }
+        let got = f64::from(got_f32);
+        let err = (got - rv).abs();
+        let budget = bound * mv + out_u * rv.abs();
+        let ratio = if budget > 0.0 {
+            err / budget.max(f64::MIN_POSITIVE)
+        } else if err == 0.0 {
+            0.0
+        } else {
+            f64::INFINITY
+        };
+        if ratio > worst || ratio.is_nan() {
+            worst = ratio;
+        }
+        if (ratio > 1.0 || ratio.is_nan()) && breach.is_none_or(|(_, br, _, _)| ratio.is_nan() || ratio > br) {
+            breach = Some((i, ratio, got, rv));
+        }
+    }
+    if let Some((i, ratio, got, rv)) = breach {
+        return Err(format!(
+            "{label}/{lane}: inline f64 parity failed (higham ratio {ratio:.3}x > 1.0x at element {i}: \
+             got {got}, ref {rv})"
+        ));
+    }
+    Ok(worst)
 }
 
 /// numpy's pairwise summation (`DOUBLE_pairwise_sum`), which `ndarray.sum` and

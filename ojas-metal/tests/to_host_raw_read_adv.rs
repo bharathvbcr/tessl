@@ -23,7 +23,7 @@ use std::sync::Arc;
 use std::thread;
 
 use common::*;
-use ojas_core::{AdamWConfig, BackendCore, BackendFloat, BackendId, BackendModule, Budget, DType, OjasError, Tensor};
+use ojas_core::{AdamWConfig, BackendCore, BackendFloat, BackendId, BackendOptim, Budget, DType, OjasError, Tensor};
 use tessl::shared_buf::SharedAlloc;
 
 /// tessl commits mid-command when either variable is set, which can submit

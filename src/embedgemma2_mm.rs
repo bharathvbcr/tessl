@@ -329,10 +329,12 @@ impl EmbedGemma2Multimodal {
         &mut self.text
     }
 
+    /// Loaded SigLIP vision tower used to encode image and video frame inputs.
     pub fn vision(&self) -> &EmbedGemma2VisionModel {
         &self.vision
     }
 
+    /// Loaded Conformer audio tower used to encode raw audio inputs.
     pub fn audio(&self) -> &EmbedGemma2Audio {
         &self.audio
     }

@@ -6,6 +6,51 @@ All notable changes to `tessl` are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **`ojas_cluster_metal::register()`** (`ojas-cluster-metal/src/lib.rs`,
+  `ojas-cluster-metal/src/metal.rs`). It registers the Metal clustering
+  engine as ojas-cluster's `ClusterProviderKind::Metal` provider (ojas
+  `c1d2114e` `provider.rs`), so `EmeansEngine::new(ClusterDevice::Metal{..})`
+  opens it. It is idempotent: a second call finds the same provider and
+  returns `Ok`. A different provider already registered gives
+  `OjasError::OutOfRange` and stays in place. Off macOS or without the
+  `metal` feature it returns `OjasError::Unsupported`.
+
+### Removed
+
+- **`ojas_cluster_metal::open_metal_clustering`**. It was a stub that only
+  returned `Unsupported`. Call `register()` and open the engine through
+  `ojas_cluster::EmeansEngine` instead.
+
+### Changed
+
+- **`ojas-metal` strict `Numerics::Exact` refuses `rms_norm_forward` and
+  `rms_norm_backward`** (`ojas-metal/src/backend.rs`,
+  `ojas-metal/tests/core_exact_parity.rs`). Their `exact_rms_norm_*` kernels
+  differ from CPU Exact by 1 ulp on normal inputs, so both ops now return
+  `OjasError::Unsupported` under Exact and are out of `METAL_EXACT_OPS`. The
+  other `CORE_EXACT_OPS` entries Metal runs (softmax, causal SDPA,
+  cross-entropy, silu, sigmoid, relu, mul, residual add, scale, AdamW and the
+  linear GEMMs) match CPU Exact bit for bit and are documented as covered.
+- **`ojas-metal` benchmark numerics caveat names the generated ops**
+  (`MetalBackend::benchmark_numerics_metadata`). Apple GPU flush-to-zero
+  also covers the kernelgen `ojas_gen_*` elementwise, backward and loss
+  kernels, under `Numerics::Fast` as well as `Numerics::Exact`. The caveat is
+  now the same text in both modes.
+
+### Fixed
+
+- **The Go engine archive is stripped with `llvm-objcopy`, not `ld -r`**
+  (`go/engine/strip_bitcode.sh`). The script relied on Apple's linker dropping the
+  `__LLVM` segment; the one on GitHub's macos-26 image keeps it, so `make -C go unit`
+  failed there. Building the Go binding now needs an LLVM `objcopy`
+  (`rustup component add llvm-tools`). The check also covers `__LLVM,__cmdline`, which
+  Go refuses too.
+- **Eight counts in `scripts/hosted_tests.txt` were wrong**, and the hosted job stops at
+  the first mismatch. Six included `#[ignore]`d tests, which the runner does not count;
+  `ci_workflow_gates` and `gemm_parity` had gained tests since theirs were written.
+
 ## [0.3.0] — 2026-12-13
 
 Breaking Rust API, C-ABI, and toolchain release: `TESSL_ABI_VERSION` moves from
@@ -17,6 +62,49 @@ moves from `1.82` to `1.100`. Automated release management (`release-please`)
 and post-release `-dev` versioning are added for subsequent releases.
 
 ### Added
+
+- **Workspace hosting for Metal adapters** (`ojas-metal/`, `ojas-cluster-metal/`,
+  `ojas-qwen35-metal/`, PR `#15`). Moved `ojas-metal`, `ojas-cluster-metal`, and
+  `ojas-qwen35-metal` into the `tessl` repository so Metal kernels and adapter
+  code evolve together under one CI pipeline.
+- **21 new `ojas-metal` ops** (`ojas-metal/`, PR `#26`). Added Metal kernels and
+  backend overrides expanding `ojas-core::Backend` coverage on Apple silicon.
+- **Fused MLX-affine Q4/Q8 kernels** (`kernels/`, `src/qwen35_q4.rs`, `src/nn.rs`,
+  PR `#25`). Added fused MLX-affine 4-bit and 8-bit quantization/dequantization
+  kernels.
+- **`SharedBuf::from_gpu_buffer` and lazy function-constant specialization**
+  (`src/shared_buf.rs`, `src/runtime.rs`, PRs `#18`, `#19`). Added zero-copy
+  `SharedBuf::from_gpu_buffer` construction and lazy pipeline specialization for
+  Metal function constants.
+- **Fused NT bias epilogue and `RelaxedF32` GEMM mode** (`src/gemm.rs`,
+  `kernels/`, PRs `#13`, `#14`, `#16`). Added fused NT bias support and
+  `RelaxedF32` precision mode selection.
+- **Documentation parity and `[Unreleased]` release-check gates**
+  (`scripts/check_docs_parity.py`, `tests/docs_name_real_tools.rs`,
+  `src/bin/release_check.rs`, `scripts/check_release_ready.sh`,
+  `.github/workflows/ci.yml`). Added a Python/kernel-count parity gate and
+  `--features quant-prep` rustdoc check in CI, and added a `release_check
+  unreleased` gate enforced on `--release` runs.
+
+### Changed
+
+- **Safe Metal math-mode default (`-fmetal-math-mode=safe`)** (`build.rs`,
+  PR `#11`). Switched shader compilation defaults to `-fmetal-math-mode=safe`
+  for deterministic IEEE-754 edge-case behavior.
+- **ABI 14 Python and Qwen3.5 documentation cleanup**
+  (`python/tessl_torch/__init__.py`, `python/README.md`, `docs/qwen35.md`,
+  `docs/architecture.md`). Removed the `DO-NOT-MERGE-BEFORE-AB` banner and
+  retired ABI 13 training examples from the Python docs, archived the retired
+  whole-model training surface in `docs/qwen35.md`, and updated
+  `docs/architecture.md` to the live `50 sources, 435 entry points` counts.
+
+### Removed
+
+- **`ojas_metal::BudgetLedger` removed in favor of `tessl::OjasBudgetLedger`**
+  (`ojas-metal/`, `src/pool_ledger.rs`, PR `#22`). **Migration:** replace
+  `ojas_metal::BudgetLedger` imports and types with `tessl::OjasBudgetLedger`.
+
+### Added (earlier)
 
 - **The fence's bind and map cost, measured** (`bench/results/bind_fence_m5pro/`). A paired run
   of `bench_bind_fence` (before the w11 fence merge, after it, and an after-binary control, 8

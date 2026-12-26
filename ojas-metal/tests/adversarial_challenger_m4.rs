@@ -3,8 +3,9 @@
 //! Empirically challenges:
 //! 1. Metal `gelu_tanh` numerical stability on GPU, clamp boundaries (|x| <= 20),
 //!    and non-finite status word flagging.
-//! 2. Metal sliding window attention (|i - j| <= W) dual routing (TensorOps tiled vs scalar)
-//!    parity across head dimensions D in {32, 64, 256, 512}.
+//! 2. Metal sliding window attention (|i - j| <= W): the inference and saving forms each
+//!    run the kernels the shared route model gives and agree with each other and the CPU
+//!    across head dimensions D in {32, 64, 256, 512}.
 //! 3. Metal `seq_mean_forward` zero-readback segment generation under multi-batch ragged scenarios.
 //! 4. Metal `l2_normalize_forward` fail-closed epsilon validation (eps != 1e-12 returns Unsupported).
 //! 5. Parity against `fixtures/gemma_ops/golden.txt` under mac_heavy.sh lock:
@@ -226,27 +227,41 @@ fn test_sliding_window_attention_dual_routing_across_head_dims() {
         let dk = up(&m, &k);
         let dv = up(&m, &v);
 
-        // Count dispatches for routing check
+        // The kernels each form runs, against the shared route model (the
+        // radius band does not change the route; ojas `05a0bf6f`).
+        let call = AttnCall {
+            bh: b * h,
+            tq: t,
+            tk: t,
+            d,
+            causal: false,
+            window: false,
+            lens: false,
+            bias: false,
+            saving: false,
+        };
+        let route = attn_route(&m, &call);
         ok("sync", m.sync());
-        let before_routed = m.dispatches();
+        let before_routed = AttnKernels::read(&m, d);
         let got_routed = ok("metal swa routed", m.attention_forward(&dq, &dk, &dv, opts));
         ok("sync", m.sync());
-        let routed_dispatches = m.dispatches() - before_routed;
+        assert_eq!(
+            AttnKernels::read(&m, d).since(before_routed),
+            AttnKernels::of(route),
+            "D={d}: the inference form's kernels ({route:?})"
+        );
 
         if d <= 256 {
-            // 2. Metal scalar kernel via saving form (never routes to tiled encoder_attn)
-            let before_scalar = m.dispatches();
+            // 2. The saving form, on its own route (the same family).
+            let saving_route = attn_route(&m, &AttnCall { saving: true, ..call });
+            let before_saving = AttnKernels::read(&m, d);
             let (got_scalar, _lse) = ok("metal swa scalar", m.attention_forward_saving(&dq, &dk, &dv, opts));
             ok("sync", m.sync());
-            let scalar_dispatches = m.dispatches() - before_scalar;
-
-            if m.has_tensorops() {
-                // Tiled routing encodes permutes + kernel + permutes > scalar single dispatch
-                assert!(
-                    routed_dispatches > scalar_dispatches,
-                    "D={d}: expected routed tiled dispatches ({routed_dispatches}) > scalar ({scalar_dispatches})"
-                );
-            }
+            assert_eq!(
+                AttnKernels::read(&m, d).since(before_saving),
+                AttnKernels::of(saving_route),
+                "D={d}: the saving form's kernels ({saving_route:?})"
+            );
 
             // Assert dual routing parity: Tiled vs Scalar on Metal
             let tol = 5e-4 * (t as f32).sqrt();

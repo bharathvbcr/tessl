@@ -77,6 +77,17 @@ SPEEDUP_PROSE_RE = re.compile(
     re.IGNORECASE,
 )
 
+TMP_PATH_RE = re.compile(r"""(?:^|[\s"'`(>])(/tmp/[A-Za-z0-9._/-]+)""")
+
+RETRACTED_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    ("retracted single-run 26,642 GFLOP/s peak", re.compile(r"26,642\s*GFLOP/s", re.IGNORECASE)),
+    ("retracted +11% panel-swizzle gain", re.compile(r"\+11%")),
+    ("retracted 0.60x panel-swizzle gain", re.compile(r"0\.60[×x]")),
+    ("retracted 0.76x panel-swizzle gain", re.compile(r"0\.76[×x]")),
+    ("retracted 2.44x bf16 train_step ratio", re.compile(r"2\.44[×x]")),
+    ("retracted 1.6-2.4x fused epilogue claim", re.compile(r"1\.6[–-]2\.4[×x]")),
+]
+
 
 def parse_imported_results(provenance_path: Path) -> set[str]:
     """Parse bench/results/PROVENANCE.md and return the imported filenames."""
@@ -599,6 +610,11 @@ def _check_section(
             json_target = artifact_path
             json_label = f"bench/results/{rel}"
         elif artifact_path.suffix == ".txt":
+            if "EXCEEDS 10%" in artifact_path.read_text(encoding="utf-8", errors="replace"):
+                errors.append(
+                    f"{section_label}: bench/results/{rel} contains \"EXCEEDS 10%\" drift warning"
+                )
+                continue
             candidate = artifact_path.with_suffix(".json")
             if not candidate.is_file():
                 errors.append(
@@ -722,6 +738,26 @@ def _check_marked_sections(
     return errors
 
 
+def _check_retracted_figures(doc_label: str, doc_text: str) -> list[str]:
+    """Reject retracted figures and uncommitted /tmp/ paths outside fenced code."""
+    errors: list[str] = []
+    in_fence = False
+    for lineno, line in enumerate(doc_text.splitlines(), start=1):
+        if line.strip().startswith("```"):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        for desc, pat in RETRACTED_PATTERNS:
+            if pat.search(line):
+                errors.append(f"{doc_label}:{lineno}: contains {desc}")
+        for tm in TMP_PATH_RE.finditer(line):
+            errors.append(
+                f"{doc_label}:{lineno}: references uncommitted /tmp/ path {tm.group(1)!r}"
+            )
+    return errors
+
+
 def _check_doc_lines(
     root: Path,
     doc_label: str,
@@ -731,10 +767,14 @@ def _check_doc_lines(
     verified_artifacts: dict[str, str],
     retracted_artifacts: dict[str, str],
     check_missing_results: bool,
+    skip_fenced_citations: bool = False,
 ) -> list[str]:
     """Run repo-wide provenance checks over every line of a markdown document."""
     errors: list[str] = []
+    in_fence = False
     for lineno, line in enumerate(doc_text.splitlines(), start=1):
+        if line.strip().startswith("```"):
+            in_fence = not in_fence
         lower = line.lower()
         is_retracted_note = "retracted" in lower or "superseded" in lower
         line_has_verified_claim = False
@@ -779,6 +819,9 @@ def _check_doc_lines(
             fname = Path(rel).name
             full_rel = f"bench/results/{rel}"
             if fname in ALLOWED_INDEX_FILES:
+                continue
+            # A path in a README command example is an argument, not a citation.
+            if in_fence and skip_fenced_citations:
                 continue
             if fname in RETIRED_ARTIFACTS:
                 errors.append(
@@ -860,8 +903,11 @@ def check_readme_provenance(
                 verified_artifacts,
                 retracted_artifacts,
                 check_missing_results=not is_primary_readme,
+                skip_fenced_citations=is_primary_readme,
             )
         )
+        if is_primary_readme:
+            errors.extend(_check_retracted_figures(doc_label, doc_text))
         errors.extend(
             _check_marked_sections(
                 root,

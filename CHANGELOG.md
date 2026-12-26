@@ -4,6 +4,52 @@ All notable changes to `tessl` are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this crate follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.1](https://github.com/bharathvbcr/tessl/compare/tessl-v0.3.0...tessl-v0.3.1) (2026-12-26)
+
+
+### Features
+
+* add native Metal 4 BCE and log_sigmoid kernels and wire into ojas-metal ([856b76e](https://github.com/bharathvbcr/tessl/commit/856b76e9c7d7eaddb37392b22ed66aa4b52fd74e))
+* **bench:** add paired-peaks and panel-swizzle provenance modes and retract unbacked README claims ([8210286](https://github.com/bharathvbcr/tessl/commit/8210286cabf3e6cff2820857740c7bed4e382ae4))
+* **emeans:** add Metal 4 64x64 TensorOps e-means kernels, radix CSR, and OjasBudgetLedger ([72d4795](https://github.com/bharathvbcr/tessl/commit/72d47951b06e2daafba873a68d50bf9fb95fe6e0))
+* **exact_ops:** add 24 fixed-order safe-math Numerics::Exact Metal kernels and launchers ([b3d4a8a](https://github.com/bharathvbcr/tessl/commit/b3d4a8a5ba58362fa619dacb5f19ba6fc14b73ca))
+* **metal:** count the Numerics::Exact kernels in kernel_dispatches ([804d314](https://github.com/bharathvbcr/tessl/commit/804d31486a035a85a0dc374f7c0dc926f03ac213))
+* **ojas-cluster-metal:** register the Metal engine as an ojas-cluster provider ([389b14c](https://github.com/bharathvbcr/tessl/commit/389b14ccbf09685acc909cea01fff316498bd41a))
+* **release:** prepare v0.3.0 and automate releases with -dev versions ([4cae678](https://github.com/bharathvbcr/tessl/commit/4cae678dd4398a57f839386568f82c5d0fc1fc91))
+* **whisper:** add Metal 4 GPU Whisper kernels, f16 NT GEMM, and word-timestamp CLI ([9c90b5c](https://github.com/bharathvbcr/tessl/commit/9c90b5c088b7b5c529ddd2fb365fb50eedd4818f))
+
+
+### Bug Fixes
+
+* **bench:** point bench_gemm_sweep at the common jstr and reference_gemm_f32 helpers [#54](https://github.com/bharathvbcr/tessl/issues/54) extracted ([1e38085](https://github.com/bharathvbcr/tessl/commit/1e38085c7afb1512f465632bf607f9261e447037))
+* **bench:** use static absolute-path subprocess calls in gemm_sweep_mlx.py ([756b52d](https://github.com/bharathvbcr/tessl/commit/756b52dd87158258c9c9a454df588707caa85ae1))
+* **ci:** align ojas-metal, ojas-cluster-metal, and ojas-qwen35-metal with ojas@main ([f79635d](https://github.com/bharathvbcr/tessl/commit/f79635dc93b5038d09a0ac33bad1e03019a69ce5))
+* **ci:** scope TESSL_ABI_VERSION commit-lint check to src/capi.rs ([0b0cc3c](https://github.com/bharathvbcr/tessl/commit/0b0cc3c95b85f93d344ccc69ab60f1f347aca8dd))
+* **ci:** sync Cargo.lock and OptimizerKind match with upstream ojas@main ([f748e50](https://github.com/bharathvbcr/tessl/commit/f748e50fb1afed7185d6df97b8d2f0897be26de2))
+* **ci:** sync Cargo.lock with ojas@main and use --list-only in Linux CI ([3b6862e](https://github.com/bharathvbcr/tessl/commit/3b6862ee00b9f75cde635b3dec0a6f53bc6ff837))
+* construct CapacityExceeded via AllocError::into() for ojas main compatibility ([3cf7f61](https://github.com/bharathvbcr/tessl/commit/3cf7f61da5b559d6bab4ce3145842eb8d035415b))
+* **emeans:** bound streaming staging memory, guard zero-mass EMA, and latch streaming faults ([f56bd9d](https://github.com/bharathvbcr/tessl/commit/f56bd9d78dec2db36976e3f7c1973d0748d86399))
+* **emeans:** eliminate intra-threadgroup EMA device race for k=1024 bit-identity ([17471e7](https://github.com/bharathvbcr/tessl/commit/17471e7980e4bc66a5cca1694b43d1d42c85c2d0))
+* **emeans:** guard near-FLT_MAX Euclidean overflow and reclaim upload staging ([5cad173](https://github.com/bharathvbcr/tessl/commit/5cad173ae42577e97479915c27733c17d388ab98))
+* **gate1:** port ojas-metal edits and the Metal tests ojas [#362](https://github.com/bharathvbcr/tessl/issues/362) drops into tessl ([fb4f989](https://github.com/bharathvbcr/tessl/commit/fb4f9896e2196954465fe93c1d7bd334df65f2b4))
+* **gate1:** port ojas-side edits to its vendored tessl copy (exact_ops strided, FP8 dequant, KV-cache and log_sigmoid kernels) ([be1fc50](https://github.com/bharathvbcr/tessl/commit/be1fc50cfc7b9cafe6dfbc498dec859416fd46f2))
+* **go:** strip bitcode with llvm-objcopy and correct the hosted test counts ([002c29c](https://github.com/bharathvbcr/tessl/commit/002c29c6e1249c0ddaf53752a0c4e68442f0dc4e))
+* **go:** strip bitcode with llvm-objcopy and correct the hosted test counts ([3a2a83e](https://github.com/bharathvbcr/tessl/commit/3a2a83e9e2ec1d0e76b05b2282f3c0e23f5d82d6))
+* **kernels:** store the NaN results of log_sigmoid and kv_attn_merge by their bits ([e94d16c](https://github.com/bharathvbcr/tessl/commit/e94d16c93f379e8a8ab8fb2d78b52cd3763dea49))
+* **metal:** fix macOS workspace compilation against ojas@main ([b5fd0e6](https://github.com/bharathvbcr/tessl/commit/b5fd0e6f3a152bf1ce28c9a23e55657ba6c69cf8))
+* **metal:** restore the bf16-accumulation cross route to ojas_attn_fwd_bf16 ([fe2fca9](https://github.com/bharathvbcr/tessl/commit/fe2fca963881ea0b2b5e2bf192e7caa41627882e))
+* **metal:** restore the shared GroupNorm stats helper and bind bf16_acc in the backward ([1d276f6](https://github.com/bharathvbcr/tessl/commit/1d276f6249ea66574eaf8b4127feff5e553355a2))
+* **metal:** share norm_rescale.h across Metal norm kernels ([af185ea](https://github.com/bharathvbcr/tessl/commit/af185ea94f37806ce7d026d758c1ea29271b08b0))
+* **ojas-metal:** address PR [#40](https://github.com/bharathvbcr/tessl/issues/40) review findings ([5bb9b82](https://github.com/bharathvbcr/tessl/commit/5bb9b824653172f552c0e80b324d096a7b2efc16))
+* **ojas-metal:** drop the 11 hand-written kernel names kernelgen replaced from the start-up prewarm list ([d6096c3](https://github.com/bharathvbcr/tessl/commit/d6096c37a42e5f84e6fc7890c9ef55f83cfe13b4))
+* **ojas-metal:** refuse rms_norm under strict Exact, pin the exact lanes ([ed3b127](https://github.com/bharathvbcr/tessl/commit/ed3b12756733fa74cb89a54b7aa5bc1b777135fc))
+* **ojas-metal:** use extended-range wide float in div/pow/sqrt backward kernels ([73848e6](https://github.com/bharathvbcr/tessl/commit/73848e67db7d2225ca2fd9daa315c3c2560a92a1))
+* **ojas-metal:** use extended-range wide float in div/pow/sqrt backward kernels ([dc80750](https://github.com/bharathvbcr/tessl/commit/dc807503fe6e5d3db9246107c897505ac4509612))
+* **scripts:** expand the empty LOCAL_CONFIG_ARGS array safely under bash 3.2 set -u ([5b5bcd3](https://github.com/bharathvbcr/tessl/commit/5b5bcd39a7f88d3066e83e7d977fb29671a61775))
+* **scripts:** key check_kernel_ir's constant rule on fast-math IR, cover ojas-metal ([4d5f8df](https://github.com/bharathvbcr/tessl/commit/4d5f8df99c7b199dddcd0a9e7bc13533587483e8))
+* **shared_buf:** match DeviceBuffer::as_any_mut's Option signature from PR [#12](https://github.com/bharathvbcr/tessl/issues/12) and test it ([868bd63](https://github.com/bharathvbcr/tessl/commit/868bd63f9f211b14ffc362628f74eaf2eff1a676))
+* **train:** update the dialect-lint allowlist, index-arithmetic exemptions and hosted counts for the ported kernels ([aa2ccfe](https://github.com/bharathvbcr/tessl/commit/aa2ccfee894d3d556ca2612d2bcc6b4fdd0aeae5))
+
 ## [Unreleased]
 
 ### Added

@@ -27,7 +27,7 @@ ojas-qwen35 = { version = "0.1.0", git = "https://github.com/bharathvbcr/ojas.gi
 
 [package]
 name = "tessl"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2021"
 # The floor is 1.100 (owner override, 2026-11-12: both this repository and ojas
 # were raised together; gusset's floor moved to 1.100 as well). It must not sit

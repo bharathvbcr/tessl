@@ -1,18 +1,21 @@
 #!/usr/bin/env python3
-"""Device-free CI provenance checker for README.md benchmark claims.
+"""Device-free CI provenance checker for README.md and architecture benchmark docs.
 
 Validates that:
 1. No retired or imported (bench/results/PROVENANCE.md) benchmark artifact is
-   cited in README.md.
+   cited in README.md or scanned architecture docs (e.g.
+   docs/apple-silicon/fusion_and_placement.md).
 2. Marked performance sections (<!-- bench-provenance:begin --> ...
-   <!-- bench-provenance:end -->) exist and are balanced.
-3. Every cited bench/results/ artifact inside marked sections exists, is not
+   <!-- bench-provenance:end -->) exist and are balanced in README.md.
+3. Every cited bench/results/ artifact inside scanned sections exists, is not
    listed as imported in bench/results/PROVENANCE.md, and (unless it is the
    PROVENANCE.md index or an explicit refusal verdict log) is backed by a
    passing bench_paired --evidence JSON artifact with valid provenance,
    methodology, even rounds >= 4, and ratio spreads <= 1.25x.
-4. No marked-section table row or prose paragraph publishes quantitative
-   throughput (GFLOP/s) or speedup claims without citing a passing committed
+4. No scanned doc applies [V] verification tags or cites external sibling-repo
+   paths (../, SpikeTrack/, gemma-metal/) to back performance claims.
+5. No scanned table row or prose paragraph publishes quantitative throughput
+   (GFLOP/s), speedup, or bandwidth claims without citing a passing committed
    --evidence JSON artifact.
 
 Runs on hosted Linux and macOS CI runners using Python 3 stdlib only (no GPU,
@@ -41,14 +44,29 @@ ALLOWED_INDEX_FILES = {
     "PROVENANCE.md",
 }
 
+DEFAULT_EXTRA_DOCS = (
+    "docs/apple-silicon/fusion_and_placement.md",
+)
+
 RESULT_PATH_RE = re.compile(r"bench/results/([A-Za-z0-9_./-]+)")
+SIBLING_REPO_PATH_RE = re.compile(
+    r"(?:^|[\s\"'`(>./])((?:SpikeTrack|gemma-metal)/[A-Za-z0-9._/-]*)"
+)
+PARENT_PATH_RE = re.compile(r"(?:^|[\s\"'`(>/])(\.\./[A-Za-z0-9._/-]*)")
+VERIFIED_TAG_RE = re.compile(r"\[V(?:\b[^\]]*)?\]")
 IMPORTED_ITEM_RE = re.compile(r"^\s*-\s*`([^`]+)`\s*$")
 HEX64_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 
 GFLOPS_CLAIM_RE = re.compile(r"\b\d[\d,]*(?:\.\d+)?\s*GFLOP/s\b", re.IGNORECASE)
+BANDWIDTH_CLAIM_RE = re.compile(
+    r"(?:\b\d+(?:\.\d+)?(?:\s*[-–]\s*\d+(?:\.\d+)?)?\s*%\s+of\s+(?:the\s+)?(?:\d[\d,.-]*\s*GB/s\s+)?(?:read\s+|memory\s+)?(?:bandwidth|ceiling)"
+    r"|\b\d+(?:\.\d+)?(?:\s*[-–]\s*\d+(?:\.\d+)?)?\s*GB/s\b)",
+    re.IGNORECASE,
+)
 SPEEDUP_ROW_RE = re.compile(r"(?:\b\d+(?:\.\d+)?\s*[×x]\b|\+\d+(?:\.\d+)?%)")
 SPEEDUP_PROSE_RE = re.compile(
-    r"\b\d+(?:\.\d+)?\s*[×x]\s+(?:faster|slower|of\s+tessl|the\s+exact|speedup)\b",
+    r"(?:\b\d+(?:\.\d+)?(?:\s*[-–]\s*\d+(?:\.\d+)?)?\s*[×x]\s+(?:faster|slower|of\s+(?:tessl|the\s+fp\d+|the\s+exact)|the\s+frame|speedup)\b"
+    r"|\b(?:frame|necks?|trunk|seghead|head)\s+\d+(?:\.\d+)?(?:\s*[-–]\s*\d+(?:\.\d+)?)?\s*[×x]\b)",
     re.IGNORECASE,
 )
 
@@ -365,10 +383,197 @@ def _is_table_separator(line: str) -> bool:
     return all(bool(c) and set(c) <= set("-: ") for c in cells)
 
 
+def _check_section_provenance(
+    root: Path,
+    doc_label: str,
+    section_label: str,
+    section: str,
+    imported_names: set[str],
+    errors: list[str],
+) -> None:
+    """Validate artifacts, sibling paths, [V] labels, and quantitative claims in a section."""
+    validated_json_artifacts: set[str] = set()
+
+    # Reject sibling-repo paths (../, SpikeTrack/, gemma-metal/) inside scanned sections.
+    for lineno, line in enumerate(section.splitlines(), start=1):
+        for match in SIBLING_REPO_PATH_RE.finditer(line):
+            sib = match.group(1).rstrip(".,;:")
+            errors.append(
+                f"{section_label}: line {lineno} cites external sibling-repo path {sib!r} "
+                f"(not verifiable in this repository)"
+            )
+        for match in PARENT_PATH_RE.finditer(line):
+            rel_parent = match.group(1).rstrip(".,;:")
+            errors.append(
+                f"{section_label}: line {lineno} cites parent/sibling path {rel_parent!r} "
+                f"(not verifiable in this repository)"
+            )
+
+    # Validate every bench/results/ citation inside the section.
+    for match in RESULT_PATH_RE.finditer(section):
+        rel = match.group(1)
+        fname = Path(rel).name
+        if fname in ALLOWED_INDEX_FILES:
+            continue
+        if fname in RETIRED_ARTIFACTS or fname in imported_names:
+            # Already reported by the global scan.
+            continue
+
+        artifact_path = root / "bench" / "results" / rel
+        if not artifact_path.is_file():
+            errors.append(
+                f"{section_label}: cited artifact bench/results/{rel} does not exist"
+            )
+            continue
+
+        # Grab surrounding line for refusal-verdict context.
+        line_start = section.rfind("\n", 0, match.start()) + 1
+        line_end = section.find("\n", match.end())
+        if line_end == -1:
+            line_end = len(section)
+        surrounding = section[line_start:line_end]
+
+        if _is_refusal_verdict_file(artifact_path, surrounding):
+            continue
+
+        if artifact_path.suffix == ".json":
+            json_target = artifact_path
+            json_label = f"bench/results/{rel}"
+        elif artifact_path.suffix == ".txt":
+            candidate = artifact_path.with_suffix(".json")
+            if not candidate.is_file():
+                errors.append(
+                    f"{section_label}: bench/results/{rel} has no sibling "
+                    f"bench_paired --evidence JSON artifact ({candidate.name})"
+                )
+                continue
+            json_target = candidate
+            json_label = f"bench/results/{Path(rel).with_suffix('.json')}"
+        else:
+            errors.append(
+                f"{section_label}: unsupported artifact type bench/results/{rel} "
+                f"(expected .json evidence artifact)"
+            )
+            continue
+
+        if json_label not in validated_json_artifacts:
+            art_errors = validate_evidence_json(json_target, imported_names, json_label)
+            if art_errors:
+                errors.extend(art_errors)
+            else:
+                validated_json_artifacts.add(json_label)
+
+    # Check that no table row or prose paragraph applies [V] or makes
+    # quantitative throughput/speedup/bandwidth claims without a passing JSON artifact.
+    paragraphs = re.split(r"\n\s*\n", section)
+    for para in paragraphs:
+        stripped = para.strip()
+        if not stripped:
+            continue
+        para_cites = {
+            f"bench/results/{Path(m.group(1)).with_suffix('.json')}"
+            for m in RESULT_PATH_RE.finditer(para)
+            if Path(m.group(1)).name not in ALLOWED_INDEX_FILES
+            and not Path(m.group(1)).name.endswith("_verdict.txt")
+        }
+        para_has_passing_evidence = bool(para_cites & validated_json_artifacts)
+
+        if VERIFIED_TAG_RE.search(stripped) and not para_has_passing_evidence:
+            preview = " ".join(stripped.split())[:120]
+            errors.append(
+                f"{section_label}: uses [V] verification label without a passing committed "
+                f"--evidence JSON artifact: {preview!r}"
+            )
+
+        lines = stripped.splitlines()
+        if lines[0].lstrip().startswith("|"):
+            # Markdown table: inspect data rows (skip header + separator).
+            for row_idx, row in enumerate(lines):
+                if row_idx == 0 or _is_table_separator(row):
+                    continue
+                if not row.lstrip().startswith("|"):
+                    continue
+                if _is_non_claim_table_row(row):
+                    continue
+                if (
+                    GFLOPS_CLAIM_RE.search(row)
+                    or SPEEDUP_ROW_RE.search(row)
+                    or BANDWIDTH_CLAIM_RE.search(row)
+                ):
+                    row_cites = {
+                        f"bench/results/{Path(m.group(1)).with_suffix('.json')}"
+                        for m in RESULT_PATH_RE.finditer(row)
+                        if Path(m.group(1)).name not in ALLOWED_INDEX_FILES
+                        and not Path(m.group(1)).name.endswith("_verdict.txt")
+                    }
+                    if not (row_cites & validated_json_artifacts) and not para_has_passing_evidence:
+                        errors.append(
+                            f"{section_label}: table row publishes quantitative claim "
+                            f"without a passing committed --evidence JSON artifact: {row.strip()}"
+                        )
+        else:
+            # Prose paragraph: flag throughput, speedup, or bandwidth claims lacking evidence.
+            lower = stripped.lower()
+            if "retracted" in lower or "pending" in lower:
+                continue
+            if (
+                GFLOPS_CLAIM_RE.search(stripped)
+                or SPEEDUP_PROSE_RE.search(stripped)
+                or BANDWIDTH_CLAIM_RE.search(stripped)
+            ):
+                if not para_has_passing_evidence:
+                    preview = " ".join(stripped.split())[:120]
+                    errors.append(
+                        f"{section_label}: paragraph publishes quantitative claim "
+                        f"without a passing committed --evidence JSON artifact: {preview!r}"
+                    )
+
+
+def check_doc_provenance(
+    root: Path,
+    doc_path: Path,
+    imported_names: set[str],
+    doc_label: str | None = None,
+) -> list[str]:
+    """Validate an entire markdown document (such as docs/apple-silicon/fusion_and_placement.md)."""
+    if doc_label is None:
+        try:
+            doc_label = doc_path.relative_to(root).as_posix()
+        except ValueError:
+            doc_label = str(doc_path)
+
+    if not doc_path.is_file():
+        return [f"doc not found: {doc_label}"]
+
+    errors: list[str] = []
+    doc_text = doc_path.read_text(encoding="utf-8")
+
+    # Global check for retired or imported artifact citations.
+    for lineno, line in enumerate(doc_text.splitlines(), start=1):
+        for match in RESULT_PATH_RE.finditer(line):
+            rel = match.group(1)
+            fname = Path(rel).name
+            if fname in RETIRED_ARTIFACTS:
+                errors.append(
+                    f"{doc_label}:{lineno}: cites retired artifact bench/results/{rel}"
+                )
+            elif fname in imported_names:
+                errors.append(
+                    f"{doc_label}:{lineno}: cites imported unverified artifact bench/results/{rel} "
+                    f"(listed in bench/results/PROVENANCE.md)"
+                )
+
+    _check_section_provenance(root, doc_label, doc_label, doc_text, imported_names, errors)
+    return errors
+
+
 def check_readme_provenance(
     root: Path,
     readme_path: Path | None = None,
     provenance_path: Path | None = None,
+    extra_docs: list[Path] | None = None,
+    *,
+    require_extra_docs: bool = False,
 ) -> list[str]:
     """Run all provenance checks and return a list of error strings (empty on pass)."""
     readme_path = readme_path or (root / "README.md")
@@ -385,7 +590,7 @@ def check_readme_provenance(
 
     readme_text = readme_path.read_text(encoding="utf-8")
 
-    # Global check across the entire README for retired or imported artifact citations.
+    # Global check across the entire README for retired, imported, or sibling-repo citations.
     for lineno, line in enumerate(readme_text.splitlines(), start=1):
         for match in RESULT_PATH_RE.finditer(line):
             rel = match.group(1)
@@ -399,125 +604,43 @@ def check_readme_provenance(
                     f"README.md:{lineno}: cites imported unverified artifact bench/results/{rel} "
                     f"(listed in bench/results/PROVENANCE.md)"
                 )
+        for match in SIBLING_REPO_PATH_RE.finditer(line):
+            sib = match.group(1).rstrip(".,;:")
+            errors.append(
+                f"README.md:{lineno}: cites external sibling-repo path {sib!r} "
+                f"(not verifiable in this repository)"
+            )
 
     sections, marker_errors = extract_marked_sections(readme_text)
     errors.extend(marker_errors)
-    if not sections:
-        return errors
-
     for idx, section in enumerate(sections, start=1):
-        validated_json_artifacts: set[str] = set()
+        _check_section_provenance(
+            root,
+            "README.md",
+            f"marked section #{idx}",
+            section,
+            imported_names,
+            errors,
+        )
 
-        # Validate every bench/results/ citation inside the marked section.
-        for match in RESULT_PATH_RE.finditer(section):
-            rel = match.group(1)
-            fname = Path(rel).name
-            if fname in ALLOWED_INDEX_FILES:
-                continue
-            if fname in RETIRED_ARTIFACTS or fname in imported_names:
-                # Already reported by the global scan above.
-                continue
+    if extra_docs is None:
+        docs_to_check: list[Path] = []
+        for rel_doc in DEFAULT_EXTRA_DOCS:
+            cand = root / rel_doc
+            if cand.is_file() or require_extra_docs:
+                docs_to_check.append(cand)
+    else:
+        docs_to_check = extra_docs
 
-            artifact_path = root / "bench" / "results" / rel
-            if not artifact_path.is_file():
-                errors.append(
-                    f"marked section #{idx}: cited artifact bench/results/{rel} does not exist"
-                )
-                continue
-
-            # Grab surrounding line for refusal-verdict context.
-            line_start = section.rfind("\n", 0, match.start()) + 1
-            line_end = section.find("\n", match.end())
-            if line_end == -1:
-                line_end = len(section)
-            surrounding = section[line_start:line_end]
-
-            if _is_refusal_verdict_file(artifact_path, surrounding):
-                continue
-
-            if artifact_path.suffix == ".json":
-                json_target = artifact_path
-                json_label = f"bench/results/{rel}"
-            elif artifact_path.suffix == ".txt":
-                candidate = artifact_path.with_suffix(".json")
-                if not candidate.is_file():
-                    errors.append(
-                        f"marked section #{idx}: bench/results/{rel} has no sibling "
-                        f"bench_paired --evidence JSON artifact ({candidate.name})"
-                    )
-                    continue
-                json_target = candidate
-                json_label = f"bench/results/{Path(rel).with_suffix('.json')}"
-            else:
-                errors.append(
-                    f"marked section #{idx}: unsupported artifact type bench/results/{rel} "
-                    f"(expected .json evidence artifact)"
-                )
-                continue
-
-            if json_label not in validated_json_artifacts:
-                art_errors = validate_evidence_json(json_target, imported_names, json_label)
-                if art_errors:
-                    errors.extend(art_errors)
-                else:
-                    validated_json_artifacts.add(json_label)
-
-        # Check that no table row or prose paragraph in a marked section makes
-        # quantitative throughput/speedup claims without a passing JSON artifact.
-        paragraphs = re.split(r"\n\s*\n", section)
-        for para in paragraphs:
-            stripped = para.strip()
-            if not stripped:
-                continue
-            para_cites = {
-                f"bench/results/{Path(m.group(1)).with_suffix('.json')}"
-                for m in RESULT_PATH_RE.finditer(para)
-                if Path(m.group(1)).name not in ALLOWED_INDEX_FILES
-                and not Path(m.group(1)).name.endswith("_verdict.txt")
-            }
-            para_has_passing_evidence = bool(para_cites & validated_json_artifacts)
-
-            lines = stripped.splitlines()
-            if lines[0].lstrip().startswith("|"):
-                # Markdown table: inspect data rows (skip header + separator).
-                for row_idx, row in enumerate(lines):
-                    if row_idx == 0 or _is_table_separator(row):
-                        continue
-                    if not row.lstrip().startswith("|"):
-                        continue
-                    if _is_non_claim_table_row(row):
-                        continue
-                    if GFLOPS_CLAIM_RE.search(row) or SPEEDUP_ROW_RE.search(row):
-                        row_cites = {
-                            f"bench/results/{Path(m.group(1)).with_suffix('.json')}"
-                            for m in RESULT_PATH_RE.finditer(row)
-                            if Path(m.group(1)).name not in ALLOWED_INDEX_FILES
-                            and not Path(m.group(1)).name.endswith("_verdict.txt")
-                        }
-                        if not (row_cites & validated_json_artifacts) and not para_has_passing_evidence:
-                            errors.append(
-                                f"marked section #{idx}: table row publishes quantitative claim "
-                                f"without a passing committed --evidence JSON artifact: {row.strip()}"
-                            )
-            else:
-                # Prose paragraph: flag throughput or explicit speedup claims lacking evidence.
-                lower = stripped.lower()
-                if "retracted" in lower or "pending" in lower:
-                    continue
-                if GFLOPS_CLAIM_RE.search(stripped) or SPEEDUP_PROSE_RE.search(stripped):
-                    if not para_has_passing_evidence:
-                        preview = " ".join(stripped.split())[:120]
-                        errors.append(
-                            f"marked section #{idx}: paragraph publishes quantitative claim "
-                            f"without a passing committed --evidence JSON artifact: {preview!r}"
-                        )
+    for doc_path in docs_to_check:
+        errors.extend(check_doc_provenance(root, doc_path, imported_names))
 
     return errors
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Verify README.md benchmark claims have valid --evidence provenance."
+        description="Verify README.md and architecture doc benchmark claims have valid --evidence provenance."
     )
     parser.add_argument(
         "--root",
@@ -537,16 +660,33 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="Path to PROVENANCE.md (default: <root>/bench/results/PROVENANCE.md).",
     )
+    parser.add_argument(
+        "--doc",
+        dest="extra_docs",
+        action="append",
+        type=Path,
+        default=None,
+        help="Additional markdown doc(s) to scan (default: docs/apple-silicon/fusion_and_placement.md).",
+    )
     args = parser.parse_args(argv)
 
-    errors = check_readme_provenance(args.root, args.readme, args.provenance)
+    errors = check_readme_provenance(
+        args.root,
+        args.readme,
+        args.provenance,
+        args.extra_docs,
+        require_extra_docs=True,
+    )
     if errors:
         print("bench-provenance: FAILED", file=sys.stderr)
         for err in errors:
             print(f"  - {err}", file=sys.stderr)
         return 1
 
-    print("bench-provenance: OK (all README.md performance sections verified)")
+    checked_docs = ["README.md"] + (
+        [str(p) for p in args.extra_docs] if args.extra_docs is not None else list(DEFAULT_EXTRA_DOCS)
+    )
+    print(f"bench-provenance: OK (verified {', '.join(checked_docs)})")
     return 0
 
 

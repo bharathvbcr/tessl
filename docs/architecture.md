@@ -285,7 +285,7 @@ Every family takes this walk through `tile_walk<SM>`, in bands of 512 rows of C 
 
 A grid that `tile_from_linear` walks in Morton order (square, with a power-of-two side) keeps Morton. On those grids, bf16 panels measured 0.98–1.04× of Morton, and exact-f32 Morton 0.99–1.02× of panels. The coop NN kernels walked by their own grid gate (8-row bands from 2048 tiles) until 2026-10-11; a per-lane A/B (`bench/results/gemm_panel_walk_m5pro.txt`) moved them onto `tile_walk` too, so every family has one policy. The split-K kernels walk their partitions.
 
-Under row-major order, the threadgroups running at one time share an A tile and each read a different B tile, so all of $B$ is re-read once per tile row. A 32-row tile does 16 flop per byte of B. Once B no longer fits in cache, each pass runs at DRAM speed: a 50304×768 f32 LM-head weight ran at ~2.3 TFLOP/s at any row count, against ~6.5 at $N \le 2304$. On M5 Pro, time relative to the walk each kernel had before (data in ojas `bench/results/2026-10-02-gemm` and `2026-10-06-gemm-bf16`):
+Under row-major order, the threadgroups running at one time share an A tile and each read a different B tile, so all of $B$ is re-read once per tile row. A 32-row tile does 16 flop per byte of B. Once B no longer fits in cache, each pass runs at DRAM speed: a 50304×768 f32 LM-head weight ran at ~2.3 TFLOP/s at any row count, against ~6.5 at $N \le 2304$. On M5 Pro, time relative to the walk each kernel had before (recorded in the `ojas` repository's `2026-10-02-gemm` and `2026-10-06-gemm-bf16` result folders):
 
 | Kernels | Shape | B size | Panel time |
 |---|---|---:|---:|

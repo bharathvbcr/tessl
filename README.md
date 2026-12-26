@@ -54,7 +54,7 @@ The name is short for *tessellation* — the design centers around how matrix op
 
 | | |
 | --- | --- |
-| **Status** | [`0.3.0`](https://crates.io/crates/tessl) — Metal 4 / MPP TensorOps verified on M5 Pro | <!-- x-release-please-version -->
+| **Status** | [`0.3.1`](https://crates.io/crates/tessl) — Metal 4 / MPP TensorOps verified on M5 Pro | <!-- x-release-please-version -->
 | **API docs** | [docs.rs/tessl](https://docs.rs/tessl) — built on `aarch64-apple-darwin` with all features |
 | **Tests** | 2,081 `#[test]` attributes by source count on 2026-10-23: 1,727 across 168 integration test files and 354 in `src/` (299 in the library, 55 in bench and profile binaries and their shared helpers), plus doc tests; `ignore` is not subtracted. The last full GPU run on record (2026-10-15, `60a6240`, [docs/verification.md](docs/verification.md)) passed 1,255 with 0 failed and 16 ignored. Run it with `cargo test --release -- --test-threads=1`; the GPU suite needs an M-series Mac. |
 | **Kernel coverage** | All 45 promoted kernels have a numeric test, not only a name check |

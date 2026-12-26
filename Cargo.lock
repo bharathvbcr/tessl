@@ -121,7 +121,7 @@ dependencies = [
 
 [[package]]
 name = "ojas-cluster-metal"
-version = "0.1.0"
+version = "0.3.1"
 dependencies = [
  "ojas-cluster",
  "ojas-core",
@@ -172,7 +172,7 @@ dependencies = [
 
 [[package]]
 name = "ojas-metal"
-version = "0.1.0"
+version = "0.3.1"
 dependencies = [
  "ojas-autograd",
  "ojas-core",
@@ -221,7 +221,7 @@ dependencies = [
 
 [[package]]
 name = "ojas-qwen35-metal"
-version = "0.1.0"
+version = "0.3.1"
 dependencies = [
  "ojas-autograd",
  "ojas-core",
@@ -259,7 +259,7 @@ dependencies = [
 
 [[package]]
 name = "tessl"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "block2",
  "dispatch2",

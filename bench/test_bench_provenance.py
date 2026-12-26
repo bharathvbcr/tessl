@@ -208,6 +208,63 @@ class ProvenanceCheckerTests(unittest.TestCase):
             errors = cbp.check_readme_provenance(tmp)
             self.assertTrue(any("without a passing committed --evidence" in e for e in errors), errors)
 
+    def test_rejects_retracted_claims_and_tmp_paths_globally(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            (tmp / "bench/results").mkdir(parents=True)
+            (tmp / "bench/results/PROVENANCE.md").write_text(
+                "# Imported\n- `splitk_gate_m5pro.txt`\n", encoding="utf-8"
+            )
+            (tmp / "README.md").write_text(
+                "<!-- bench-provenance:begin -->\n"
+                "Pending.\n"
+                "<!-- bench-provenance:end -->\n"
+                "Swizzle gives +11% and 0.60×; see `/tmp/local_run.json`.\n",
+                encoding="utf-8",
+            )
+            errors = cbp.check_readme_provenance(tmp)
+            self.assertTrue(any("+11%" in e for e in errors), errors)
+            self.assertTrue(any("0.60x" in e for e in errors), errors)
+            self.assertTrue(any("/tmp/local_run.json" in e for e in errors), errors)
+
+    def test_rejects_exceeds_10_percent_in_txt(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            (tmp / "bench/results").mkdir(parents=True)
+            (tmp / "bench/results/PROVENANCE.md").write_text(
+                "# Imported\n- `splitk_gate_m5pro.txt`\n", encoding="utf-8"
+            )
+            (tmp / "bench/results/gemm_panel_walk_m5pro.txt").write_text(
+                "  EXCEEDS 10%: ratios below are not comparable\n", encoding="utf-8"
+            )
+            (tmp / "README.md").write_text(
+                "<!-- bench-provenance:begin -->\n"
+                "See `bench/results/gemm_panel_walk_m5pro.txt`.\n"
+                "<!-- bench-provenance:end -->\n",
+                encoding="utf-8",
+            )
+            errors = cbp.check_readme_provenance(tmp)
+            self.assertTrue(any("EXCEEDS 10%" in e for e in errors), errors)
+
+    def test_ignores_fenced_code_blocks_for_global_scan(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            (tmp / "bench/results").mkdir(parents=True)
+            (tmp / "bench/results/PROVENANCE.md").write_text(
+                "# Imported\n- `gemm_speed_ladder_m5pro.json`\n", encoding="utf-8"
+            )
+            (tmp / "README.md").write_text(
+                "<!-- bench-provenance:begin -->\n"
+                "Pending.\n"
+                "<!-- bench-provenance:end -->\n"
+                "```bash\n"
+                "bench_paired --out /tmp/out.json --ref bench/results/gemm_speed_ladder_m5pro.json\n"
+                "```\n",
+                encoding="utf-8",
+            )
+            errors = cbp.check_readme_provenance(tmp)
+            self.assertEqual(errors, [], errors)
+
 
 class GemmPairedContractTests(unittest.TestCase):
     def test_help_and_syntax(self) -> None:

@@ -51,6 +51,16 @@ SPEEDUP_PROSE_RE = re.compile(
     r"\b\d+(?:\.\d+)?\s*[×x]\s+(?:faster|slower|of\s+tessl|the\s+exact|speedup)\b",
     re.IGNORECASE,
 )
+TMP_PATH_RE = re.compile(r"""(?:^|[\s"'`(>])(/tmp/[A-Za-z0-9._/-]+)""")
+
+RETRACTED_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    ("retracted single-run 26,642 GFLOP/s peak", re.compile(r"26,642\s*GFLOP/s", re.IGNORECASE)),
+    ("retracted +11% panel-swizzle gain", re.compile(r"\+11%")),
+    ("retracted 0.60x panel-swizzle gain", re.compile(r"0\.60[×x]")),
+    ("retracted 0.76x panel-swizzle gain", re.compile(r"0\.76[×x]")),
+    ("retracted 2.44x bf16 train_step ratio", re.compile(r"2\.44[×x]")),
+    ("retracted 1.6-2.4x fused epilogue claim", re.compile(r"1\.6[–-]2\.4[×x]")),
+]
 
 
 def parse_imported_results(provenance_path: Path) -> set[str]:
@@ -385,8 +395,22 @@ def check_readme_provenance(
 
     readme_text = readme_path.read_text(encoding="utf-8")
 
-    # Global check across the entire README for retired or imported artifact citations.
+    # Global check across the entire README (outside fenced code blocks) for
+    # retired/imported artifact citations, retracted claims, and /tmp/ paths.
+    in_fence = False
     for lineno, line in enumerate(readme_text.splitlines(), start=1):
+        if line.strip().startswith("```"):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        for desc, pat in RETRACTED_PATTERNS:
+            if pat.search(line):
+                errors.append(f"README.md:{lineno}: contains {desc}")
+        for tm in TMP_PATH_RE.finditer(line):
+            errors.append(
+                f"README.md:{lineno}: references uncommitted /tmp/ path {tm.group(1)!r}"
+            )
         for match in RESULT_PATH_RE.finditer(line):
             rel = match.group(1)
             fname = Path(rel).name
@@ -439,6 +463,11 @@ def check_readme_provenance(
                 json_target = artifact_path
                 json_label = f"bench/results/{rel}"
             elif artifact_path.suffix == ".txt":
+                if "EXCEEDS 10%" in artifact_path.read_text(encoding="utf-8", errors="replace"):
+                    errors.append(
+                        f"marked section #{idx}: bench/results/{rel} contains \"EXCEEDS 10%\" drift warning"
+                    )
+                    continue
                 candidate = artifact_path.with_suffix(".json")
                 if not candidate.is_file():
                     errors.append(

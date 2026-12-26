@@ -208,6 +208,145 @@ class ProvenanceCheckerTests(unittest.TestCase):
             errors = cbp.check_readme_provenance(tmp)
             self.assertTrue(any("without a passing committed --evidence" in e for e in errors), errors)
 
+    def test_real_repo_has_valid_claims_manifest_and_scans_docs(self) -> None:
+        self.assertTrue((ROOT / "bench/claims.json").is_file())
+        docs = cbp.discover_docs(ROOT)
+        rel_docs = {p.relative_to(ROOT).as_posix() for p in docs}
+        self.assertIn("README.md", rel_docs)
+        self.assertIn("docs/apple-silicon/fusion_and_placement.md", rel_docs)
+        self.assertEqual(cbp.check_readme_provenance(ROOT), [])
+
+    def test_discovers_subdir_doc_and_rejects_unverified_v_speedup(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            (tmp / "bench/results").mkdir(parents=True)
+            (tmp / "docs/apple-silicon").mkdir(parents=True)
+            (tmp / "bench/results/PROVENANCE.md").write_text(
+                "# Imported\n- `splitk_gate_m5pro.txt`\n", encoding="utf-8"
+            )
+            (tmp / "README.md").write_text(
+                "<!-- bench-provenance:begin -->\nNo claims.\n<!-- bench-provenance:end -->\n",
+                encoding="utf-8",
+            )
+            (tmp / "docs/apple-silicon/new_note.md").write_text(
+                "### New placement [V]\nRuns 0.80x faster.\n",
+                encoding="utf-8",
+            )
+            errors = cbp.check_readme_provenance(tmp)
+            self.assertTrue(
+                any("docs/apple-silicon/new_note.md:1" in e and "unverified [V]" in e for e in errors),
+                errors,
+            )
+
+    def test_rejects_sibling_repo_paths_in_subdir_docs(self) -> None:
+        for path_ref in (
+            "SpikeTrack/bench/results/coreml-trunk/README.md",
+            "gemma-metal/bench/results/gemv_fraction_of_peak_20261104/",
+        ):
+            with tempfile.TemporaryDirectory() as td:
+                tmp = Path(td)
+                (tmp / "bench/results").mkdir(parents=True)
+                (tmp / "docs/nested").mkdir(parents=True)
+                (tmp / "bench/results/PROVENANCE.md").write_text(
+                    "# Imported\n- `splitk_gate_m5pro.txt`\n", encoding="utf-8"
+                )
+                (tmp / "README.md").write_text(
+                    "<!-- bench-provenance:begin -->\nNo claims.\n<!-- bench-provenance:end -->\n",
+                    encoding="utf-8",
+                )
+                (tmp / "docs/nested/design.md").write_text(
+                    f"Measured in `{path_ref}`.\n",
+                    encoding="utf-8",
+                )
+                errors = cbp.check_readme_provenance(tmp)
+                self.assertTrue(any("sibling-repo path" in e for e in errors), errors)
+
+    def test_rejects_imported_artifact_in_subdir_doc(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            (tmp / "bench/results").mkdir(parents=True)
+            (tmp / "docs/nested").mkdir(parents=True)
+            (tmp / "bench/results/PROVENANCE.md").write_text(
+                "# Imported\n- `gemv_q4_simd_m5pro.txt`\n", encoding="utf-8"
+            )
+            (tmp / "bench/results/gemv_q4_simd_m5pro.txt").write_text("imported", encoding="utf-8")
+            (tmp / "README.md").write_text(
+                "<!-- bench-provenance:begin -->\nNo claims.\n<!-- bench-provenance:end -->\n",
+                encoding="utf-8",
+            )
+            (tmp / "docs/nested/q4.md").write_text(
+                "See `bench/results/gemv_q4_simd_m5pro.txt`.\n",
+                encoding="utf-8",
+            )
+            errors = cbp.check_readme_provenance(tmp)
+            self.assertTrue(
+                any("docs/nested/q4.md" in e and "imported" in e.lower() for e in errors),
+                errors,
+            )
+
+    def test_claims_manifest_validation_and_retraction(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            (tmp / "bench/results").mkdir(parents=True)
+            (tmp / "docs/nested").mkdir(parents=True)
+            (tmp / "bench/results/PROVENANCE.md").write_text(
+                "# Imported\n- `splitk_gate_m5pro.txt`\n", encoding="utf-8"
+            )
+            good_doc = _make_rows_artifact(
+                [_make_comparison("tensorops-bf16", "mps-bf16", 25000.0, 1.00, 1.05)]
+            )
+            (tmp / "bench/results/good.json").write_text(json.dumps(good_doc), encoding="utf-8")
+            manifest = {
+                "schema_version": 1,
+                "repo": "tessl",
+                "claims": [
+                    {
+                        "id": "good-gemm",
+                        "status": "verified",
+                        "summary": "Passing paired GEMM",
+                        "evidence": "bench/results/good.json",
+                        "docs": ["docs/nested/perf.md"],
+                    },
+                    {
+                        "id": "old-q4",
+                        "status": "retracted",
+                        "summary": "Retracted Q4 GEMV claim",
+                        "evidence": None,
+                        "retracted_reason": "External checkout absent",
+                        "docs": ["docs/nested/perf.md"],
+                    },
+                ],
+            }
+            (tmp / "bench/claims.json").write_text(json.dumps(manifest), encoding="utf-8")
+            (tmp / "README.md").write_text(
+                "<!-- bench-provenance:begin -->\nNo claims.\n<!-- bench-provenance:end -->\n",
+                encoding="utf-8",
+            )
+
+            # Valid verified [V] + retracted note passes.
+            (tmp / "docs/nested/perf.md").write_text(
+                "GEMM [V] (`claim:good-gemm`, `bench/results/good.json`).\n"
+                "Old Q4 (`claim:old-q4`) is retracted.\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(cbp.check_readme_provenance(tmp), [])
+
+            # Retracted claim with active speedup fails.
+            (tmp / "docs/nested/perf.md").write_text(
+                "Q4 GEMV runs 2.0x faster (`claim:old-q4`).\n",
+                encoding="utf-8",
+            )
+            errors = cbp.check_readme_provenance(tmp)
+            self.assertTrue(any("retracted claim" in e for e in errors), errors)
+
+            # Unknown claim ID fails.
+            (tmp / "docs/nested/perf.md").write_text(
+                "See `claim:missing-id`.\n",
+                encoding="utf-8",
+            )
+            errors = cbp.check_readme_provenance(tmp)
+            self.assertTrue(any("unknown claim reference" in e for e in errors), errors)
+
 
 class GemmPairedContractTests(unittest.TestCase):
     def test_help_and_syntax(self) -> None:

@@ -142,7 +142,7 @@ STRESS_SEED=0xdeadbeef \
 # interpreter that has them; --external none scores without them, loudly)
 cargo build --release --bin bench_gemm_sweep --bin gemm_parity
 target/release/gemm_parity ladder --dists all --seeds 4 \
-    --out bench/results/gemm_parity_grid_m5pro.json
+    --out bench/results/RESULT.json
 ```
 
 ```bash
@@ -166,7 +166,7 @@ python3 -I bench/test_comparator_lanes.py
 ```
 
 Measured on M5 Pro over an **8 shape x 5 distribution x 4 seed grid**
-(`bench/results/gemm_parity_grid_m5pro.json`), 320 scored cells per lane. The
+(imported snapshot `gemm_parity_grid_m5pro.json`, 320 scored cells per lane). The
 file is imported from the MLSystemsLab copy of this crate (see
 `bench/results/PROVENANCE.md`): these numbers are that copy's, not a run of
 this tree's kernels. Three

@@ -24,6 +24,7 @@ on:
       - "build.rs"
       - "Cargo.toml"
       - "Cargo.lock"
+      - "OJAS_PIN"
       - "scripts/check_generated_metal.sh"
       - ".github/workflows/metal-compile.yml"
   pull_request:
@@ -38,6 +39,7 @@ on:
       - "build.rs"
       - "Cargo.toml"
       - "Cargo.lock"
+      - "OJAS_PIN"
       - "scripts/check_generated_metal.sh"
       - ".github/workflows/metal-compile.yml"
   workflow_dispatch:

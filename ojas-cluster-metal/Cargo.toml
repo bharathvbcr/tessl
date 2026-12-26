@@ -22,7 +22,7 @@ ojas-core = { workspace = true }
 ojas-cluster = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-tessl = { version = "0.3.0", path = "..", optional = true } # x-release-please-version
+tessl = { version = "0.4.0", path = "..", optional = true } # x-release-please-version
 
 [dev-dependencies]
 ojas-test-support = { path = "../ojas-test-support" }

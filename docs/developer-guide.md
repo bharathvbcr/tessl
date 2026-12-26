@@ -46,7 +46,7 @@ gusset, the in-process Go/Rust bridge, is not a path dependency of tessl. The Go
 | Hardware and OS | Apple silicon, macOS 26 or newer. There is no CPU fallback; without a Metal 4 device nothing runs. | `README.md`, "Requirements" and "Known Gaps" |
 | Toolchain | Xcode 26 with the Metal Toolchain (`xcodebuild -downloadComponent MetalToolchain`). `build.rs` compiles the shaders ahead of time with `xcrun metal`, never `xcrun -sdk macosx metal`. | `README.md` Requirements; `build.rs:10-11` |
 | Rust | 1.100 or newer; it must not sit below the ojas workspace floor. | `Cargo.toml:3-17` |
-| Sibling checkout | ojas at `../ojas`, patched locally via `.cargo/config.local.toml` (generated from `.cargo/config.local.toml.example`) because `Cargo.toml` declares unpublished versioned `ojas-core` and `ojas-io` dependencies. | `Cargo.toml:146-147`, `.cargo/config.local.toml.example` |
+| Sibling checkout | ojas at `../ojas`, patched locally via `[patch."https://github.com/bharathvbcr/ojas.git"]` in `.cargo/config.local.toml` (generated from `.cargo/config.local.toml.example`) to override the git-pinned `ojas-*` dependencies in `Cargo.toml` `[workspace.dependencies]`. | `Cargo.toml:15-26`, `.cargo/config.local.toml.example` |
 | Bootstrap & preflight | `./scripts/bootstrap_workspace.sh [--force] [--network]` creates `.cargo/config.local.toml` (without overwriting an existing file unless `--force`) and runs `./scripts/check_siblings.sh`. | `scripts/bootstrap_workspace.sh`, `scripts/check_siblings.sh`, `tests/check_siblings_script.rs` |
 
 The `cargo add tessl` release on crates.io (0.2.0, 2026-09-18 per `README.md` Quickstart) predates the ojas path dependencies. Current `main` builds only from source with the two repositories side by side.

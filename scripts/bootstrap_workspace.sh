@@ -74,4 +74,4 @@ else
 fi
 
 echo "==> running ./scripts/check_siblings.sh ${CHECK_ARGS[*]:-}"
-exec "$ROOT/scripts/check_siblings.sh" "${CHECK_ARGS[@]}"
+exec "$ROOT/scripts/check_siblings.sh" ${CHECK_ARGS[@]+"${CHECK_ARGS[@]}"}

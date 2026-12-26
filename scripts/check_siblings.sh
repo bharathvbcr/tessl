@@ -247,7 +247,7 @@ done
 # ---------------------------------------------------------------------------
 echo "==> cargo resolves each gating lockfile (${OFFLINE:-online})"
 LOCKED=--locked
-for cfg in "$ROOT/.cargo/config.toml" "$ROOT/../.cargo/config.toml"; do
+for cfg in "$ROOT/.cargo/config.toml" "$ROOT/.cargo/config.local.toml" "$ROOT/../.cargo/config.toml"; do
   if [ -f "$cfg" ] && grep -q 'patch\."https://github\.com/bharathvbcr/ojas\.git"' "$cfg"; then
     LOCKED=
     echo "  note      detected sibling ojas patch in $cfg; resolving without --locked"
@@ -275,7 +275,7 @@ for lock in $RESOLVE_LOCKS; do
        which is what CI does, every runner starting with a cold cache."
     fi
     if [ ! -f "$ROOT/.cargo/config.local.toml" ] && printf '%s' "$err" | grep -q 'no matching package named `ojas-'; then
-      fail "cargo cannot resolve unpublished ojas-* crates without local [patch.crates-io]
+      fail "cargo cannot resolve git-pinned ojas-* crates without local [patch.\"https://github.com/bharathvbcr/ojas.git\"]
        overrides. Run
            ./scripts/bootstrap_workspace.sh
        to generate .cargo/config.local.toml from .cargo/config.local.toml.example

@@ -524,6 +524,25 @@ class ProvenanceCheckerTests(unittest.TestCase):
             errors = cbp.check_readme_provenance(tmp)
             self.assertEqual(errors, [], errors)
 
+    def test_claims_manifest_rejects_non_list_docs_and_artifacts(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            (tmp / "bench").mkdir()
+            claim = {
+                "id": "old",
+                "status": "retracted",
+                "summary": "Retracted claim",
+                "retracted_reason": "External checkout absent",
+                "docs": "README.md",
+                "artifacts": "bench/results/old.json",
+            }
+            (tmp / "bench/claims.json").write_text(
+                json.dumps({"schema_version": 1, "claims": [claim]}), encoding="utf-8"
+            )
+            errors = cbp.validate_claims_manifest(tmp, set())[3]
+            self.assertTrue(any("'docs' must be a list" in e for e in errors), errors)
+            self.assertTrue(any("'artifacts' must be a list" in e for e in errors), errors)
+
 
 class GemmPairedContractTests(unittest.TestCase):
     def test_help_and_syntax(self) -> None:

@@ -496,11 +496,14 @@ def validate_claims_manifest(
                     errors.append(
                         f"bench/claims.json: claim {cid!r} references missing doc {doc_rel!r}"
                     )
+        else:
+            errors.append(f"bench/claims.json: claim {cid!r} 'docs' must be a list")
 
         status = entry.get("status")
         evidence = entry.get("evidence")
         extra_artifacts = entry.get("artifacts", [])
         if not isinstance(extra_artifacts, list):
+            errors.append(f"bench/claims.json: claim {cid!r} 'artifacts' must be a list")
             extra_artifacts = []
 
         if status == "verified":

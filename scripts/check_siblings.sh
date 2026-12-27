@@ -247,8 +247,8 @@ done
 # ---------------------------------------------------------------------------
 echo "==> cargo resolves each gating lockfile (${OFFLINE:-online})"
 LOCKED=--locked
-for cfg in "$ROOT/.cargo/config.toml" "$ROOT/../.cargo/config.toml"; do
-  if [ -f "$cfg" ] && grep -q 'patch\."https://github\.com/bharathvbcr/ojas\.git"' "$cfg"; then
+for cfg in "$ROOT/.cargo/config.local.toml" "$ROOT/.cargo/config.toml" "$ROOT/../.cargo/config.toml"; do
+  if [ -f "$cfg" ] && grep -Eq '^[[:space:]]*(\[[[:space:]]*)?patch\."https://github\.com/bharathvbcr/ojas\.git"' "$cfg"; then
     LOCKED=
     echo "  note      detected sibling ojas patch in $cfg; resolving without --locked"
     break
@@ -258,12 +258,63 @@ LOCAL_CONFIG_ARGS=()
 if [ -f "$ROOT/.cargo/config.local.toml" ]; then
   LOCAL_CONFIG_ARGS=(--config "$ROOT/.cargo/config.local.toml")
 fi
+
+LOCK_BACKUP_DIR=""
+CURRENT_TMP_RESTORE=""
+restore_lockfile() {
+  local lock="$1"
+  local backup="$LOCK_BACKUP_DIR/$lock"
+  if [ -n "$LOCK_BACKUP_DIR" ] && [ -f "$backup" ]; then
+    if ! cmp -s "$backup" "$lock" 2>/dev/null; then
+      CURRENT_TMP_RESTORE="$(dirname "$lock")/.check_siblings_restore.$$"
+      if cp -p "$backup" "$CURRENT_TMP_RESTORE" 2>/dev/null; then
+        mv -f "$CURRENT_TMP_RESTORE" "$lock"
+      else
+        rm -f "$CURRENT_TMP_RESTORE"
+        cp -p "$backup" "$lock"
+      fi
+      CURRENT_TMP_RESTORE=""
+    fi
+    rm -f "$backup"
+  fi
+}
+
+cleanup_lock_backups() {
+  if [ -n "$CURRENT_TMP_RESTORE" ]; then
+    rm -f "$CURRENT_TMP_RESTORE"
+    CURRENT_TMP_RESTORE=""
+  fi
+  if [ -n "$LOCK_BACKUP_DIR" ] && [ -d "$LOCK_BACKUP_DIR" ]; then
+    for lock in $RESOLVE_LOCKS; do
+      restore_lockfile "$lock"
+    done
+    rm -rf "$LOCK_BACKUP_DIR"
+    LOCK_BACKUP_DIR=""
+  fi
+}
+
+if [ -z "$LOCKED" ]; then
+  LOCK_BACKUP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/check_siblings_locks.XXXXXX")"
+  trap 'cleanup_lock_backups' EXIT
+  trap 'cleanup_lock_backups; exit 130' INT
+  trap 'cleanup_lock_backups; exit 143' TERM
+fi
+
 for lock in $RESOLVE_LOCKS; do
   [ -f "$lock" ] || fail "$lock is in this script's resolve set but not on disk. Either it was
        removed — in which case update RESOLVE_LOCKS and say why — or this
        checkout is incomplete."
+  if [ -z "$LOCKED" ]; then
+    mkdir -p "$LOCK_BACKUP_DIR/$(dirname "$lock")"
+    cp -p "$lock" "$LOCK_BACKUP_DIR/$lock"
+  fi
   manifest="$(dirname "$lock")/Cargo.toml"
-  if ! err="$(cargo metadata $LOCKED $OFFLINE ${LOCAL_CONFIG_ARGS[@]+"${LOCAL_CONFIG_ARGS[@]}"} --format-version 1 --manifest-path "$manifest" 2>&1 >/dev/null)"; then
+  meta_rc=0
+  err="$(cargo metadata $LOCKED $OFFLINE ${LOCAL_CONFIG_ARGS[@]+"${LOCAL_CONFIG_ARGS[@]}"} --format-version 1 --manifest-path "$manifest" 2>&1 >/dev/null)" || meta_rc=$?
+  if [ -z "$LOCKED" ]; then
+    restore_lockfile "$lock"
+  fi
+  if [ "$meta_rc" -ne 0 ]; then
     echo "$err" >&2
     # A cold registry cache fails --offline for a reason that has nothing to do
     # with this repository's layout, and must not be reported as if it had.
@@ -274,11 +325,11 @@ for lock in $RESOLVE_LOCKS; do
            $0 --network
        which is what CI does, every runner starting with a cold cache."
     fi
-    if [ ! -f "$ROOT/.cargo/config.local.toml" ] && printf '%s' "$err" | grep -q 'no matching package named `ojas-'; then
-      fail "cargo cannot resolve unpublished ojas-* crates without local [patch.crates-io]
-       overrides. Run
-           ./scripts/bootstrap_workspace.sh
-       to generate .cargo/config.local.toml from .cargo/config.local.toml.example
+    if [ -n "$LOCKED" ] && printf '%s' "$err" | grep -q 'no matching package named `ojas-'; then
+      fail "cargo cannot resolve ojas-* crates without sibling
+       [patch.\"https://github.com/bharathvbcr/ojas.git\"] overrides. Run
+           ./scripts/bootstrap_workspace.sh --parent
+       (or ./scripts/bootstrap_workspace.sh for .cargo/config.local.toml)
        and re-run this check."
     fi
     fail "cargo cannot resolve $manifest against $lock. The layout checks above

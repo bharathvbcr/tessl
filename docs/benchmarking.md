@@ -648,9 +648,9 @@ across three gated stages:
    precision against PyTorch's full-precision `f32` and is not a like-for-like comparison.
 
 **Current HEAD gate status (noise-floor refusal, no unverified ratios published):**
-The historical files `bench/results/gemm_speed_ladder_m5pro.json`,
-`bench/results/gemm_speed_ladder_m5pro_b.json`, and
-`bench/results/gemm_speed_bf16_confirm_m5pro.json` were imported from the external MLSystemsLab
+The historical files `gemm_speed_ladder_m5pro.json`,
+`gemm_speed_ladder_m5pro_b.json`, and
+`gemm_speed_bf16_confirm_m5pro.json` were imported from the external MLSystemsLab
 copy of this crate (`bench/results/PROVENANCE.md`), omitted PyTorch and MLX versions, lacked
 inline output parity, and failed the hard 1.25× paired-spread gate; their ratios are no longer
 published as headline claims. On HEAD, the 2026-11-09 M5 Pro re-measure against PyTorch 2.15.0

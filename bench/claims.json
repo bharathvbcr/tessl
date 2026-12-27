@@ -1,0 +1,110 @@
+{
+  "schema_version": 1,
+  "repo": "tessl",
+  "claims": [
+    {
+      "id": "qwen35-prefill-score-h2h-m5pro",
+      "status": "verified",
+      "summary": "Qwen3.5-2B bf16 prefill+scoring paired H2H on M5 Pro vs PyTorch MPS and mlx-lm",
+      "evidence": "bench/results/qwen35_prefill_score_h2h_m5pro.json",
+      "artifacts": [
+        "bench/results/qwen35_prefill_score_h2h_m5pro.txt"
+      ],
+      "docs": [
+        "README.md",
+        "docs/qwen35.md"
+      ]
+    },
+    {
+      "id": "gemm-bf16-vs-torch215-m5pro",
+      "status": "refused",
+      "summary": "bf16 GEMM vs PyTorch 2.15.0 MPS on M5 Pro refused at 1.25x noise floor (no ratio published)",
+      "evidence": "bench/results/gemm_speed_bf16_vs_torch215_m5pro_verdict.txt",
+      "docs": [
+        "README.md",
+        "docs/benchmarking.md",
+        "docs/apple-silicon/gemm_architecture.md"
+      ]
+    },
+    {
+      "id": "spiketrack-coreml-vit-trunk",
+      "status": "retracted",
+      "summary": "Core ML ViT trunk 0.80x (fp32) / 0.55x (fp16) frame time and 6,284 to 4,007 dispatches",
+      "evidence": null,
+      "retracted_reason": "External SpikeTrack checkout is absent from this workspace and no committed paired --evidence artifact exists.",
+      "docs": [
+        "docs/apple-silicon/fusion_and_placement.md"
+      ]
+    },
+    {
+      "id": "spiketrack-coreml-memory-attention",
+      "status": "retracted",
+      "summary": "Core ML fp16 memory attention pipeline 0.62-0.71x frame time",
+      "evidence": null,
+      "retracted_reason": "External SpikeTrack checkout is absent from this workspace and no committed paired --evidence artifact exists.",
+      "docs": [
+        "docs/apple-silicon/fusion_and_placement.md"
+      ]
+    },
+    {
+      "id": "spiketrack-coreml-seghead-vs-conv",
+      "status": "retracted",
+      "summary": "Core ML segmentation head 24.8 ms (fp32) / 15.1 ms (fp16) vs Ojas 3x3 convs (26.9 + 6.2 ms)",
+      "evidence": null,
+      "retracted_reason": "External SpikeTrack checkout is absent and the cited ojas 2026-10-30-gemm-class conv log ran at load 7-10 ('not quiet') with no torch or Core ML parity comparison.",
+      "docs": [
+        "docs/apple-silicon/fusion_and_placement.md"
+      ]
+    },
+    {
+      "id": "spiketrack-coreml-necks-e30",
+      "status": "retracted",
+      "summary": "Core ML detector + propagation necks 2-4x isolated and 0.89-0.92x fp16 on worker (E30)",
+      "evidence": null,
+      "retracted_reason": "External SpikeTrack checkout is absent from this workspace and no committed paired --evidence artifact exists.",
+      "docs": [
+        "docs/apple-silicon/fusion_and_placement.md"
+      ]
+    },
+    {
+      "id": "spiketrack-ane-vit-trunk",
+      "status": "retracted",
+      "summary": "ViT trunk on CPU_AND_NE 2.39 s vs 0.26 s on CPU_AND_GPU",
+      "evidence": null,
+      "retracted_reason": "External SpikeTrack checkout is absent from this workspace and no committed paired --evidence artifact exists.",
+      "docs": [
+        "docs/apple-silicon/fusion_and_placement.md"
+      ]
+    },
+    {
+      "id": "spiketrack-overlap-and-fp16-hota",
+      "status": "retracted",
+      "summary": "Cross-frame overlap 0.78-0.91x and fp16 trunk + memory attention 0.57-0.60x with held-out HOTA",
+      "evidence": null,
+      "retracted_reason": "External SpikeTrack checkout is absent from this workspace and no committed paired --evidence artifact exists.",
+      "docs": [
+        "docs/apple-silicon/fusion_and_placement.md"
+      ]
+    },
+    {
+      "id": "gemma-metal-decode-dispatch-and-mlxlm",
+      "status": "retracted",
+      "summary": "gemma-metal E4B ~600 dispatches / ~42 ms per token and ~3x faster mlx-lm",
+      "evidence": null,
+      "retracted_reason": "External gemma-metal checkout is absent from this workspace and no committed paired --evidence artifact exists.",
+      "docs": [
+        "docs/apple-silicon/fusion_and_placement.md"
+      ]
+    },
+    {
+      "id": "gemma-metal-q4-gemv-bandwidth",
+      "status": "retracted",
+      "summary": "gemv_q4_mlx_simd streaming 83-89% / 96-102% of 275-281 GB/s ceiling matching MLX",
+      "evidence": "bench/results/gemv_q4_simd_m5pro.txt",
+      "retracted_reason": "External gemma-metal checkout is absent, no paired MLX-vs-tessl Q4 GEMV harness exists, and bench/results/gemv_q4_simd_m5pro.txt is an unverified imported snapshot in PROVENANCE.md.",
+      "docs": [
+        "docs/apple-silicon/fusion_and_placement.md"
+      ]
+    }
+  ]
+}

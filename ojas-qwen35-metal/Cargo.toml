@@ -18,11 +18,11 @@ ojas-model = { workspace = true }
 ojas-qwen35 = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-tessl = { version = "0.3.0", path = ".." } # x-release-please-version
+tessl = { version = "0.4.0", path = ".." } # x-release-please-version
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 ojas-autograd = { workspace = true }
 ojas-cpu = { workspace = true }
-ojas-metal = { version = "0.1.0", path = "../ojas-metal" }
+ojas-metal = { version = "0.4.0", path = "../ojas-metal" }
 ojas-train = { workspace = true }
 ojas-test-support = { path = "../ojas-test-support" }
